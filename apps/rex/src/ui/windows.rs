@@ -1,0 +1,272 @@
+//! Native windows are presentation only. Closing a window leaves its sessions on the server.
+use super::*;
+use olo_protocol::{Reply, Request};
+use tokio::sync::oneshot;
+
+#[derive(Default)]
+pub(super) struct WindowRequests {
+    pub(super) review: updates::Review,
+    fullscreen: Option<(bool, oneshot::Sender<Value>)>,
+    close: Option<oneshot::Sender<Value>>,
+}
+
+impl WindowRequests {
+    fn observed(&mut self, full: bool) {
+        if self.fullscreen.as_ref().is_some_and(|(wanted, tx)| *wanted == full || tx.is_closed())
+            && let Some((_, tx)) = self.fullscreen.take()
+        {
+            let _ = tx.send(json!({"fullscreen":full}));
+        }
+    }
+
+    pub(super) fn closing(&mut self) {
+        self.review.cancel();
+        if let Some(tx) = self.close.take() {
+            let _ = tx.send(Value::Null);
+        }
+    }
+}
+
+fn confirmation(rx: oneshot::Receiver<Value>) -> ProviderRun {
+    ProviderRun::pending(async move {
+        tokio::time::timeout(Duration::from_secs(3), rx)
+            .await
+            .map_err(|_| "The window did not confirm the change.".to_owned())?
+            .map_err(|_| "The window closed before confirming the change.".to_owned())
+    })
+}
+
+impl RexWindow {
+    pub(super) fn observe_window_state(&mut self, cx: &WindowCx) {
+        if self.window_requests.fullscreen.is_some() {
+            self.window_requests.observed(cx.is_fullscreen());
+        }
+    }
+
+    pub(super) fn window_action(&mut self, id: &str, cx: &mut olo_kit::Cx<Self>) -> Option<ProviderRun> {
+        match id {
+            "app.new_window" => {
+                let state = SavedWorkspaceState {
+                    active_host: self.active_host.clone(),
+                    active_session: self.active_session.clone(),
+                    session_index: self.session_index,
+                    sidebar_collapsed: self.side_pane.collapsed(),
+                    sidebar_width: self.side_pane.width(),
+                    active_screen: None,
+                    active_screen_tab: None,
+                    went: Default::default(),
+                    pinned: None,
+                    groups: Default::default(),
+                    host_filter: Default::default(),
+                };
+                if crate::alternate::profile().is_some() {
+                    return Some(ProviderRun::waiting(|permit| async move {
+                        permit.begin()?;
+                        let id = crate::alternate::open_workspace(state).await?;
+                        Ok(json!({"window_id":id}))
+                    }));
+                }
+                let id = open_native_workspace(Some(state));
+                let (tx, rx) = oneshot::channel();
+                if let Some(slot) = wins().map.get(&id) {
+                    slot.handle.update(move |view, _| {
+                        let _ = tx.send(json!({"window_id":view.id.0}));
+                    });
+                }
+                Some(confirmation(rx))
+            }
+            "client.close" => {
+                if self.overlay.is_some() {
+                    self.dismiss_overlay(cx);
+                } else if self.find_open {
+                    self.message(WinMsg::FindClose, cx);
+                } else if self.active_screen.is_some() {
+                    self.close_screen(cx);
+                    self.focus.focus(cx);
+                    cx.invalidate();
+                } else if crate::activity_watch::active_view_target().is_some() {
+                    crate::activity_watch::close_viewer();
+                    self.focus.focus(cx);
+                    cx.invalidate();
+                } else if self.presentation.pinned.is_some() {
+                    return self.window_action("app.close_window", cx);
+                } else if self.terminals_shown.get() && self.focus.is_focused(cx) && self.focused_block_key().is_some() {
+                    return self.workspace_action("pane.close", None, None, None, None, cx);
+                } else {
+                    return self.window_action("app.close_window", cx);
+                }
+                Some(ProviderRun::done(Value::Null))
+            }
+            "app.close_window" => {
+                if self.window_requests.close.as_ref().is_some_and(|tx| !tx.is_closed()) {
+                    return Some(ProviderRun::refused("This window is already closing."));
+                }
+                let (tx, rx) = oneshot::channel();
+                self.window_requests.close = Some(tx);
+                self.exit_screen_for_navigation(cx);
+                if !self.close_presentation(cx) {
+                    cx.request_close();
+                }
+                Some(confirmation(rx))
+            }
+            "client.window.fullscreen.toggle" => {
+                if self.window_requests.fullscreen.as_ref().is_some_and(|(_, tx)| !tx.is_closed()) {
+                    return Some(ProviderRun::refused("The window is still changing size."));
+                }
+                let (tx, rx) = oneshot::channel();
+                self.window_requests.fullscreen = Some((!cx.is_fullscreen(), tx));
+                cx.toggle_fullscreen();
+                cx.invalidate();
+                Some(confirmation(rx))
+            }
+            "client.visibility.toggle" => {
+                let id = self.id;
+                Some(blocking(move || toggle_visibility(id)))
+            }
+            "app.diagnostics" if crate::alternate::profile().is_some() => Some(preferences::diagnostics(&self.active_host)),
+            "app.diagnostics" => Some(blocking(|| {
+                preferences("rex", Some("diagnostics".into()))?;
+                Ok(Value::Null)
+            })),
+            "client.permissions" | "host.permissions" => {
+                let key = self.active_host.clone();
+                if !the_hub().state.lock().unwrap_or_else(|e| e.into_inner()).hosts.contains_key(&key) {
+                    return Some(ProviderRun::refused("The selected host is no longer available."));
+                }
+                Some(blocking(move || {
+                    preferences("rex", Some(format!("host:{key}:permissions")))?;
+                    Ok(Value::Null)
+                }))
+            }
+            "client.version.copy" | "client.debug.copy" => {
+                let text = {
+                    let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(host) = state.hosts.get(&self.active_host) else { return Some(ProviderRun::refused("Choose a host first.")) };
+                    diagnostics(host, id == "client.debug.copy")
+                };
+                Some(copy(text))
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn copy(text: String) -> ProviderRun {
+    let (tx, rx) = oneshot::channel();
+    olo_kit::clipboard::write_then(olo_kit::ClipboardItem::new_string(text), move |accepted| {
+        let _ = tx.send(accepted);
+    });
+    ProviderRun::pending(async move { if rx.await.unwrap_or(false) { Ok(Value::Null) } else { Err("The display did not accept the copy.".into()) } })
+}
+
+// Hostnames, paths, server messages and terminal text stay off the clipboard.
+pub(super) fn diagnostics(host: &crate::hub::HostRuntime, debug: bool) -> String {
+    let mut text = format!("Olo Rex Client {}", env!("CARGO_PKG_VERSION"));
+    let connected = host.conn_state == HostConnState::Connected;
+    let version = host.server_version.as_ref().filter(|_| connected);
+    let number = version.map(|v| v.version.as_str()).filter(|v| v.len() <= 64 && v.bytes().any(|b| b.is_ascii_digit()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b)));
+    text.push_str(&format!("\nRex server {}", number.unwrap_or(if connected { "unknown" } else { "disconnected" })));
+    if let Some(version) = version {
+        text.push_str(&format!("\nServer API maximum {}", version.api_revision));
+    }
+    if host.api_revision() != 0 {
+        text.push_str(&format!("\nSelected API {}", host.api_revision()));
+    }
+    if debug {
+        let tabs: usize = host.sessions.values().map(|s| s.windows.len()).sum();
+        let panes: usize = host.sessions.values().flat_map(|s| &s.windows).map(|w| w.all_blocks().count()).sum();
+        text.push_str(&format!("\n{} sessions, {tabs} tabs, {panes} panes\n{} keyboard diagnostics", host.sessions.len(), host.keymap_diagnostics.len()));
+    }
+    if crate::alternate::profile().is_some() && connected {
+        host.describe_streams(&mut text, debug);
+    }
+    text
+}
+
+pub(super) fn blocking(perform: impl FnOnce() -> Result<Value, String> + Send + 'static) -> ProviderRun {
+    ProviderRun::waiting(|permit| async move {
+        tokio::task::spawn_blocking(move || {
+            permit.begin()?;
+            perform()
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    })
+}
+
+pub(super) fn preferences(panel: &str, tab: Option<String>) -> Result<(), String> {
+    let program = olo_xdg::find_program("olo-preferences").ok_or("Couldn’t find Preferences.")?;
+    let mut argv = vec![program.into_os_string(), panel.into()];
+    if let Some(tab) = tab {
+        argv.extend(["--tab".into(), tab.into()]);
+    }
+    olo_xdg::open::spawn(&argv).map_err(|e| e.to_string())
+}
+
+fn toggle_visibility(id: WinId) -> Result<Value, String> {
+    let mut client = olo_protocol::Client::connect_until(Instant::now() + Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    let Reply::Windows { windows } = client.request(&Request::ListWindows).map_err(|e| e.to_string())? else {
+        return Err("Couldn’t identify the Rex windows.".into());
+    };
+    let pid = Some(std::process::id() as i32);
+    let app = olo_kit::app_id();
+    let (ids, hide) = {
+        let registry = wins();
+        let surface = registry.map.get(&id).and_then(|slot| slot.selection.surface).ok_or("The workspace closed.")?;
+        let ours: HashSet<_> = registry.map.values().filter(|slot| slot.role == WinRole::Workspace).filter_map(|slot| slot.selection.surface).collect();
+        let group: Vec<_> = windows.iter().filter(|w| w.pid == pid && w.app_id == app && w.surface.is_some_and(|s| ours.contains(&s))).collect();
+        if !group.iter().any(|w| w.surface == Some(surface)) {
+            return Err("The workspace changed.".into());
+        }
+        let hide = group.iter().any(|w| w.focused);
+        (group.iter().filter(|w| !hide || !w.minimized).map(|w| w.id).collect::<Vec<_>>(), hide)
+    };
+    let mut request = |r: Request| match client.request(&r) {
+        Ok(Reply::Ok) => Ok(()),
+        Err(error) => Err(error.to_string()),
+        _ => Err("The desktop did not confirm the change.".into()),
+    };
+    if hide {
+        for id in ids {
+            request(Request::Minimize { id })?;
+        }
+    } else {
+        request(Request::ActivateAll { ids })?;
+    }
+    Ok(json!({"shown":!hide}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::HostRuntime;
+    use olo_rex_client::ServerVersion;
+
+    #[test]
+    fn copied_diagnostics_omit_addresses_paths_and_terminal_text() {
+        let mut host = HostRuntime::test_connected("private.example", HashMap::new());
+        host.label = "alice".into();
+        host.endpoint_raw = "ssh://alice@private.example".into();
+        host.server_version = Some(ServerVersion { version: "0.9.3".into(), api_revision: 75, commit: "private commit".into(), ..Default::default() });
+        let text = diagnostics(&host, true);
+        assert!(text.contains(env!("CARGO_PKG_VERSION")));
+        assert!(text.contains("0.9.3") && text.contains("75"));
+        assert!(!text.contains("private") && !text.contains("alice"));
+        host.server_version.as_mut().unwrap().version = "3\nprivate info".repeat(512);
+        let text = diagnostics(&host, true);
+        assert!(!text.contains("private"));
+        assert!(text.len() < 512);
+    }
+
+    #[test]
+    fn a_window_request_does_not_finish_on_the_old_state() {
+        let mut state = WindowRequests::default();
+        let (send, mut result) = oneshot::channel();
+        state.fullscreen = Some((true, send));
+        state.observed(false);
+        assert!(matches!(result.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+        state.observed(true);
+        assert_eq!(result.try_recv().unwrap(), json!({"fullscreen":true}));
+        assert!(state.fullscreen.is_none());
+    }
+}

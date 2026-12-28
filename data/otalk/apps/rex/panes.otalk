@@ -1,0 +1,13 @@
+// @id workspace-panes
+view workspacePanes(tabs: Bool) for line rex.panes {
+    WorkspaceArea(id: "terminals") {
+        if tabs {
+            TabStrip(orientation: "preference", new_tab: true, child_tabs: true, icons: true, id: "session-tabs", name: "Session tabs")
+        }
+        Breadcrumbs(id: "pane-path")
+        FindBar(id: "pane-search")
+        PaneGrid(actions: ["pane.split.right", "pane.split.down", "pane.close"],
+            empty: "client.tab.new", id: "pane-grid")
+    }
+}
+// @end

@@ -107,6 +107,7 @@ VolumePicker(action: Text, change: (Text) -> Nothing) | Choose a volume or folde
 UsageMap(action: Text, collector: Bool, change: (Text) -> Nothing) | Inspect a folder with an interactive ring chart, list and collector in DiskUsage.
 FolderView(mode: Text, navigator: Bool, change: (Text) -> Nothing) | Browse a folder with Tracker's native commands. Choose list, icons, mini or columns.
 ActivityBrowser(section: Text, sections: List<Text>, change: (Text) -> Nothing) | Show a named Activity page with a sidebar for the available sections.
+TerminalTool(sheet: Text) | requires sheet | Open a native terminal sheet from a user click. Use appearance, shortcuts, agents, migration or devices.
 CapturePreview(window: Bool, border: Bool, pointer: Bool, delay: Int, filename: Text, format: Int, change: (Text) -> Nothing) | The current capture with its dimensions and status. Only native capture controls can take or save a picture.
 CaptureDestination() | The native save folder menu for the current capture.
 CaptureActions() | Trusted controls for copying, recording, taking and saving screenshots.
@@ -114,3 +115,27 @@ DayTrack(spans: List<DaySpan>) | requires spans | Show one day of local time. Na
 Stepper(value: Int, from: Int, to: Int, step: Int, change: (Int) -> Nothing, focus: Bool, enter: () -> Nothing, edit: (Int?) -> Nothing) | requires value to | Set a whole number with an entry and two buttons. The lower limit defaults to zero and the step to one. Use change to commit on Enter or blur. Use edit to receive each number while typing and none for an invalid entry. Omit both for a read-only count.
 DatePicker(value: Date?, earliest: Date, latest: Date, marks: List<Date>, mark: Text, change: (Date?) -> Nothing) | requires value | Type a date or pick one from a month. Put the field inside Labeled or supply a name. Start with none or a date between earliest and latest, including both days. Use marks for up to 512 dates and mark for their shared description. Clearing the field or entering an invalid date sends none. Omit change for a read-only date.
 ToggleMatrix(rows: List<Text>, columns: List<Text>, values: List<List<Bool>>, current: Int, row_keys: List<Text>, column_keys: List<Text>, short_rows: List<Text>, short_columns: List<Text>, empty: Text, locked: Text, problem: Text, change: (Int, Int, Bool) -> Nothing) | requires rows columns values | Give each row one boolean per column. Use at most 128 rows, 128 columns and 4,096 cells. The change handler receives the row and column starting at zero and the new checked state. Set current to a column index or -1. A locked message or missing handler makes the matrix read-only.
+TerminalLayout(navigation: Text, setup: Text, change: (Text) -> Nothing) { } | Lay out the active terminal window. A trusted provider supplies live surfaces and reports changes to navigation and available tools.
+Navigator(mode: Text) { } | A collapsible list of related destinations. Put one list in each NavigationItem.
+NavigationItem(label: Text, key: Text, icon: Text) { } | requires label key | Offer a named view in the navigator.
+NavigationAction(label: Text, command: Text) | requires label command | Add a user action to this list.
+HostTree() | List the connected accounts, hosts, sessions and tabs.
+ActivityList() | Show the current activity with search and scope controls.
+WorkspaceArea() { } | Arrange the active document, its tabs and contextual controls.
+TabStrip(new_tab: Bool, child_tabs: Bool, icons: Bool, orientation: Text) | Keep related tabs together. User preferences can move the strip to either side.
+Breadcrumbs() | Show the route back to a parent item.
+FindBar() | Place the search controls here when a search is open.
+PaneGrid(actions: List<Text>, empty: Text) | Display the running panes. Choose the header commands and the action offered in an empty session.
+StatusLine() { } | Order the details that accompany this view.
+StatusItem(kind: Text, detail: Bool) | requires kind | Show a context value, transfer or live indicator when available.
+AppMenu(title: Text) { } | requires title | Put commands, dividers and changing lists into a named application menu.
+CommandItem(label: Text, command: Text) | requires label command | Offer a command from the active provider. The provider checks availability and protects sensitive actions.
+CommandList(source: Text) | requires source | Include a changing group of choices from the current view.
+KeyBindings() { } | App defaults for single shortcuts, sequences and named modes.
+KeyBinding(action: Text, keys: Text, mode: Text, args: Text, profile: Text) | requires action keys | Bind a command or use a keyboard profile. Separate consecutive chords with >.
+CommandBrowser(title: Text, palette: Text, hint: Text, command: Text, shortcut: Text, source: Text, arguments: Text, empty: Text) { } | Choose the sections, columns and tools of a command browser.
+CommandCategory(label: Text, filter: Text) | requires label filter | Add a named filter to a command browser.
+CommandTool(label: Text, action: Text) | requires label action | Put an action on the command toolbar.
+PreferenceBook(title: Text, search: Text) { } | Choose sections and the initial search scope for the settings window.
+PreferenceSection(title: Text) { } | requires title | Group settings under a heading. Give the section a stable id.
+PreferenceItem(setting: Text, label: Text, editor: Text) | requires setting label editor | Use the provider’s editor for a stored setting. The provider validates the value and applies it.

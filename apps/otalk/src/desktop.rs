@@ -25,6 +25,7 @@ fn foundation(id: &str, base: &otalk_package::Package) -> Result<Foundation> {
     let kind = match id {
         "tracker" => Foundation::Files,
         "activity" => Foundation::Activity,
+        "rex" => Foundation::Rex,
         "diskusage" => Foundation::Storage,
         "screenshot" => Foundation::Capture,
         "calculator" => Foundation::Calculator,
@@ -34,6 +35,13 @@ fn foundation(id: &str, base: &otalk_package::Package) -> Result<Foundation> {
 }
 
 pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
+    let link = flags.iter().copied().find(|s| s.starts_with("rex://"));
+    if let Some(url) = link {
+        anyhow::ensure!(id == "rex" && flags.len() == 1 && (url == "rex://settings/server" || url.starts_with("rex://session?")), "Choose a Rex session link or open the path in Tracker.");
+    }
+    let quick = id == "rex" && flags.contains(&"--quick-terminal");
+    let terminal = id == "rex" && !flags.contains(&"--private") && !flags.contains(&"--safe");
+    anyhow::ensure!(!quick || terminal && flags == ["--quick-terminal"], "Open Quick Terminal on its own in the installed Rex profile.");
     let mut files = Vec::new();
     let mut args = flags.iter();
     while let Some(&flag) = args.next() {
@@ -43,9 +51,14 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
             _ => continue,
         };
         let path = std::path::Path::new(file);
-        anyhow::ensure!(path.is_absolute() && path.is_file(), "Choose an existing file by its absolute path.");
-        anyhow::ensure!(files.len() < 32, "Open at most 32 files together.");
-        files.push(path.to_owned());
+        anyhow::ensure!(files.len() < 32, "Open at most 32 items together.");
+        if terminal {
+            anyhow::ensure!(path.is_absolute() && path.is_dir(), "Choose an existing local folder by its absolute path.");
+            files.push(path.canonicalize()?);
+        } else {
+            anyhow::ensure!(path.is_absolute() && path.is_file(), "Choose an existing file by its absolute path.");
+            files.push(path.to_owned());
+        }
     }
     let safe = flags.contains(&"--safe");
     let private = flags.contains(&"--private");
@@ -55,12 +68,19 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
     crate::reserve_launch()?;
     let instance = crate::launcher::instance(&profile, id, safe, private);
     let lease = lease(&profile, id, safe)?;
-    let args: Vec<_> = files.iter().filter_map(|p| p.to_str().map(str::to_owned)).collect();
+    let mut args = files.iter().map(|p| p.to_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("Choose a path that can be passed as text."))).collect::<Result<Vec<_>>>()?;
+    if quick {
+        args.push("--quick-terminal".into());
+    }
+    if let Some(link) = link {
+        args.push(link.to_owned());
+    }
     if olo_kit::instance::forward(&instance, &args) {
         return acknowledge(flags);
     }
     let draft = broker::load(&profile, id, safe)?;
     let native = if private || safe { Foundation::None } else { foundation(id, &draft.base)? };
+    anyhow::ensure!(!terminal || args.is_empty() || native == Foundation::Rex, "This workspace needs the installed Rex package.");
     if native == Foundation::Files {
         otalk_kit::prepare_folder_previews();
     }
@@ -100,6 +120,10 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
         desktop = desktop.clock(otalk_examples::CLOCK_MS);
     }
     let dir = profile.root.join(id);
+    if native == Foundation::Rex {
+        desktop = desktop.terminal_profile(&dir.join("terminal"), quick && !crate::restarting(), flags.contains(&"--new-window"), link.filter(|_| !crate::restarting()))?;
+        crate::terminal::listen(&profile)?;
+    }
     if !private && flags.contains(&"--timings") {
         desktop = desktop.timings(dir.join("timings"));
     }
@@ -212,7 +236,7 @@ mod tests {
 
     #[test]
     fn the_id_alone_cannot_mount_a_desktop_component() -> Result<()> {
-        for id in ["calculator", "activity", "diskusage", "screenshot", "tracker"] {
+        for id in ["calculator", "activity", "diskusage", "screenshot", "tracker", "rex"] {
             let mut base = otalk_examples::demo(id)?;
             assert!(foundation(id, &base)? != Foundation::None);
             base.files.get_mut("app.otalk").unwrap().push(b' ');

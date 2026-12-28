@@ -1,0 +1,122 @@
+check rex.layout "A new window follows the saved layout." {
+    expect screen.text("Workspace") == "restore"
+    resize(346, 220)
+    expect screen.count("Workspace") == 1
+    resize(1280, 800)
+    expect screen.checked("Tabs")
+}
+
+check rex.focus "Leave the Activity list and come back to it." {
+    given layout = workspaceLayout("activity")
+    click("Focus")
+    expect screen.text("Workspace") == "focus"
+    expect !screen.checked("Tabs")
+    expect !screen.checked("Status")
+    click("Show Sidebar")
+    expect screen.text("Workspace") == "activity"
+}
+
+check rex.chrome "Keep the tabs when hiding the status line." {
+    click("Status")
+    expect !screen.checked("Status")
+    expect screen.checked("Tabs")
+    click("Tabs")
+    expect !screen.checked("Tabs")
+    click("Status")
+    expect screen.checked("Status")
+}
+
+check rex.setup "Move through setup without authorizing anything." {
+    given step = "welcome"
+    expect screen.text("Setup") == "Welcome to Olo Rex Client"
+    click("Next")
+    expect screen.text("Setup") == "Make the terminal easy to read"
+    click("Next")
+    click("Next")
+    expect screen.text("Setup") == "Bring your settings"
+    click("Next")
+    click("Back")
+    click("Next")
+    expect screen.text("Setup") == "Connect a device"
+    click("Next")
+    click("Done")
+    expect !screen.has("Setup")
+    expect screen.count("Workspace") == 1
+}
+
+check rex.hosts "Closing the host tools keeps the terminal mounted." {
+    given hostFlags = ["remote","ready","session","ssh","manage","forward","saved"]
+    given hostPage = "ports"
+    expect screen.text("Host status") == "Connected"
+    expect screen.count("Workspace") == 1
+    click("Done")
+    expect !screen.has("Host tools")
+    expect screen.count("Workspace") == 1
+}
+
+check rex.navigator "Both lists are available in a new window." {
+    expect screen.has("Sessions")
+    expect screen.has("Activity")
+    expect screen.has("Add Host…")
+}
+
+check rex.panes "The tab strip can go away without losing the terminal." {
+    expect screen.has("Session tabs")
+    click("Tabs")
+    expect !screen.has("Session tabs")
+    expect screen.count("Workspace") == 1
+}
+
+check rex.status "Hiding the status line removes its indicators." {
+    expect screen.has("Terminal Size")
+    click("Status")
+    expect !screen.has("Terminal Size")
+    expect !screen.has("Typing helper")
+}
+
+check rex.menus "Session commands are available in focus mode." {
+    click("Focus")
+    expect screen.has("New Session")
+    expect screen.has("Rename Session…")
+}
+
+check rex.keys "Focus keeps keyboard shortcuts available." {
+    click("Focus")
+    expect screen.has("Shortcuts")
+}
+
+check rex.commands "Custom bindings can be found separately." {
+    expect screen.has("All Commands")
+    expect screen.has("My Changes")
+    expect screen.has("Without Shortcuts")
+}
+
+check rex.preferences "Changing the window layout keeps its settings available." {
+    click("Focus")
+    expect screen.has("Tab position")
+    expect screen.has("Window style")
+}
+
+check rex.hosts "Offer new forwards only when connected." {
+    given hostFlags = ["remote", "ready", "ssh", "manage", "session", "forward", "listening"]
+    given hostPage = "ports"
+    expect screen.has("host-routes")
+    expect screen.has("host-forward")
+    expect screen.has("host-stop-forward")
+}
+
+check rex.hosts "An interrupted connection keeps the stop action." {
+    given hostFlags = ["remote", "retry", "ssh", "manage", "listening"]
+    given hostPage = "ports"
+    expect screen.has("host-routes")
+    expect screen.has("host-stop-forward")
+    expect !screen.has("host-forward")
+}
+
+check rex.hosts "Keep a pinned session on its host during recovery." {
+    given hostFlags = ["local", "ready", "pinned", "pair", "package", "restart"]
+    given hostPage = "recovery"
+    expect screen.has("host-diagnostics")
+    expect screen.has("host-restart")
+    expect !screen.has("host-connect")
+}

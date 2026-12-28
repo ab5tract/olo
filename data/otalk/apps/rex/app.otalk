@@ -1,0 +1,160 @@
+app Rex {
+    title "Olo Rex Client (otalk)"
+    icon "rex"
+    width 1080
+    height 700
+
+    setting openingLayout: Text in ["restore", "sessions", "activity", "focus"] = "restore" {
+        for line rex.layout
+        effect "New windows use the {n} layout."
+    }
+
+    state layout = workspaceLayout(openingLayout)
+    state previous = "sessions"
+    state step = ""
+
+    state hostFlags: List<Text> = []
+    state hostPage = ""
+
+    action receiveHosts(event: Text) for line rex.hosts {
+        if event == "hosts:close" { hostPage = ""; return }
+        if event == "hosts:open" { step = ""; hostPage = "connection"; return }
+        if !event.starts_with("hosts:") { return }
+        let pieces = event.split(by: ":")
+        if pieces.count != 2 { return }
+        hostFlags = pieces[1].split(by: " ")
+        if !hostPage.is_empty && !hostPages(hostFlags).contains(hostPage) { hostPage = "connection" }
+    }
+
+    action toggleHosts() for line rex.hosts {
+        if hostPage.is_empty { step = ""; hostPage = "connection" } else { hostPage = "" }
+    }
+
+    action chooseHostPage(index: Int) for line rex.hosts {
+        let pages = hostPages(hostFlags)
+        if index >= 0 && index < pages.count { hostPage = pages[index] }
+    }
+
+    action receive(event: Text) for lines rex.layout, rex.setup, rex.chrome, rex.hosts {
+        if event.starts_with("hosts:") { receiveHosts(event); return }
+        if event.starts_with("setup:") && event != "setup:" { hostPage = "" }
+        if ["sessions", "activity", "focus"].contains(event) {
+            select(event)
+            return
+        }
+        step = match event {
+            "setup:" => ""
+            "setup:welcome" => "welcome"
+            "setup:styling" => "styling"
+            "setup:integrations" => "integrations"
+            "setup:migrate" => "migrate"
+            "setup:devices" => "devices"
+            "setup:finish" => "finish"
+            _ => step
+        }
+    }
+
+    action moveStep(direction: Int) for line rex.setup {
+        let pages = ["welcome", "styling", "integrations", "migrate", "devices", "finish"]
+        let current = pages.index_of(step) ?? 0
+        let next = current + direction
+        if next < 0 || next >= pages.count { step = "" } else { step = pages[next] }
+    }
+
+    action select(mode: Text) for lines rex.layout, rex.focus {
+        if mode == layout.navigation { return }
+        if mode == "focus" {
+            if layout.navigation == "activity" { previous = "activity" } else { previous = "sessions" }
+        }
+        layout = workspaceLayout(mode)
+    }
+
+    action toggleFocus() for line rex.focus {
+        if layout.navigation == "focus" { select(previous) } else { select("focus") }
+    }
+
+    view for lines rex.layout, rex.focus, rex.chrome, rex.setup, rex.hosts {
+        Commands("View", id: "view") {
+            Button(if layout.navigation == "focus" { "Show Sidebar" } else { "Focus" },
+                id: "focus", selected: layout.navigation == "focus", press: () => toggleFocus())
+            Button("Tabs", id: "tabs", selected: layout.tabs, press: () => layout.tabs = !layout.tabs)
+            Button("Host Tools", id: "host-tools", selected: !hostPage.is_empty, press: () => toggleHosts())
+            Button("Status", id: "status", selected: layout.status, press: () => layout.status = !layout.status)
+        }
+        Column() {
+            if !step.is_empty {
+                Panel(density: .compact) {
+                    Text(heading(step), emphasis: true, name: "Setup", id: "step")
+                    Text(instructions(step), lines: 3, id: "instructions")
+                    Toolbar() {
+                        if step == "styling" { TerminalTool("appearance") }
+                        if step == "integrations" { TerminalTool("agents") }
+                        if step == "migrate" { TerminalTool("migration") }
+                        if step == "devices" { TerminalTool("devices") }
+                        if step != "finish" { Button("Close", id: "cancel-setup", press: () => step = "") }
+                        if step != "welcome" { Button("Back", id: "previous", press: () => moveStep(-1)) }
+                        Button(if step == "finish" { "Done" } else { "Next" }, kind: .main, id: "advance", press: () => moveStep(1))
+                    }
+                }
+            }
+            if !hostPage.is_empty {
+                let pages = hostPages(hostFlags)
+                Panel(density: .compact) {
+                    Toolbar(density: .compact) {
+                        Choices(pages.map(p => hostPageTitle(p)), pages.index_of(hostPage) ?? 0,
+                            presentation: .menu, name: "Host tools", id: "host-page", change: i => chooseHostPage(i))
+                        Text(hostState(hostFlags), name: "Host status", id: "host-status")
+                        Space()
+                        Button("Done", id: "close-host-tools", press: () => hostPage = "")
+                    }
+                    hostTools(hostPage, hostFlags)
+                }
+            }
+            TerminalLayout(navigation: layout.navigation, setup: step, name: "Workspace",
+                value: layout.navigation, id: "workspace", change: event => receive(event)) {
+                workspaceNavigator(layout.navigation)
+                workspacePanes(layout.tabs)
+                if layout.status { workspaceStatus() }
+                workspaceMenus()
+                workspaceKeys()
+                workspaceCommands()
+                workspacePreferences()
+            }
+        }
+    }
+}
+
+record WorkspaceLayout { navigation: Text, tabs: Bool = true, status: Bool = true }
+
+// @id layout-presets
+fn workspaceLayout(mode: Text) -> WorkspaceLayout for lines rex.layout, rex.chrome {
+    match mode {
+        "sessions", "activity" => WorkspaceLayout(navigation: mode)
+        "focus" => WorkspaceLayout(navigation: mode, tabs: false, status: false)
+        _ => WorkspaceLayout(navigation: "restore")
+    }
+}
+// @end
+
+
+fn heading(step: Text) -> Text for line rex.setup {
+    match step {
+        "styling" => "Make the terminal easy to read"
+        "integrations" => "Choose your coding agents"
+        "migrate" => "Bring your settings"
+        "devices" => "Connect a device"
+        "finish" => "Your workspace is ready"
+        _ => "Welcome to Olo Rex Client"
+    }
+}
+
+fn instructions(step: Text) -> Text for line rex.setup {
+    match step {
+        "styling" => "Choose a theme and font. You can change them later in Olo Rex Client Preferences."
+        "integrations" => "Review the instructions Rex can add to each agent. Setup won’t start an agent."
+        "migrate" => "Choose a terminal configuration file and review its settings before importing them."
+        "devices" => "Create an invitation, then compare the codes on both devices before you accept."
+        "finish" => "Choose New Session to start a shell. Use the Hosts menu to connect to a remote computer."
+        _ => "Keep related terminals together in a session. You can leave setup at any time and return from the Olo Rex Client menu."
+    }
+}

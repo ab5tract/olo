@@ -1,0 +1,124 @@
+//! Keep imported colors in the private profile. A preview owns a copy
+//! of the palette and does not need the source file to be available again.
+
+use std::path::Path;
+
+use olo_rex_term::themes;
+use olo_rex_vt::{TerminalTheme, color::MAX_THEME_BYTES, parse_ghostty_theme, parse_itermcolors, parse_palette_entry};
+use olo_theme::{Palette, ThemeMode, looks};
+use serde_json::json;
+
+use super::{Effect, Settings, SettingsModel, current, profile};
+
+const LIGHT: &str = "client.setting.themes.light.palette";
+const DARK: &str = "client.setting.themes.dark.palette";
+const EXT_LIGHT: &str = "client.setting.themes.light.extended_palette";
+const EXT_DARK: &str = "client.setting.themes.dark.extended_palette";
+
+pub fn resolve_theme(native: &mut Settings, look: &Palette) -> TerminalTheme {
+    if crate::alternate::profile().is_none() {
+        return themes::resolve_theme(native, look);
+    }
+    let model = current();
+    model.apply_in(native, look.mode);
+    model.preview(native, look)
+}
+
+impl SettingsModel {
+    pub fn effective_dark(&self, mode: ThemeMode) -> bool {
+        match self.text("client.setting.interface.appearance.scheme") {
+            "dark" => true,
+            "light" => false,
+            _ => mode == ThemeMode::Dark,
+        }
+    }
+
+    pub fn preview(&self, native: &Settings, look: &Palette) -> TerminalTheme {
+        let dark = self.effective_dark(look.mode);
+        let (key, ext) = if dark { (DARK, EXT_DARK) } else { (LIGHT, EXT_LIGHT) };
+        let mut colors = self.choices.palettes.get(key).cloned().unwrap_or_else(|| {
+            let mut settings = native.clone();
+            self.apply_to(&mut settings);
+            themes::resolve_theme(&settings, look)
+        });
+        if !self.flag("client.setting.terminal.colors.palette") {
+            colors.palette = olo_rex_vt::default_palette().to_vec();
+            colors.extended_palette = false;
+        } else if self.flag(ext) {
+            if !colors.extended_palette {
+                colors = colors.with_generated_extended_palette(true);
+            }
+        } else if colors.extended_palette {
+            colors.palette[16..].copy_from_slice(&olo_rex_vt::default_palette()[16..]);
+            colors.extended_palette = false;
+        }
+        colors
+    }
+
+    /// Load a bounded Ghostty or iTerm palette on the action worker.
+    pub fn import_theme(&mut self, path: &Path) -> Result<Effect, String> {
+        let name = path.file_stem().and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control)).ok_or("Choose a theme with a name.")?;
+        let bytes = profile::read_file(path, MAX_THEME_BYTES as u64).map_err(|e| e.to_string())?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| "The theme must contain UTF-8 text.")?;
+        let colors = if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("itermcolors")) || text.trim_start().starts_with('<') {
+            parse_itermcolors(name, text)?
+        } else {
+            parse_ghostty_theme(name, text)?
+        };
+        let (id, ext) = if colors.is_light() { (LIGHT, EXT_LIGHT) } else { (DARK, EXT_DARK) };
+        self.choices.values.insert(id.into(), json!(name));
+        self.choices.values.insert(ext.into(), json!(colors.extended_palette));
+        self.choices.palettes.insert(id.into(), colors);
+        Ok(Effect::Palette)
+    }
+
+    pub fn change_theme(&mut self, name: &str, mode: ThemeMode) -> Result<Effect, String> {
+        let id = if self.effective_dark(mode) { DARK } else { LIGHT };
+        self.set_palette(id, name)
+    }
+
+    pub(super) fn set_palette(&mut self, id: &str, value: &str) -> Result<Effect, String> {
+        let value = value.trim();
+        let mode = if id == DARK { ThemeMode::Dark } else { ThemeMode::Light };
+        if value.contains('=') {
+            let mut colors = self.choices.palettes.get(id).cloned().unwrap_or_else(|| {
+                let original = looks::terminal(self.text(id)).unwrap_or_else(|| looks::resolve(looks::DEFAULT).terminal(mode));
+                themes::from_olo_terminal(&original)
+            });
+            for entry in value.split(',') {
+                let (index, color) = parse_palette_entry(entry.trim()).ok_or("Use a palette index and a color, such as 1=#cc3311.")?;
+                colors.palette[index as usize] = color;
+                colors.extended_palette |= index >= 16;
+            }
+            if colors.extended_palette {
+                self.choices.values.insert(if id == DARK { EXT_DARK } else { EXT_LIGHT }.into(), json!(true));
+            }
+            self.choices.values.insert(id.into(), json!(colors.name));
+            self.choices.palettes.insert(id.into(), colors);
+        } else {
+            let selected = if value.is_empty() {
+                String::new()
+            } else if let Some(theme) = looks::terminal(value) {
+                theme.id
+            } else if self.choices.palettes.get(id).is_some_and(|theme| theme.name.eq_ignore_ascii_case(value)) {
+                return Ok(Effect::Palette);
+            } else {
+                let normalize = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+                let query = normalize(value);
+                if query.is_empty() {
+                    return Err("Enter a theme name.".into());
+                }
+                let choices = looks::terminals(looks::DEFAULT, mode);
+                let mut matches = choices.iter().filter(|t| normalize(&t.name).contains(&query) || normalize(&t.id).contains(&query));
+                let found = matches.next().ok_or("No terminal theme matches that name.")?;
+                if matches.next().is_some() {
+                    return Err("More than one theme matches. Enter the full name.".into());
+                }
+                found.id.clone()
+            };
+            self.choices.palettes.remove(id);
+            self.choices.values.insert(id.into(), json!(selected));
+        }
+        Ok(Effect::Palette)
+    }
+}

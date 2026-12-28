@@ -1,0 +1,320 @@
+use std::{fs::Metadata, os::unix::fs::MetadataExt};
+
+use super::*;
+use tokio::io::AsyncWriteExt;
+
+const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+const RECORDS: usize = 256;
+const INVALID: &str = "The saved preview changed. Try opening it again.";
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(crate) struct CacheKey {
+    endpoint: String,
+    instance: u64,
+    server: String,
+    host: String,
+    path: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct CacheEntry {
+    version: String,
+    local: PathBuf,
+    stamp: Stamp,
+    used: Instant,
+}
+
+// A local editor can replace a file or write to the same inode without changing its length.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Stamp {
+    dev: u64,
+    ino: u64,
+    pub(super) size: u64,
+    change: (i64, i64),
+}
+
+impl Stamp {
+    pub(super) fn of(m: &Metadata) -> Option<Self> {
+        m.is_file().then(|| Self { dev: m.dev(), ino: m.ino(), size: m.len(), change: (m.ctime(), m.ctime_nsec()) })
+    }
+}
+
+impl CacheEntry {
+    async fn valid(&self) -> bool {
+        self.used.elapsed() < KEEP && tokio::fs::symlink_metadata(&self.local).await.is_ok_and(|m| Stamp::of(&m) == Some(self.stamp))
+    }
+}
+
+pub(super) struct Stage(pub(super) PathBuf);
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        if self.0.as_os_str().is_empty() {
+            return;
+        }
+        let path = std::mem::take(&mut self.0);
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn_blocking(move || std::fs::remove_dir_all(path));
+        } else {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+impl Stage {
+    pub(super) fn preview() -> std::io::Result<Self> {
+        let dir = olo_xdg::cache_dir().join("rex-quicklook");
+        crate::files_sock::ensure_private_dir_sync(&dir)?;
+        for entry in std::fs::read_dir(&dir)?.flatten() {
+            if entry.file_name().to_str().is_some_and(|s| s.strip_prefix("view-").is_some_and(|id| Uuid::parse_str(id).is_ok()))
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+                && entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > KEEP)
+            {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+        crate::files_sock::create_private_stage_dir(&dir, "view-").map(Self)
+    }
+}
+
+pub(super) fn resolve(path: &str, pwd: &str, home: Option<&str>) -> Result<String, String> {
+    if !clean(path) {
+        return Err("Choose a file name without control characters.".into());
+    }
+    let raw = match path {
+        p if p.starts_with('/') => p.to_owned(),
+        p if p == "~" || p.starts_with("~/") => format!("{}{}", home.ok_or("The pane’s home folder isn’t known.")?, &p[1..]),
+        _ => {
+            if !pwd.starts_with('/') {
+                return Err("Choose a file with an absolute path.".into());
+            }
+            format!("{pwd}/{path}")
+        }
+    };
+    if !clean(&raw) {
+        return Err("The file path contains control characters.".into());
+    }
+    crate::links::canonical_remote_abs_for_rex(&raw).ok_or_else(|| "That file path can’t be opened here.".into())
+}
+
+impl Pane {
+    fn cache_key(&self, path: &str) -> CacheKey {
+        CacheKey { endpoint: self.key.host_key.clone(), instance: self.instance, server: self.server.clone(), host: self.info.host_id.clone(), path: path.into() }
+    }
+
+    async fn download(&self, path: &str) -> Result<PathBuf, String> {
+        self.shell_method("download_begin")?;
+        let key = self.cache_key(path);
+        let mut cached = self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).quick_look_cache.get(&key).cloned();
+        if let Some(e) = &cached
+            && !e.valid().await
+        {
+            cached = None;
+        }
+        let version = cached.as_ref().map(|e| e.version.as_str());
+        self.check()?;
+        let resp = self.ctrl.terminal_download_begin(&self.key.session_id, &self.key.block_id, &transfer_reference("download"), path, version).await.map_err(message)?.payload;
+        self.check()?;
+        if crate::links::canonical_remote_abs_for_rex(&resp.path).as_deref() != Some(path) {
+            return Err("The host answered for another file.".into());
+        }
+        if resp.not_modified {
+            let e = cached.ok_or(INVALID)?;
+            if resp.ticket.is_some() || resp.version.as_ref().is_some_and(|v| v != &e.version) || !e.valid().await {
+                return Err(INVALID.into());
+            }
+            self.check()?;
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = st.quick_look_cache.get_mut(&key).filter(|entry| entry.stamp == e.stamp) {
+                entry.used = Instant::now();
+            }
+            return Ok(e.local);
+        }
+        let ticket = resp.ticket.as_deref().filter(|s| !s.is_empty()).ok_or("The server didn’t provide a download ticket.")?;
+        // Keep the name the user chose, including its extension. The peer's metadata never sets a local destination.
+        let name = path.rsplit('/').next().filter(|n| leaf(n)).ok_or("Choose a regular file.")?;
+        let mut stage = tokio::task::spawn_blocking(Stage::preview).await.map_err(message)?.map_err(message)?;
+        let local = stage.0.join(name);
+        let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&local).await.map_err(message)?;
+        let mut stream = olo_rex_client::open_bytes_stream(&self.endpoint, ticket).await.map_err(message)?;
+        let said = olo_kit::tr!("Downloading {} from {}…", name, self.label);
+        let mut got = 0u64;
+        self.progress(said.clone(), got, resp.size);
+        let mut last = Instant::now();
+        let pause = std::env::var("OLO_REX_TRANSFER_PAUSE_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis);
+        while let Some(chunk) = stream.read_chunk_until_eof().await.map_err(message)? {
+            if let Some(delay) = pause {
+                tokio::time::sleep(delay).await;
+            }
+            got = got.checked_add(chunk.len() as u64).ok_or("The file is too large.")?;
+            file.write_all(&chunk).await.map_err(message)?;
+            if last.elapsed() >= Duration::from_millis(100) {
+                self.check()?;
+                self.progress(said.clone(), got, resp.size);
+                last = Instant::now();
+            }
+        }
+        // The reported length is a progress estimate. The byte stream decides when a changing file is complete.
+        stream.finish_transfer().await.map_err(message)?;
+        file.flush().await.map_err(message)?;
+        let stamp = Stamp::of(&file.metadata().await.map_err(message)?).filter(|s| s.size == got).ok_or(INVALID)?;
+        self.check()?;
+        if let Some(version) = resp.version.filter(|v| !v.is_empty() && v.len() <= 4096) {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let cache = &mut st.quick_look_cache;
+            if cache.len() >= RECORDS
+                && let Some(old) = cache.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone())
+            {
+                cache.remove(&old);
+            }
+            cache.insert(key, CacheEntry { version, stamp, local: local.clone(), used: Instant::now() });
+        } else {
+            self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).quick_look_cache.remove(&key);
+        }
+        stage.0.clear();
+        Ok(local)
+    }
+
+    pub(crate) async fn preview(&self, path: String) -> Result<(), String> {
+        self.check()?;
+        let home = if self.local { local_home() } else { self.block.lock().unwrap_or_else(|e| e.into_inner()).process.as_ref().and_then(|p| p.home.clone()) };
+        let path = resolve(&path, &self.pwd(), home.as_deref())?;
+        let target = if self.local {
+            PathBuf::from(path)
+        } else {
+            match self.transfer(self.download(&path)).await {
+                Ok(file) => file,
+                Err(e) if e.to_ascii_lowercase().contains("is a directory") || e.to_ascii_lowercase().contains("not a regular file") => return self.tracker(&path).await,
+                Err(e) => return Err(e),
+            }
+        };
+        self.launch_previews(vec![target], 0).await
+    }
+
+    pub(super) async fn launch_previews(&self, mut paths: Vec<PathBuf>, index: usize) -> Result<(), String> {
+        if index >= paths.len() {
+            return Err("Choose the first preview in the selection.".into());
+        }
+        // Viewer opens one document per argument and brings the last to the front.
+        paths.rotate_left(index + 1);
+        let pane = self.clone();
+        tokio::task::spawn_blocking(move || {
+            use olo_xdg::open::{self, Target};
+            pane.check()?;
+            let first = Target::Path(paths[0].clone()).mime();
+            if paths.len() > 1
+                && paths.iter().all(|p| Target::Path(p.clone()).mime() == first)
+                && let Some(handler) = open::handler_cached(&first)
+            {
+                pane.permit.begin()?;
+                return open::open_with(&handler, &paths).map_err(message);
+            }
+            pane.permit.begin()?;
+            for path in paths {
+                pane.check()?;
+                open::open(&Target::Path(path)).map_err(message)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(message)?
+    }
+
+    pub(super) async fn tracker(&self, path: &str) -> Result<(), String> {
+        self.check()?;
+        let uri = {
+            let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.on_server || !crate::files_sock::tracker_reaches(&st, &self.key.host_key) {
+                return Err(tracker_unreachable_reason(&st, &self.key.host_key).into());
+            }
+            olo_kit_base::tracker::RexPath::new(format!("{KEY_AUTHORITY}{}", self.key.host_key), path).to_uri()
+        };
+        let pane = self.clone();
+        tokio::task::spawn_blocking(move || {
+            pane.check()?;
+            pane.permit.begin()?;
+            olo_kit_base::tracker::open_uri(&uri).map_err(message)
+        })
+        .await
+        .map_err(message)?
+    }
+}
+
+impl RexHub {
+    pub(crate) fn quick_look_path(&self, key: &BlockKey, path: String, feedback: Feedback) -> Option<tokio::task::AbortHandle> {
+        let pane = self.file_pane(key);
+        Some(
+            self.rt
+                .spawn(async move {
+                    let result = match pane {
+                        Ok(pane) => pane.preview(path).await,
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = result
+                        && e != "Transfer cancelled."
+                    {
+                        feedback.problem("Couldn’t open the file.", e);
+                    }
+                })
+                .abort_handle(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_not_modified_reply_requires_the_exact_cached_file_on_this_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("meeting notes.txt");
+        std::fs::write(&original, b"today").unwrap();
+        let stamp = Stamp::of(&std::fs::metadata(&original).unwrap()).unwrap();
+        let hub = RexHub::test_offline(|_| {});
+        hub.rt.block_on(async {
+            let (ctrl, mut peer) = hub.test_requests().await;
+            let key = super::super::tests::install(&hub, ctrl);
+            let pane = hub.file_pane(&key).unwrap();
+            let path = "/home/sam/meeting notes.txt";
+            let entry = CacheEntry { version: "opaque".into(), local: original.clone(), stamp, used: Instant::now() };
+            hub.state.lock().unwrap().quick_look_cache.insert(pane.cache_key(path), entry);
+            for replace in [false, true] {
+                let answer = async {
+                    let (req, reply) = peer.recv().await.unwrap();
+                    assert_eq!(req["method"], "com.superlogical.terminal.download_begin");
+                    assert_eq!(req["payload"]["args"]["path"], path);
+                    assert_eq!(req["payload"]["args"]["if_none_match"], "opaque");
+                    if replace {
+                        std::fs::rename(&original, dir.path().join("yesterday")).unwrap();
+                        std::fs::write(&original, b"other").unwrap();
+                    }
+                    reply.send(json!({"path":path,"name":"meeting notes.txt","size":5,"not_modified":true,"version":"opaque"})).unwrap();
+                };
+                let (outcome, _) = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(pane.download(path), answer) }).await.unwrap();
+                if replace {
+                    assert_eq!(outcome.unwrap_err(), INVALID);
+                } else {
+                    assert_eq!(outcome.unwrap(), original);
+                }
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn a_cached_version_only_describes_the_original_regular_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let local = folder.path().join("two words");
+        std::fs::write(&local, b"first").unwrap();
+        let stamp = Stamp::of(&std::fs::metadata(&local).unwrap()).unwrap();
+        let record = CacheEntry { version: "opaque".into(), local: local.clone(), stamp, used: Instant::now() };
+        assert!(record.valid().await);
+        std::fs::rename(&local, folder.path().join("moved")).unwrap();
+        assert!(!record.valid().await);
+        std::os::unix::fs::symlink(folder.path().join("moved"), &local).unwrap();
+        assert!(!record.valid().await);
+        std::fs::remove_file(&local).unwrap();
+        std::fs::write(&local, b"other").unwrap();
+        assert!(!record.valid().await);
+    }
+}

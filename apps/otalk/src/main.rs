@@ -19,6 +19,7 @@ mod profile;
 mod rex;
 mod sharing;
 mod startup;
+mod terminal;
 mod wire;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -37,6 +38,12 @@ otalk [--profile /absolute/path] COMMAND
   demo SAMPLE APP             Prepare a new sample profile and open its window
   demo NAME [--no-open]       Install a standalone demo in a new profile
                               Use --no-open to skip opening its window
+  rex inventory               List sessions and actions in the open Rex workspace
+  rex commands                Inspect local command declarations for the connected server
+  rex keymap                  Inspect shortcuts, including your own arguments
+  rex perform                 Read one local Rex intent as JSON from standard input
+  open rex --quick-terminal   Show or hide the pinned local terminal
+  open rex /path/to/folder    Open a local folder in the installed client
   provider-demo planner|availability   Use synthetic records
   probe APP [--safe]          Render once without returning any record values
   open APP [--safe] [--private] [--new-window] [--file /path] [--timings]
@@ -98,7 +105,7 @@ fn main() {
     olo_crash::install();
     art::register();
     otalk_sandbox::enable();
-    if let Err(e) = run(std::env::args().skip(1).collect()) {
+    if let Err(e) = run(terminal::app_arguments(std::env::args().skip(1).collect())) {
         eprintln!("{}", json!({"ok":false,"error":format!("{e:#}")}));
         std::process::exit(1);
     }
@@ -114,6 +121,7 @@ fn output<T: Serialize>(value: &T) -> Result<()> {
 fn opens_window(args: &[&str]) -> bool {
     match args {
         ["demo", _, "--no-open"] => false,
+        ["rex", "inventory" | "commands" | "keymap" | "perform"] => true,
         ["open" | "_requested" | "demo" | "provider-demo" | "new-app" | "open-package" | "inspector", ..] => true,
         ["compare" | "preview-selected" | "review" | "review-mapping" | "_permission", ..] => true,
         _ => false,
@@ -267,6 +275,7 @@ fn run(args: Vec<String>) -> Result<()> {
     let profile = Profile::new(path)?;
     let reg = profile.registry();
     match args {
+        ["rex", "inventory" | "commands" | "keymap" | "perform"] => output(&terminal::call(&profile, args[1])?),
         ["new-app"] | ["new-app", _] => new_window::open(profile, args.get(1).copied()),
         ["new-apps"] => output(&new_app::list(&profile)?),
         ["preview-app", id] => output(&new_app::preview(&profile, id)?),
@@ -292,6 +301,8 @@ fn run(args: Vec<String>) -> Result<()> {
                         rest.next().context("Supply the absolute path of a file to open.")?;
                     }
                     "--safe" | "--private" | "--new-window" | "--timings" => (),
+                    "--quick-terminal" if *id == "rex" => (),
+                    link if *id == "rex" && link.starts_with("rex://") => (),
                     path if Path::new(path).is_absolute() => (),
                     _ => bail!("Unknown option {flag}."),
                 }

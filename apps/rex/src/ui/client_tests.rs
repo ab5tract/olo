@@ -1,0 +1,879 @@
+//! A real headless workspace and the client.reply frames it sends to an in-memory server.
+use super::*;
+use olo_kit::lint::{Lint, drawn};
+use olo_rex_client::ControlClient;
+
+const WAIT: Duration = Duration::from_secs(5);
+
+/// The child uses only its own settings, runtime directory and headless display.
+/// Keep the test binary's library path when Cargo supplies one.
+pub(super) fn isolated(test: &str, demo: bool) -> bool {
+    let home = crate::test_dir::new("rex-ui-");
+    if olo_kit::lint::own_program_with(test, |cmd| {
+        cmd.env_clear().env("OLO_HEADLESS", "1");
+        if demo {
+            cmd.env("OLO_REX_DEMO", "1");
+        }
+        for key in ["LD_LIBRARY_PATH", "OLO_LANGUAGE"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        for key in ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME"] {
+            cmd.env(key, home.path());
+        }
+    })
+    .is_some()
+    {
+        return false;
+    }
+    assert!(olo_protocol::socket_path().is_none());
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    assert_eq!(home.path().parent().unwrap().join("olo"), olo_xdg::config_dir());
+    true
+}
+
+pub(super) struct Desk {
+    _lint: Lint,
+    pub(super) hub: Arc<RexHub>,
+    pub(super) window: WindowHandle<RexWindow>,
+    ctrl: ControlClient,
+    replies: tokio::sync::mpsc::UnboundedReceiver<Value>,
+}
+
+impl Desk {
+    /// These shortcut tests drive the provider without running a VM.
+    /// Supply its View menu explicitly, as a running OTalk window does.
+    pub(super) fn install_sidebar_menu(&self) {
+        use super::menu_provider::{MenuEntry, MenuRole, WorkspaceMenu};
+        drawn(&self.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, _| {
+                assert!(v.presentation.menus.is_empty());
+                v.presentation.menus =
+                    Arc::from([WorkspaceMenu { title: "View".into(), role: MenuRole::Standard, items: vec![MenuEntry::Item { label: "Show Sidebar".into(), command: "app.toggle_sidebar".into() }] }]);
+            })
+            .unwrap()
+        });
+    }
+
+    pub(super) fn open(test: &str) -> Option<Self> {
+        Self::open_sized(test, 900.0, 640.0)
+    }
+
+    fn open_sized(test: &str, width: f32, height: f32) -> Option<Self> {
+        let filter = if test.starts_with("ui::") { test.to_owned() } else { format!("ui::client_tests::{test}") };
+        if !isolated(&filter, true) {
+            return None;
+        }
+        let lint = Lint::new();
+        let hub = RexHub::test_offline(handle_hub_notice);
+        let (ctrl, replies) = hub.rt.block_on(hub.test_replies());
+        let mut host = crate::hub::HostRuntime::test_connected("local", HashMap::new());
+        host.is_local = true;
+        host.control = Some(ctrl.clone());
+        hub.state.lock().unwrap().hosts.insert("local".into(), host);
+        assert!(HUB.set(hub.clone()).is_ok());
+        assert!(ASKPASS.set(OloAskpass::new(|| {}, || {})).is_ok());
+        assert!(RUN_APPROVALS.set(crate::bridge_run::RunApprovals::new(|| {}, || {})).is_ok());
+        let app =
+            RexApp { keymap: KeymapEngine::new(&[], &[], &[]), keymap_version: None, ssh_agent: Default::default(), renaming: None, attention: Attention::new(), broadcast_windows: HashSet::new() };
+        assert!(APP.set(Mutex::new(app)).is_ok());
+        let id = next_win_id();
+        let window = olo_kit::open_window(WindowOptions::new("Rex client requests", width, height), move |cx| RexWindow::new_workspace(id, None, cx));
+        wins().map.insert(id, WinSlot { role: WinRole::Workspace, handle: window.clone(), selection: WorkspaceSelection { host: "local".into(), ..Default::default() } });
+        drawn(&window, |_| ());
+        Some(Self { _lint: lint, hub, window, ctrl, replies })
+    }
+
+    fn grant(&self, enabled: bool) {
+        let mut state = self.hub.state.lock().unwrap();
+        let mut policy = state.settings.policy_for_host("local", true);
+        policy.allow_ui_remote_control = enabled;
+        state.settings.host_policies.insert("local".into(), policy);
+    }
+
+    fn event(&self, kind: &str, payload: Value) {
+        self.hub.rt.block_on(self.hub.test_event(&self.ctrl, kind, payload));
+    }
+
+    fn prompt(&self, id: &str, prompt: Value) {
+        self.event("client_prompt_requested", json!({"call_id": id, "prompt": prompt, "timeout_ms": 30000}));
+        drawn(&self.window, |_| ());
+    }
+
+    fn key(&self, key: &'static str) {
+        drawn(&self.window, move |cx| cx.headless_key(key)).recv_timeout(WAIT).unwrap();
+        // The display acknowledges queueing. Read the keymap only after
+        // the window has handled both the press and release.
+        drawn(&self.window, |_| ());
+    }
+
+    fn click(&self, label: &'static str) {
+        let at =
+            drawn(&self.window, move |cx| cx.agent_nodes().into_iter().find(|n| n.name.as_ref().is_some_and(|name| name.as_ref() == label)).expect("the picker shows this choice").bounds.center());
+        for down in [true, false] {
+            drawn(&self.window, move |cx| cx.headless_button(at, MouseButton::Left, down)).recv_timeout(WAIT).unwrap();
+        }
+    }
+
+    fn perform(&self, id: &str, action: &str) {
+        self.request(id, action, Value::Null, 0);
+    }
+
+    fn request(&self, id: &str, action: &str, args: Value, timeout_ms: u64) {
+        self.event(
+            "client_perform_requested",
+            json!({
+                "call_id": id, "action": action, "origin": "api", "args":args, "timeout_ms":timeout_ms,
+                "requester": {"client_id":"other", "principal": {"kind":"local","transport":"unix","display":"test"}}
+            }),
+        );
+    }
+
+    fn reply(&mut self, id: &str) -> Value {
+        let reply = self.hub.rt.block_on(async { tokio::time::timeout(WAIT, self.replies.recv()).await }).unwrap_or_else(|_| panic!("no client.reply for {id}")).unwrap();
+        assert_eq!(reply["call_id"], id, "{reply}");
+        assert_ne!(reply.get("result").is_some(), reply.get("error").is_some(), "{reply}");
+        reply
+    }
+
+    fn run(&self, action: &'static str) -> Value {
+        let result = drawn(&self.window, move |cx| cx.update_main_view(|view: &mut RexWindow, cx| view.run_command(action, None, cx)).unwrap());
+        self.hub.rt.block_on(async { tokio::time::timeout(WAIT, result.finish()).await.unwrap().unwrap_or_else(|e| panic!("{action}: {}", e.message)) })
+    }
+
+    fn shown(&self) -> bool {
+        drawn(&self.window, |cx| cx.update_main_view(|view: &mut RexWindow, _| !view.side_pane.collapsed()).unwrap())
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        self.window.close();
+    }
+}
+
+#[test]
+fn prompt_answers_reach_the_asking_connection() {
+    let Some(mut desk) = Desk::open("prompt_answers_reach_the_asking_connection") else { return };
+    desk.grant(true);
+    desk.prompt("name", json!({"kind":"input", "title":"Name", "value":"Alice"}));
+    desk.key("enter");
+    assert_eq!(desk.reply("name")["result"], json!({"text":"Alice"}));
+    let items = json!([{"id":"east","title":"London","subtitle":"office"},{"id":"west","title":"Paris","detail":"home"}]);
+    desk.prompt("place", json!({"kind":"pick","title":"Place","items":items,"value":"home"}));
+    desk.key("enter");
+    assert_eq!(desk.reply("place")["result"], json!({"ids":["west"]}));
+    desk.prompt("button", json!({"kind":"pick","title":"Place","items":items,"value":"office"}));
+    desk.click("London");
+    assert_eq!(desk.reply("button")["result"], json!({"ids":["east"]}));
+    desk.prompt("other", json!({"kind":"pick","title":"Place","items":items,"allow_other":true,"value":"Rome"}));
+    desk.key("enter");
+    assert_eq!(desk.reply("other")["result"], json!({"text":"Rome"}));
+    desk.prompt("close", json!({"kind":"input","title":"Name"}));
+    desk.run("client.close");
+    assert_eq!(desk.reply("close")["result"], json!({"cancelled":true}));
+    assert!(desk.window.is_open());
+    desk.prompt("cancel", json!({"kind":"input","title":"Name"}));
+    desk.key("escape");
+    assert_eq!(desk.reply("cancel")["result"], json!({"cancelled":true}));
+    desk.prompt(
+        "many",
+        json!({"kind":"pick","title":"Places","multiple":true,"items":[
+            {"id":"z","title":"London","selected":true},{"id":"a","title":"Paris","selected":true}
+        ]}),
+    );
+    desk.key("enter");
+    assert_eq!(desk.reply("many")["result"], json!({"ids":["z","a"]}));
+}
+
+#[test]
+fn each_prompt_has_its_own_undo_and_redo_history() {
+    let Some(mut desk) = Desk::open("each_prompt_has_its_own_undo_and_redo_history") else { return };
+    desk.grant(true);
+    let prompt = |value: &str| json!({"kind":"input", "title":"Name", "value":value});
+    desk.prompt("one", prompt("old"));
+    desk.key("x->x");
+    desk.key("escape");
+    assert_eq!(desk.reply("one")["result"], json!({"cancelled":true}));
+
+    desk.prompt("two", prompt("new"));
+    desk.key("ctrl-z");
+    desk.key("enter");
+    assert_eq!(desk.reply("two")["result"], json!({"text":"new"}));
+
+    desk.prompt("three", prompt("edit"));
+    desk.key("s->s");
+    desk.key("ctrl-z");
+    desk.key("enter");
+    assert_eq!(desk.reply("three")["result"], json!({"text":"edit"}));
+
+    desk.prompt("four", prompt("last"));
+    desk.key("ctrl-y");
+    desk.key("enter");
+    assert_eq!(desk.reply("four")["result"], json!({"text":"last"}));
+}
+
+#[test]
+fn free_text_survives_filtering_and_duplicate_titles_until_a_row_is_chosen() {
+    let Some(mut desk) = Desk::open("free_text_survives_filtering_and_duplicate_titles_until_a_row_is_chosen") else { return };
+    desk.grant(true);
+    let place = |value: &str| {
+        json!({
+            "kind":"pick", "title":"Place", "allow_other":true, "value":value,
+            "items":[
+                {"id":"west","title":"Paris","detail":"home"},
+                {"id":"uk","title":"London","subtitle":"England"},
+                {"id":"ca","title":"London","subtitle":"Ontario"}
+            ]
+        })
+    };
+    desk.prompt("other", place("Rome"));
+    assert!(drawn(&desk.window, |cx| !cx.agent_nodes().iter().any(|n| n.role == "Row" && n.value.as_ref().is_some_and(|v| v.as_ref() == "west"))));
+    desk.key("enter");
+    assert_eq!(desk.reply("other")["result"], json!({"text":"Rome"}));
+    desk.prompt("edit", place("Par"));
+    desk.key("down");
+    desk.key("i->i");
+    desk.key("enter");
+    assert_eq!(desk.reply("edit")["result"], json!({"text":"Pari"}));
+    desk.prompt("exact", place("Paris"));
+    desk.key("enter");
+    assert_eq!(desk.reply("exact")["result"], json!({"ids":["west"]}));
+    desk.prompt("click", place("Pa"));
+    desk.click("Paris");
+    assert_eq!(desk.reply("click")["result"], json!({"ids":["west"]}));
+    desk.prompt("ambiguous", place("London"));
+    desk.key("enter");
+    assert_eq!(desk.reply("ambiguous")["result"], json!({"text":"London"}));
+    desk.prompt("picked", place("London"));
+    desk.key("down");
+    desk.key("down");
+    desk.key("enter");
+    assert_eq!(desk.reply("picked")["result"], json!({"ids":["ca"]}));
+}
+
+#[test]
+fn a_short_window_keeps_the_selected_row_and_confirmation_in_view() {
+    let Some(mut desk) = Desk::open_sized("a_short_window_keeps_the_selected_row_and_confirmation_in_view", 380.0, 234.0) else { return };
+    desk.grant(true);
+    let items = (0..12)
+        .map(|i| {
+            json!({
+                "id": format!("id-{i}"), "title": format!("Folder {i}"),
+                "subtitle":"Projects/My very long folder name/Field notes/Research/More notes",
+                "detail":"Last opened Saturday 24 October at 11:43:00 UTC"
+            })
+        })
+        .collect::<Vec<_>>();
+    desk.event(
+        "client_prompt_requested",
+        json!({
+            "call_id":"small", "action":"workspace.choose", "timeout_ms":30000,
+            "prompt":{"kind":"pick","title":"Choose a directory","items":items,"confirm":"Select Folder"}
+        }),
+    );
+    let check = |expected: usize| {
+        drawn(&desk.window, move |cx| {
+            let nodes = cx.agent_nodes();
+            let rows = nodes.iter().filter(|n| n.role == "Row" && n.name.as_ref().is_some_and(|s| s.starts_with("Folder "))).collect::<Vec<_>>();
+            assert!(!rows.is_empty() && rows.len() < 10);
+            let row = rows.iter().find(|n| n.selected == Some(true)).expect("selected row");
+            let value = row.value.as_ref().unwrap();
+            assert_eq!(value.as_ref(), format!("id-{expected}"));
+            let submit = nodes.iter().find(|n| n.role == "Button" && n.name.as_ref().is_some_and(|s| s.as_ref() == "Select Folder")).expect("confirm button");
+            assert!(row.bounds.bottom() < submit.bounds.top());
+            assert!(submit.bounds.bottom() <= cx.viewport_size().height);
+            assert!(submit.bounds.left() >= px(0.0) && submit.bounds.right() <= cx.viewport_size().width);
+        })
+    };
+    check(0);
+    for _ in 0..11 {
+        desk.key("down");
+    }
+    check(11);
+    desk.key("enter");
+    assert_eq!(desk.reply("small")["result"], json!({"ids":["id-11"]}));
+}
+
+#[test]
+fn a_queued_action_waits_for_the_window_and_rechecks_its_grant() {
+    let Some(mut desk) = Desk::open("a_queued_action_waits_for_the_window_and_rechecks_its_grant") else { return };
+    let before = desk.shown();
+    desk.grant(true);
+    let (ready, paused) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    desk.window.update(move |_, _| {
+        ready.send(()).unwrap();
+        wait.recv_timeout(WAIT).unwrap();
+    });
+    paused.recv_timeout(WAIT).unwrap();
+    desk.perform("held", "app.toggle_sidebar");
+    let early = desk.hub.rt.block_on(async { tokio::time::timeout(Duration::from_millis(150), desk.replies.recv()).await });
+    desk.grant(false);
+    resume.send(()).unwrap();
+    assert!(early.is_err(), "the server was answered before the window ran the action: {early:?}");
+    assert_eq!(desk.reply("held")["error"]["code"], "refused");
+    assert_eq!(desk.shown(), before);
+    desk.perform("off", "app.toggle_sidebar");
+    assert_eq!(desk.reply("off")["error"]["code"], "refused");
+    desk.grant(true);
+    desk.perform("on", "client.sidebar.toggle");
+    assert_eq!(desk.reply("on")["result"], json!({"shown":!before}));
+    assert_ne!(desk.shown(), before);
+    // A repeated delivery must neither toggle the sidebar again nor reply twice.
+    desk.perform("on", "client.sidebar.toggle");
+    desk.perform("unknown", "not.an.action");
+    assert_eq!(desk.reply("unknown")["error"]["code"], "not_supported");
+    assert_ne!(desk.shown(), before);
+}
+
+#[test]
+fn an_answer_on_another_client_and_an_old_connection_cannot_answer_a_new_prompt() {
+    let Some(mut desk) = Desk::open("an_answer_on_another_client_and_an_old_connection_cannot_answer_a_new_prompt") else { return };
+    desk.grant(true);
+    desk.prompt("first", json!({"kind":"input","title":"Old"}));
+    desk.event("client_prompt_ended", json!({"call_id":"first","reason":"answered"}));
+    desk.prompt("second", json!({"kind":"input","title":"Current","value":"secret-free test"}));
+    let (other, _answers) = desk.hub.rt.block_on(desk.hub.test_replies());
+    desk.hub.rt.block_on(desk.hub.test_event(&other, "client_prompt_ended", json!({"call_id":"second","reason":"answered"})));
+    desk.key("enter");
+    assert_eq!(desk.reply("second")["result"], json!({"text":"secret-free test"}));
+    desk.prompt("third", json!({"kind":"input","title":"Name","value":"unsubmitted"}));
+    desk.grant(false);
+    desk.key("enter");
+    assert_eq!(desk.reply("third")["error"]["code"], "refused");
+}
+
+#[test]
+fn dropping_a_deferred_review_clears_its_notice_without_opening_preferences() {
+    let Some(desk) = Desk::open("dropping_a_deferred_review_clears_its_notice_without_opening_preferences") else { return };
+    let pending = || {
+        drawn(&desk.window, |cx| {
+            let label = olo_kit::words::of("Cancel Update Review");
+            cx.agent_nodes().iter().any(|n| n.role == "Button" && n.name.as_ref() == Some(&label))
+        })
+    };
+    let (permit, submission) = automation::Permit::test(Instant::now() + WAIT);
+    let review = drawn(&desk.window, move |cx| cx.update_main_view(|view: &mut RexWindow, cx| permit.invoke(|| view.run_command("client.update.accept_when_idle", None, cx)).unwrap()).unwrap());
+    assert!(pending());
+    // The caller drops a waiting future on cancellation. Never poll it
+    // here, so this fixture cannot reach the desktop's update service.
+    submission.cancel();
+    drop(review);
+    assert!(!pending());
+}
+
+#[test]
+fn cancellation_prevents_a_queued_desktop_job_from_starting() {
+    let (permit, submission) = automation::Permit::test(Instant::now() + WAIT);
+    let (sent, started) = std::sync::mpsc::channel();
+    let job = permit
+        .invoke(|| {
+            windows::blocking(move || {
+                sent.send(()).unwrap();
+                Ok(Value::Null)
+            })
+        })
+        .unwrap();
+    submission.cancel();
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    assert!(rt.block_on(job.finish()).is_err());
+    assert!(started.try_recv().is_err());
+}
+
+#[test]
+fn new_window_returns_the_workspace_that_opened_without_creating_a_session() {
+    let Some(mut desk) = Desk::open("new_window_returns_the_workspace_that_opened_without_creating_a_session") else { return };
+    let opened = desk.run("client.window.new");
+    let id = WinId(opened["window_id"].as_u64().unwrap());
+    let other = {
+        let windows = wins();
+        assert_eq!(windows.map.len(), 2);
+        windows.map[&id].handle.clone()
+    };
+    let host = drawn(&other, |cx| cx.update_main_view(|view: &mut RexWindow, _| view.active_host.clone()).unwrap());
+    assert_eq!(host, "local");
+    assert!(desk.hub.state.lock().unwrap().hosts["local"].sessions.is_empty());
+    desk.grant(true);
+    desk.perform("close", "client.window.close");
+    assert_eq!(desk.reply("close")["error"]["code"], "refused");
+    assert!(desk.window.is_open() && other.is_open());
+    other.close();
+}
+
+#[test]
+fn a_remote_session_keeps_the_local_keymap_server_and_its_reload_result() {
+    let Some(desk) = Desk::open("a_remote_session_keeps_the_local_keymap_server_and_its_reload_result") else { return };
+    let (local, mut requests) = desk.hub.rt.block_on(desk.hub.test_requests());
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let mut work = crate::hub::HostRuntime::test_connected("work", HashMap::new());
+        work.control = Some(desk.ctrl.clone());
+        state.hosts.insert("work".into(), work);
+        state.hosts.get_mut("local").unwrap().control = Some(local.clone());
+    }
+    let result = drawn(&desk.window, |cx| {
+        cx.update_main_view(|view: &mut RexWindow, cx| {
+            view.active_host = "work".into();
+            view.run_command("client.config.reload", None, cx)
+        })
+        .unwrap()
+    });
+    desk.hub.rt.block_on(async {
+        tokio::time::timeout(WAIT, async {
+            let expected = json!({"generation":8,"diagnostics":[{"source":"init.lua","severity":"warning","message":"Unknown binding"}]});
+            let (outcome, ()) = tokio::join!(result.finish(), async {
+                let (request, reply) = requests.recv().await.unwrap();
+                assert_eq!(request["method"], "server.config_reload");
+                reply.send(expected.clone()).unwrap();
+            });
+            assert_eq!(outcome.unwrap_or_else(|e| panic!("{}", e.message)), expected);
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
+fn a_configured_sequence_takes_priority_over_the_hosted_menu() {
+    let Some(desk) = Desk::open("a_configured_sequence_takes_priority_over_the_hosted_menu") else { return };
+    let profile = crate::test_dir::new("rex-shortcut-order-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    desk.install_sidebar_menu();
+    olo_kit_base::keys::use_command_profile("olo.rex");
+    olo_kit_base::keys::set(&olo_protocol::KeyboardProfile::builtin(olo_protocol::Platform::Windows));
+    let owner = drawn(&desk.window, |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| {
+            menu::menus_beginning(cx, v.build_menu_bar());
+            menu::shortcut_command(cx, &olo_kit::Keystroke::parse("ctrl-shift-b").unwrap())
+        })
+        .unwrap()
+    });
+    assert_eq!(owner.as_deref(), Some("app.toggle_sidebar"));
+    let binding = olo_rex_client::KeymapBinding { keys: vec!["ctrl+shift+b".into(), "x".into()], action: "client.sidebar.toggle".into(), ..Default::default() };
+    app().keymap.rebuild(&[binding], &[], &[]);
+    let before = desk.shown();
+    desk.key("ctrl-shift-b");
+    assert!(app().keymap.pending());
+    assert_eq!(desk.shown(), before);
+    desk.key("x->x");
+    assert_ne!(desk.shown(), before);
+}
+
+#[test]
+fn a_key_uses_its_fallback_when_the_active_host_lacks_undo_close() {
+    let Some(desk) = Desk::open("a_key_uses_its_fallback_when_the_active_host_lacks_undo_close") else { return };
+    assert_eq!(desk.ctrl.api_revision(), 19);
+    let binding = |action: &str| olo_rex_client::KeymapBinding { keys: vec!["ctrl+j".into()], action: action.into(), ..Default::default() };
+    app().keymap.rebuild(&[binding("session.undo_close"), binding("client.sidebar.toggle")], &[], &[]);
+    let before = desk.shown();
+    desk.key("ctrl-j");
+    assert_ne!(desk.shown(), before);
+}
+
+#[test]
+fn clicking_the_key_hint_opens_all_continuations_without_sending_a_key() {
+    let Some(desk) = Desk::open_sized("clicking_the_key_hint_opens_all_continuations_without_sending_a_key", 380., 234.) else { return };
+    let profile = crate::test_dir::new("rex-show-keys-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let bindings = ('a'..='l').map(|c| olo_rex_client::KeymapBinding { keys: vec!["ctrl+b".into(), c.to_string()], action: "client.sidebar.toggle".into(), ..Default::default() }).collect::<Vec<_>>();
+    app().keymap.rebuild(&bindings, &[], &[]);
+    let shown = desk.shown();
+    desk.key("ctrl-b");
+    let (prefix, choices) = app().keymap.pending_hints().expect("the chord starts a sequence");
+    assert!(prefix.ends_with('b'));
+    assert_eq!(choices[0].next_key, "a");
+    drawn(&desk.window, |cx| {
+        let nodes = cx.agent_nodes();
+        let toast = nodes.iter().find(|n| n.role == "Button" && n.name.as_ref().is_some_and(|s| s.as_ref() == "Show Keys")).unwrap();
+        assert!(toast.bounds.top() >= px(0.) && toast.bounds.bottom() <= cx.viewport_size().height);
+        let cap = |key: &str| nodes.iter().find(|n| n.role == "Label" && n.name.as_ref().is_some_and(|s| s.starts_with(key))).map(|n| n.bounds);
+        let first = cap("a: ").unwrap();
+        let cancel = cap("Esc: ").unwrap();
+        assert_eq!(first.top(), cancel.top());
+        assert!(first.left() >= toast.bounds.left() && cancel.right() <= toast.bounds.right());
+        assert!(cap("j: ").is_none());
+    });
+    desk.click("Show Keys");
+    let panel = drawn(&desk.window, |cx| cx.window_state::<hints::Open>().0.clone().expect("the hint opened its panel"));
+    assert!(!app().keymap.pending());
+    drawn(&panel, move |cx| {
+        cx.update_main_view(|v: &mut hints::Keys, _| {
+            assert_eq!(v.prefix, prefix);
+            assert_eq!(v.choices.len(), 12);
+            assert_eq!(v.choices.last().unwrap().next_key, "l");
+        })
+        .unwrap();
+    });
+    panel.close();
+    assert_eq!(desk.shown(), shown);
+}
+
+#[test]
+fn the_host_checklist_stays_open_for_label_clicks_and_restores_by_host_id() {
+    let Some(desk) = Desk::open("the_host_checklist_stays_open_for_label_clicks_and_restores_by_host_id") else { return };
+    let profile = crate::test_dir::new("rex-host-filter-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        state.settings.sidebar_mode = SidebarMode::Sessions;
+        for (id, name) in [("work", "Studio"), ("lab", "Workshop")] {
+            let mut host = crate::hub::HostRuntime::test_connected(id, HashMap::new());
+            host.label = name.into();
+            state.hosts.insert(id.into(), host);
+        }
+        state.host_order = vec!["local".into(), "work".into(), "lab".into()];
+    }
+    desk.window.update(|v, cx| {
+        v.side_pane.set_collapsed(false);
+        cx.invalidate();
+    });
+    desk.click("Hosts");
+    let check = |name: &'static str, expected: bool| {
+        drawn(&desk.window, move |cx| {
+            let row = cx.agent_nodes().into_iter().find(|n| n.role == "CheckBox" && n.name.as_ref().is_some_and(|s| s.as_ref() == name)).expect("host filter is open");
+            assert_eq!(row.checked, Some(expected));
+            assert!(row.bounds.size.width > px(100.0));
+            point(row.bounds.right() - px(m::SPACING), row.bounds.center().y)
+        })
+    };
+    let visible = |name: &'static str| drawn(&desk.window, move |cx| cx.agent_nodes().iter().any(|n| n.role == "Button" && n.name.as_ref().is_some_and(|s| s.as_ref() == name)));
+    for name in ["Studio", "Workshop"] {
+        assert!(visible(name));
+        let at = check(name, true);
+        for down in [true, false] {
+            drawn(&desk.window, move |cx| cx.headless_button(at, MouseButton::Left, down)).recv_timeout(WAIT).unwrap();
+        }
+        check(name, false);
+        assert!(!visible(name));
+    }
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        state.host_order.reverse();
+        state.settings.sidebar_mode = SidebarMode::Activity;
+    }
+    desk.window.update(|_, cx| cx.invalidate());
+    check("Studio", false);
+    check("Workshop", false);
+    let saved: SavedWorkspaceState = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| serde_json::from_str(&v.workspace_state(cx).unwrap()).unwrap()).unwrap());
+    assert_eq!(saved.active_host, "local");
+    assert!(!saved.host_filter.shows("work") && !saved.host_filter.shows("lab"));
+    assert!(saved.host_filter.shows("local") && saved.host_filter.shows("new"));
+    desk.hub.state.lock().unwrap().hosts.get_mut("lab").unwrap().label = "Studio".into();
+    desk.window.update(|v, cx| {
+        v.activity_search_field.as_ref().unwrap().update(cx, |f, cx| f.set_text("filter", cx));
+        cx.invalidate();
+    });
+    check("Studio (work)", false);
+    check("Studio (lab)", false);
+    assert!(visible("Show All"));
+    desk.click("Show All Hosts");
+    check("Studio (work)", true);
+    check("Studio (lab)", true);
+    assert!(visible("Show All"));
+}
+
+#[test]
+fn list_commands_respect_the_picker_and_leave_the_field_editable() {
+    let Some(mut desk) = Desk::open("list_commands_respect_the_picker_and_leave_the_field_editable") else { return };
+    desk.grant(true);
+    let binding = |key: &str, action: &str| olo_rex_client::KeymapBinding { keys: vec![key.into()], action: action.into(), ..Default::default() };
+    app().keymap.rebuild(&[binding("ctrl+j", "client.list.next"), binding("ctrl+k", "client.list.previous")], &[], &[]);
+    let prompt = json!({"kind":"pick","title":"Place","items":[
+        {"id":"east","title":"London"},{"id":"west","title":"Paris"},{"id":"home","title":"Work"}
+    ]});
+    desk.prompt("bound", prompt.clone());
+    desk.key("ctrl-j");
+    desk.key("ctrl-j");
+    desk.key("ctrl-k");
+    desk.key("enter");
+    assert_eq!(desk.reply("bound")["result"], json!({"ids":["west"]}));
+    desk.prompt("remote", prompt);
+    for (id, action) in [("next", "client.list.next"), ("next2", "client.list.next"), ("back", "client.list.previous")] {
+        desk.perform(id, action);
+        assert_eq!(desk.reply(id)["result"], Value::Null);
+    }
+    desk.key("enter");
+    assert_eq!(desk.reply("remote")["result"], json!({"ids":["west"]}));
+    desk.perform("closed", "client.list.next");
+    assert_eq!(desk.reply("closed")["error"]["code"], "refused");
+    desk.prompt("input", json!({"kind":"input","title":"Text"}));
+    desk.key("j->j");
+    desk.key("k->k");
+    desk.key("enter");
+    assert_eq!(desk.reply("input")["result"], json!({"text":"jk"}));
+}
+
+#[test]
+fn a_queued_picker_step_cannot_move_the_selection_in_the_next_prompt() {
+    let Some(mut desk) = Desk::open("a_queued_picker_step_cannot_move_the_selection_in_the_next_prompt") else { return };
+    desk.grant(true);
+    let prompt = json!({"kind":"pick","title":"Folder","items":[{"id":"a","title":"Archive"},{"id":"n","title":"Notes"}]});
+    desk.prompt("one", prompt.clone());
+    let (ready, paused) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    desk.window.update(move |_, _| {
+        ready.send(()).unwrap();
+        wait.recv_timeout(WAIT).unwrap();
+    });
+    paused.recv_timeout(WAIT).unwrap();
+    // The first command holds the queue until the workspace runs again.
+    desk.perform("first", "client.mode.exit_all");
+    desk.perform("step", "client.list.next");
+    desk.event("client_prompt_ended", json!({"call_id":"one","reason":"answered"}));
+    desk.event("client_prompt_requested", json!({"call_id":"two","prompt":prompt,"timeout_ms":30000}));
+    resume.send(()).unwrap();
+    assert_eq!(desk.reply("first")["result"], Value::Null);
+    assert_eq!(desk.reply("step")["error"]["code"], "refused");
+    desk.key("enter");
+    assert_eq!(desk.reply("two")["result"], json!({"ids":["a"]}));
+}
+
+#[test]
+fn expired_and_disconnected_prompts_cannot_submit_a_reused_call_id() {
+    let Some(mut desk) = Desk::open("expired_and_disconnected_prompts_cannot_submit_a_reused_call_id") else { return };
+    desk.grant(true);
+    desk.event(
+        "client_prompt_requested",
+        json!({
+            "call_id":"expired","timeout_ms":5,"prompt":{"kind":"input","title":"Name","value":"timed out"}
+        }),
+    );
+    desk.hub.rt.block_on(async { tokio::time::sleep(Duration::from_millis(35)).await });
+    desk.prompt("same", json!({"kind":"input","title":"Name","value":"before"}));
+    let token = drawn(&desk.window, |cx| cx.update_main_view(|view: &mut RexWindow, _| view.overlay.as_ref().unwrap().call.token).unwrap());
+    let (next, replies) = desk.hub.rt.block_on(desk.hub.test_replies());
+    let mut replacement = crate::hub::HostRuntime::test_connected("local", HashMap::new());
+    replacement.is_local = true;
+    replacement.control = Some(next.clone());
+    desk.hub.state.lock().unwrap().hosts.insert("local".into(), replacement);
+    desk.ctrl = next;
+    let mut old = std::mem::replace(&mut desk.replies, replies);
+    desk.prompt("same", json!({"kind":"input","title":"Name","value":"after"}));
+    desk.window.messenger().send(WinMsg::ConfirmOverlay(token));
+    assert!(drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.overlay.is_some()).unwrap()));
+    desk.key("enter");
+    assert_eq!(desk.reply("same")["result"], json!({"text":"after"}));
+    assert!(old.try_recv().is_err());
+}
+
+#[test]
+fn nested_modes_and_clipboard_grants_are_checked_at_the_window() {
+    let Some(mut desk) = Desk::open("nested_modes_and_clipboard_grants_are_checked_at_the_window") else { return };
+    desk.grant(true);
+    desk.hub.state.lock().unwrap().settings.host_policies.get_mut("local").unwrap().allow_remote_control = false;
+    let modes = ["outer", "inner"].map(|name| olo_rex_client::KeymapMode { name: name.to_owned(), ..Default::default() });
+    app().keymap.rebuild(&[], &modes, &[]);
+    for (id, args) in [("outer", json!({"name":"outer"})), ("inner", json!({"mode":"inner","once":true}))] {
+        desk.request(id, "client.mode.enter", args, 0);
+        assert_eq!(desk.reply(id)["result"], Value::Null);
+        assert_eq!(app().keymap.active_mode_name(), Some(id));
+    }
+    desk.perform("pop", "client.mode.exit");
+    assert_eq!(desk.reply("pop")["result"], Value::Null);
+    assert_eq!(app().keymap.active_mode_name(), Some("outer"));
+    desk.request("bad", "client.mode.enter", json!({"name":"outer","mode":"inner"}), 0);
+    assert_eq!(desk.reply("bad")["error"]["code"], "refused");
+    desk.perform("clear", "client.mode.exit_all");
+    assert_eq!(desk.reply("clear")["result"], Value::Null);
+    assert_eq!(app().keymap.active_mode_name(), None);
+    desk.perform("copy", "client.config.copy_path");
+    assert_eq!(desk.reply("copy")["error"]["code"], "refused");
+}
+
+#[test]
+fn a_late_action_cannot_be_retargeted_to_another_workspace() {
+    let Some(mut desk) = Desk::open("a_late_action_cannot_be_retargeted_to_another_workspace") else { return };
+    let before = desk.shown();
+    desk.grant(true);
+    let other = crate::hub::HostRuntime::test_connected("other", HashMap::new());
+    desk.hub.state.lock().unwrap().hosts.insert("other".into(), other);
+    let (ready, paused) = std::sync::mpsc::channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    desk.window.update(move |view, _| {
+        ready.send(()).unwrap();
+        wait.recv_timeout(WAIT).unwrap();
+        view.active_host = "other".into();
+    });
+    paused.recv_timeout(WAIT).unwrap();
+    desk.request("expired", "client.sidebar.toggle", Value::Null, 5);
+    desk.perform("stale", "client.sidebar.toggle");
+    desk.hub.rt.block_on(async { tokio::time::sleep(Duration::from_millis(35)).await });
+    resume.send(()).unwrap();
+    assert_eq!(desk.reply("stale")["error"]["code"], "refused");
+    assert_eq!(desk.shown(), before);
+}
+
+#[test]
+fn cancelling_a_queued_server_action_keeps_the_remaining_results_in_order() {
+    use crate::hub::client::Source;
+    let Some(desk) = Desk::open("cancelling_a_queued_server_action_keeps_the_remaining_results_in_order") else { return };
+    desk.grant(true);
+    let (ctrl, mut requests) = desk.hub.rt.block_on(desk.hub.test_requests());
+    desk.hub.test_action_queue(&ctrl);
+    let start = |name: &'static str, permit: automation::Permit| {
+        drawn(&desk.window, move |cx| cx.update_main_view(|w: &mut RexWindow, _| permit.invoke(|| w.server_action(name.into(), None, false, "api")).unwrap()).unwrap())
+    };
+    // This fixture drives the input queue on the test thread. Cancel
+    // the middle command before the worker takes any of the three.
+    let first = start("first", Default::default());
+    let (permit, submission) = automation::Permit::test(Instant::now() + WAIT);
+    let middle = start("middle", permit);
+    submission.cancel();
+    drop(middle);
+    let last = start("last", Default::default());
+    let source = Source::capture(&desk.hub.state.lock().unwrap(), "local").unwrap();
+    let (tx, finished) = tokio::sync::oneshot::channel();
+    assert!(desk.hub.queue_client_action(&source, async move {
+        let _ = tx.send(());
+    }));
+    desk.hub.rt.block_on(async {
+        tokio::time::timeout(WAIT, async {
+            for name in ["first", "last"] {
+                let (request, reply) = requests.recv().await.unwrap();
+                assert_eq!(request["method"], "client.action");
+                assert_eq!(request["payload"]["action"], name);
+                reply.send(json!({"result":name})).unwrap();
+            }
+            finished.await.unwrap();
+            let last = last.finish();
+            tokio::pin!(last);
+            tokio::select! {
+                biased;
+                _ = &mut last => panic!("the last response overtook the first"),
+                _ = std::future::ready(()) => {}
+            }
+            assert_eq!(first.finish().await.unwrap_or_else(|e| panic!("{}", e.message)), "first");
+            assert_eq!(last.await.unwrap_or_else(|e| panic!("{}", e.message)), "last");
+            assert!(requests.try_recv().is_err());
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
+fn a_server_action_answers_its_prompt_before_applying_the_returned_command_once() {
+    let Some(desk) = Desk::open("a_server_action_answers_its_prompt_before_applying_the_returned_command_once") else { return };
+    desk.grant(true);
+    let before = desk.shown();
+    let (ctrl, mut requests) = desk.hub.rt.block_on(desk.hub.test_requests());
+    desk.hub.test_action_queue(&ctrl);
+    let action = olo_rex_client::KeymapAction { name: "choose_sidebar".into(), kind: Some("lua".into()), ..Default::default() };
+    app().keymap.rebuild_with_actions(&[], &[], &[], &[action]);
+    let run = drawn(&desk.window, |cx| cx.update_main_view(|w: &mut RexWindow, cx| w.run_command("choose_sidebar", Some(json!({"label":"Show sidebar"})), cx)).unwrap());
+    desk.hub.rt.block_on(async {
+        tokio::time::timeout(WAIT, async {
+            let server = async {
+                let (request, answer) = requests.recv().await.unwrap();
+                assert_eq!(request["method"], "client.action");
+                assert_eq!(request["payload"]["action"], "choose_sidebar");
+                assert_eq!(request["payload"]["origin"], "api");
+                let label = &request["payload"]["args"]["label"];
+                assert_eq!(label, "Show sidebar");
+                desk.hub
+                    .test_event(
+                        &ctrl,
+                        "client_prompt_requested",
+                        json!({
+                            "action":"choose_sidebar", "call_id":"ask", "timeout_ms":30000,
+                            "prompt":{"kind":"pick","title":"Change sidebar","items":[
+                                {"id":"stay","title":"Keep current setting"},{"id":"toggle","title":label}
+                            ]}
+                        }),
+                    )
+                    .await;
+                desk.key("down");
+                desk.key("enter");
+                let (response, ack) = requests.recv().await.unwrap();
+                assert_eq!(response["method"], "client.reply");
+                assert_eq!(response["payload"], json!({"call_id":"ask","result":{"ids":["toggle"]}}));
+                assert_eq!(desk.shown(), before);
+                ack.send(json!({})).unwrap();
+                let choice = &response["payload"]["result"]["ids"][0];
+                answer.send(json!({"result":{"choice":choice},"client_actions":[{"action":"client.sidebar.toggle"}]})).unwrap();
+            };
+            let (result, ()) = tokio::join!(run.finish(), server);
+            assert_eq!(result.unwrap_or_else(|e| panic!("{}", e.message)), json!({"choice":"toggle"}));
+            assert_ne!(desk.shown(), before);
+            assert!(requests.try_recv().is_err());
+        })
+        .await
+        .expect("the reply must not wait behind the script that asked the question");
+    });
+}
+
+#[test]
+fn callbacks_use_only_the_declared_server_during_the_action() {
+    use crate::hub::client::Source;
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        tokio::time::timeout(WAIT, async {
+            let (local, mut incoming) = hub.test_requests().await;
+            let (target, mut methods) = hub.test_requests().await;
+            let (config, host) = {
+                let mut state = hub.state.lock().unwrap();
+                for (name, ctrl) in [("local", &local), ("work", &target)] {
+                    let mut host = crate::hub::HostRuntime::test_connected(name, HashMap::new());
+                    host.control = Some(ctrl.clone());
+                    host.is_local = name == "local";
+                    state.hosts.insert(name.to_owned(), host);
+                    state.settings.host_policies.entry(name.into()).or_default().allow_ui_remote_control = true;
+                }
+                (Source::capture(&state, "local").unwrap(), Source::capture(&state, "work").unwrap())
+            };
+            let invoke = hub.invoke_script(&config, &host, "list_tabs", None, "key", None, None);
+            let observe = async {
+                let (action, complete) = incoming.recv().await.unwrap();
+                assert_eq!(action["method"], "client.action");
+                let id = &action["payload"]["servers"][0]["id"];
+                assert!(id.is_string());
+                let callback = |call: &str, server: &Value, method: &str| json!({"call_id":call,"server":server,"method":method,"args":{}});
+                hub.test_event(&local, "client_call_requested", callback("wrong", &json!("work"), "session.list")).await;
+                let (reply, ack) = incoming.recv().await.unwrap();
+                assert_eq!(reply["payload"]["error"]["code"], "refused");
+                ack.send(json!({})).unwrap();
+                hub.test_event(&local, "client_call_requested", callback("write", id, "session.destroy")).await;
+                let (reply, ack) = incoming.recv().await.unwrap();
+                assert_eq!(reply["payload"]["error"]["code"], "not_supported");
+                ack.send(json!({})).unwrap();
+                hub.test_event(&local, "client_call_requested", callback("read", id, "session.list")).await;
+                let (method, answer) = methods.recv().await.unwrap();
+                assert_eq!(method["method"], "session.list");
+                answer.send(json!({"sessions":[]})).unwrap();
+                let (reply, ack) = incoming.recv().await.unwrap();
+                assert_eq!(reply["payload"], json!({"call_id":"read","result":{"sessions":[]}}));
+                ack.send(json!({})).unwrap();
+                complete.send(json!({"result":42,"client_actions":[]})).unwrap();
+                id.clone()
+            };
+            let (result, id) = tokio::join!(invoke, observe);
+            assert_eq!(result.unwrap().result, Some(json!(42)));
+            hub.test_event(&local, "client_call_requested", json!({"call_id":"late","server":id,"method":"session.list"})).await;
+            let (reply, ack) = incoming.recv().await.unwrap();
+            assert_eq!(reply["payload"]["error"]["code"], "refused");
+            assert!(methods.try_recv().is_err());
+            ack.send(json!({})).unwrap();
+
+            let invoke = hub.invoke_script(&config, &host, "list_tabs", None, "key", None, None);
+            let revoke = async {
+                let (action, complete) = incoming.recv().await.unwrap();
+                let server = &action["payload"]["servers"][0]["id"];
+                hub.test_event(&local, "client_call_requested", json!({"call_id":"held","server":server,"method":"session.list"})).await;
+                let (_, answer) = methods.recv().await.unwrap();
+                hub.state.lock().unwrap().settings.host_policies.get_mut("work").unwrap().allow_ui_remote_control = false;
+                answer.send(json!({"sessions":["private"]})).unwrap();
+                let (reply, ack) = incoming.recv().await.unwrap();
+                assert_eq!(reply["payload"]["error"]["code"], "refused");
+                assert!(reply["payload"].get("result").is_none());
+                ack.send(json!({})).unwrap();
+                complete.send(json!({"result":42,"client_actions":[]})).unwrap();
+            };
+            let (result, ()) = tokio::join!(invoke, revoke);
+            assert!(result.is_err());
+        })
+        .await
+        .expect("the callback must finish while client.action is still pending");
+    });
+}

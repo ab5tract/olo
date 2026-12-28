@@ -1,0 +1,534 @@
+//! Display the current workspace's Preferences book in a kit window.
+use super::book::{Book, Editor, Entry, Layout};
+use super::*;
+use olo_kit::file_panel::{self, FilePanel, PanelResult};
+use olo_kit::widgets::{CheckBox, Column, ColumnListView, ListModel, MenuField, Slider};
+use olo_kit::{Cx, words::of_text};
+use otalk::{Kind, SETTINGS, Setting};
+use std::sync::Mutex;
+
+#[cfg(test)]
+mod tests;
+
+struct Slot {
+    layout: Option<Arc<Layout>>,
+    window: Option<WindowHandle<Panel>>,
+}
+
+static PANEL: Mutex<Slot> = Mutex::new(Slot { layout: None, window: None });
+
+pub(super) fn install(book: Result<Book, String>) -> Result<(), String> {
+    let mut slot = PANEL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Ok(source) = &book
+        && slot.layout.as_ref().is_some_and(|layout| layout.source == *source)
+    {
+        return Ok(());
+    }
+    match book.and_then(Layout::new) {
+        Ok(layout) => {
+            let layout = Arc::new(layout);
+            if let Some(window) = &slot.window {
+                window.messenger().send(Event::Layout(layout.clone()));
+            }
+            slot.layout = Some(layout);
+            Ok(())
+        }
+        Err(error) => {
+            slot.layout = None;
+            if let Some(window) = slot.window.take() {
+                window.close();
+            }
+            Err(error)
+        }
+    }
+}
+
+fn options(layout: &Layout) -> WindowOptions {
+    WindowOptions::new(of_text(&layout.source.title), 552., 464.).floating().min_size(330., 207.).keep_size("rex-client-preferences")
+}
+
+pub(crate) fn open(focus: Option<&str>) -> Result<(), String> {
+    crate::alternate::profile().ok_or("Open preferences in the alternate client.")?;
+    let mut panel = PANEL.lock().unwrap_or_else(|e| e.into_inner());
+    let layout = panel.layout.clone().ok_or("The workspace has no Preferences screen.")?;
+    let focus = focus.map(|id| layout.position(id).ok_or("Unknown setting.")).transpose()?;
+    if let Some(window) = panel.window.as_ref().filter(|w| w.is_open()) {
+        if let Some(index) = focus {
+            window.messenger().send(Event::Select(layout.entries[index].setting.id));
+        }
+        window.with(|cx| cx.activate_window());
+        return Ok(());
+    }
+    enqueue(
+        Box::new(|model| {
+            model.begin_edit();
+            Ok((Effect::None, Value::Null))
+        }),
+        Box::new(|_| {}),
+    )?;
+    panel.window = Some(olo_kit::open_window(options(&layout), move |cx| Panel::new(layout, focus, cx)));
+    Ok(())
+}
+
+pub(super) fn refresh() {
+    if let Some(panel) = PANEL.lock().unwrap_or_else(|e| e.into_inner()).window.as_ref() {
+        panel.messenger().send(Event::Changed);
+    }
+}
+
+enum Event {
+    Layout(Arc<Layout>),
+    Changed,
+    Select(&'static str),
+    Theme(Option<PathBuf>),
+    Imported(Result<Value, String>),
+    Finished(&'static str, Result<Value, String>),
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    Setting,
+    Group,
+    All,
+}
+
+impl Scope {
+    fn targets(self, layout: &Layout, index: usize) -> &[Entry] {
+        match self {
+            Self::Setting => std::slice::from_ref(&layout.entries[index]),
+            Self::Group => layout.group(index),
+            Self::All => &layout.entries,
+        }
+    }
+
+    fn enabled(self, layout: &Layout, index: usize, model: &SettingsModel) -> (bool, bool) {
+        let mut rows = self.targets(layout, index).iter().map(|e| e.setting).filter(|s| otalk::supported(s.id));
+        (rows.clone().any(|s| !model.at_default(s)), rows.any(|s| model.changed(s.id)))
+    }
+
+    fn edit(self, layout: &Layout, index: usize, revert: bool) -> Edit {
+        // Keep related values such as the SSH agent and its socket in
+        // one reset when the book includes the entire native group.
+        let scopes = match self {
+            Self::Setting => vec![layout.entries[index].setting.id],
+            Self::All => vec!["all"],
+            Self::Group => {
+                let selected = layout.group(index);
+                let mut keys = Vec::new();
+                for s in selected.iter().map(|e| e.setting).filter(|s| otalk::supported(s.id)) {
+                    if !keys.contains(&s.group) {
+                        let whole = SETTINGS.iter().filter(|t| t.group == s.group).all(|t| selected.iter().any(|e| e.setting.id == t.id));
+                        keys.push(if whole { s.group } else { s.id });
+                    }
+                }
+                keys
+            }
+        };
+        Box::new(move |model| {
+            let mut changed = false;
+            for scope in scopes {
+                let effects = if revert { model.revert(scope)? } else { model.defaults(scope)? };
+                changed |= !effects.is_empty();
+            }
+            Ok((if changed { Effect::All } else { Effect::None }, Value::Null))
+        })
+    }
+}
+
+struct Panel {
+    layout: Arc<Layout>,
+    section: Option<usize>,
+    search: Child<TextField>,
+    field: Child<TextField>,
+    list: ListModel,
+    rows: Vec<usize>,
+    selected: Option<usize>,
+    scope: Scope,
+    importing: bool,
+    draft: Option<String>,
+    problem: Option<String>,
+}
+
+fn summary(s: &Setting, value: &Value) -> String {
+    if !otalk::supported(s.id) {
+        return olo_kit::words::tr("Unavailable").to_owned();
+    }
+    match value {
+        Value::Bool(b) => olo_kit::words::tr(if *b { "On" } else { "Off" }).to_owned(),
+        Value::String(s) if s.is_empty() => olo_kit::words::tr("Default").to_owned(),
+        Value::String(s) => s.replace('_', " "),
+        Value::Object(_) => ["tabs", "notifications", "dock_badge", "sound"].iter().filter(|&&name| value[name] == true).map(|name| name.replace('_', " ")).collect::<Vec<_>>().join(", "),
+        _ => value.to_string(),
+    }
+}
+
+fn theme_edit(path: PathBuf) -> Edit {
+    Box::new(move |model| {
+        let slots = ["client.setting.themes.light.palette", "client.setting.themes.dark.palette"].map(|id| (id, model.read(id)));
+        let effect = model.import_theme(&path)?;
+        let changed = slots.into_iter().find_map(|(id, before)| (model.read(id) != before).then_some(id));
+        Ok((effect, json!(changed)))
+    })
+}
+
+impl Panel {
+    fn new(layout: Arc<Layout>, focus: Option<usize>, cx: &mut Cx<Self>) -> Self {
+        let search = widgets::text_field(cx, |f| f.name("Find a setting").hint("Find a setting…"));
+        let field = widgets::text_field(cx, |f| f.name("Value").max_len(8192));
+        cx.subscribe(&search, |v: &mut Self, e: &TextFieldEvent, cx: &mut Cx<Self>| match e {
+            TextFieldEvent::Changed => v.filter(None, cx),
+            TextFieldEvent::Entered => v.list.focus(cx),
+            _ => {}
+        });
+        cx.subscribe(&field, |v: &mut Self, e: &TextFieldEvent, cx: &mut Cx<Self>| match e {
+            TextFieldEvent::Changed => {
+                v.draft = Some(v.field.read(cx).text().to_owned());
+                v.problem = None;
+                cx.invalidate();
+            }
+            TextFieldEvent::Entered => v.accept(cx),
+            _ => {}
+        });
+        let section = layout.initial;
+        let mut panel = Self { layout, section, search, field, list: ListModel::new(false), rows: Vec::new(), selected: None, scope: Scope::Setting, importing: false, draft: None, problem: None };
+        panel.filter(focus, cx);
+        if focus.is_some() {
+            panel.list.focus(cx);
+        } else {
+            panel.search.focus(cx);
+        }
+        panel
+    }
+
+    fn filter(&mut self, focus: Option<usize>, cx: &mut Cx<Self>) {
+        if let Some(index) = focus
+            && self.section.is_some()
+        {
+            self.section = Some(self.layout.entries[index].section);
+        }
+        self.rows = self.layout.matches(self.section, self.search.read(cx).text());
+        let mut row = focus.and_then(|index| self.rows.iter().position(|&i| i == index));
+        if let Some(index) = focus
+            && row.is_none()
+            && self.draft.is_some()
+        {
+            // A renamed setting can stop matching a search during a live edit.
+            self.search.update(cx, |field, cx| field.set_text(String::new(), cx));
+            self.rows = self.layout.matches(self.section, "");
+            row = self.rows.iter().position(|&i| i == index);
+        }
+        self.list.cancel_pending_open();
+        self.list.state_mut().selected.clear();
+        if !self.rows.is_empty() {
+            self.list.select_row(row.unwrap_or(0));
+        }
+        self.select(cx);
+    }
+
+    fn select(&mut self, cx: &mut Cx<Self>) {
+        let row = self.list.selected_row();
+        let next = row.and_then(|i| self.rows.get(i).copied());
+        if self.selected != next {
+            self.scope = Scope::Setting;
+            // An Undo or a late paste from the old setting must not reach the new one.
+            self.field.update(cx, |field, cx| field.clear_secret(cx));
+            self.selected = next;
+            self.problem = None;
+            self.draft = None;
+        }
+        if let Some(row) = row {
+            self.list.reveal(cx, row);
+        }
+        self.sync(cx);
+    }
+
+    fn sync(&mut self, cx: &mut Cx<Self>) {
+        if let Some(index) = self.selected
+            && matches!(self.layout.item(index).editor, Editor::Text | Editor::Palette)
+        {
+            let value = otalk::current().read(self.layout.entries[index].setting.id).unwrap();
+            let text = value.as_str().unwrap_or_default();
+            let label = of_text(&self.layout.item(index).label);
+            let editing = self.draft.is_some();
+            self.field.update(cx, |field, cx| {
+                field.set_name(label, cx);
+                if !editing && field.text() != text {
+                    field.set_text(text.to_owned(), cx);
+                }
+            });
+        }
+        cx.invalidate();
+    }
+
+    fn accept(&mut self, cx: &mut Cx<Self>) {
+        if let Some(index) = self.selected {
+            let s = self.layout.entries[index].setting;
+            if matches!(self.layout.item(index).editor, Editor::Text | Editor::Palette) {
+                let value = self.field.read(cx).text().to_owned();
+                self.send(s.id, json!({"value":value}), cx);
+            }
+        }
+    }
+
+    fn send(&mut self, source: &'static str, args: Value, cx: &mut Cx<Self>) {
+        self.submit(source, request(source, args), cx);
+    }
+
+    fn submit(&mut self, source: &'static str, edit: Result<Edit, String>, cx: &mut Cx<Self>) {
+        let to = cx.messenger();
+        self.problem = edit
+            .and_then(|edit| {
+                enqueue(
+                    edit,
+                    Box::new(move |result| {
+                        to.send(Event::Finished(source, result));
+                    }),
+                )
+            })
+            .err();
+        cx.invalidate();
+    }
+
+    fn choose_theme(&mut self, cx: &mut Cx<Self>) {
+        let Some(home) = crate::hub::local_home() else {
+            self.problem = Some("Rex couldn’t find your home folder.".into());
+            cx.invalidate();
+            return;
+        };
+        self.importing = true;
+        let target = cx.messenger();
+        let prompt = olo_kit::words::tr("Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.");
+        file_panel::show("Import Theme…", FilePanel::open(home).message(prompt), move |answer| {
+            target.send(Event::Theme(match answer.result {
+                PanelResult::Chosen(path) => Some(path),
+                PanelResult::Cancelled | PanelResult::Several(_) => None,
+            }));
+        });
+        cx.invalidate();
+    }
+
+    fn editor(&self, index: usize, value: &Value, cx: &mut Cx<Self>) -> Element {
+        let s = self.layout.entries[index].setting;
+        let item = self.layout.item(index);
+        let label = of_text(&item.label);
+        let row = div().flex().items_center().flex_shrink_0().min_w_0().gap(px(m::TIGHT));
+        if !otalk::supported(s.id) {
+            return row.child(StringView::new("Unavailable on this desktop.").dim(true));
+        }
+        let id = s.id;
+        match item.editor {
+            Editor::Switch => row.child(CheckBox::new(label, value == true).on_toggle(cx.listener(move |v: &mut Self, on: &bool, cx| v.send(id, json!({"value":on}), cx)))),
+            Editor::Choice => {
+                let options = s.choices();
+                let labels = options.iter().map(|s| s.replace('_', " ").into()).collect();
+                let selected = options.iter().position(|o| value == *o).unwrap_or(0);
+                row.child(MenuField::new(id, labels, selected).name(label).on_change(cx.listener(move |v: &mut Self, index: &usize, cx| {
+                    if let Some(choice) = options.get(*index) {
+                        v.send(id, json!({"value":choice}), cx);
+                    }
+                })))
+            }
+            Editor::Slider => {
+                let Kind::Number(_, min, max, step) = s.kind else { unreachable!("validated slider") };
+                let n = value.as_f64().unwrap_or_default();
+                row.child(div().flex_1().child(Slider::new(id, n as f32, min as f32..=max as f32).name(label).step(step as f32).on_change(cx.listener(move |v: &mut Self, n: &f32, cx| {
+                    v.send(id, json!({"value":n}), cx);
+                }))))
+                .child(StringView::new(format!("{n:.2}")))
+            }
+            Editor::Text | Editor::Palette => {
+                let mut row = row
+                    .child(div().min_w_0().flex_1().child(TextControl::new(cx, &self.field).error(self.problem.is_some())))
+                    .child(Button::new("Apply").enabled(self.draft.is_some()).on_click(cx.listener(|v: &mut Self, _, cx| v.accept(cx))));
+                if item.editor == Editor::Palette {
+                    row = row.child(Button::new("Import Theme…").enabled(!self.importing).on_click(cx.listener(|v: &mut Self, _, cx| v.choose_theme(cx))));
+                }
+                row
+            }
+            Editor::Channels => {
+                let mut row = row.flex_wrap();
+                for (key, title) in [("tabs", "Tabs"), ("dock_badge", "Deskbar"), ("notifications", "Notifications"), ("sound", "Sound")] {
+                    row = row.child(CheckBox::new(title, value[key] == true).id(format!("{id}-{key}")).on_toggle(cx.listener(move |v: &mut Self, on: &bool, cx| v.send(id, json!({(key):on}), cx))));
+                }
+                let sounds = otalk::SOUNDS;
+                let labels = sounds.iter().map(|s| (*s).into()).collect();
+                let selected = sounds.iter().position(|sound| value["sound_name"] == *sound).unwrap_or(0);
+                row.child(MenuField::new(format!("{id}.sound"), labels, selected).name("Alert sound").on_change(cx.listener(move |v: &mut Self, index: &usize, cx| {
+                    if let Some(sound) = sounds.get(*index) {
+                        v.send(id, json!({"sound_name":sound}), cx);
+                    }
+                })))
+                .child(Button::new("Play").on_click(move |_, _| {
+                    let model = otalk::current();
+                    let (name, volume) = model.preview_cue(model.value(id)["sound_name"].as_str());
+                    if let Some(app) = APP.get() {
+                        app.lock().unwrap_or_else(|e| e.into_inner()).attention.preview_sound(name, volume);
+                    } else {
+                        olo_kit::notify::Notifier::with_events("Olo Rex Client", "olo-rex", |_| {}).play_cue(name, volume);
+                    }
+                }))
+            }
+        }
+    }
+}
+
+impl View for Panel {
+    type Message = Event;
+
+    fn message(&mut self, msg: Event, cx: &mut Cx<Self>) {
+        match msg {
+            Event::Layout(layout) => {
+                let focused = self.selected.and_then(|i| layout.position(self.layout.entries[i].setting.id));
+                self.section = self.section.and_then(|old| layout.source.sections.iter().position(|s| s.id == self.layout.source.sections[old].id));
+                self.selected = focused;
+                self.scope = Scope::Setting;
+                self.layout = layout;
+                cx.set_window_title(of_text(&self.layout.source.title));
+                self.filter(focused, cx);
+            }
+            Event::Theme(path) => {
+                let Some(path) = path else {
+                    self.importing = false;
+                    cx.invalidate();
+                    return;
+                };
+                let target = cx.messenger();
+                if let Err(error) = enqueue(
+                    theme_edit(path),
+                    Box::new(move |result| {
+                        target.send(Event::Imported(result));
+                    }),
+                ) {
+                    self.importing = false;
+                    self.problem = Some(error);
+                    cx.invalidate();
+                }
+            }
+            Event::Imported(result) => {
+                self.importing = false;
+                match result {
+                    Ok(Value::String(id)) if self.selected.is_some_and(|i| self.layout.item(i).editor == Editor::Palette) => {
+                        if let Some(index) = self.layout.position(&id) {
+                            self.message(Event::Select(self.layout.entries[index].setting.id), cx);
+                            return;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => self.problem = Some(error),
+                }
+                self.sync(cx);
+            }
+            Event::Select(id) => {
+                let Some(index) = self.layout.position(id) else { return };
+                self.search.update(cx, |f, cx| f.set_text(String::new(), cx));
+                self.filter(Some(index), cx);
+                self.list.focus(cx);
+            }
+            Event::Finished(id, result) if self.selected.is_some_and(|i| self.layout.entries[i].setting.id == id) => {
+                match result {
+                    Ok(value) if value.is_null() || value.as_str() == self.draft.as_deref() => self.draft = None,
+                    Ok(_) => {}
+                    Err(error) => self.problem = Some(error),
+                }
+                self.sync(cx);
+            }
+            _ => self.sync(cx),
+        }
+    }
+
+    fn command(&mut self, command: &str, cx: &mut Cx<Self>) -> bool {
+        match command {
+            "close" => cx.request_close(),
+            "find" => self.search.focus(cx),
+            _ => return false,
+        }
+        true
+    }
+
+    fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        let compact = f32::from(cx.viewport_size().height) < 320.;
+        let pad = if compact { m::TIGHT } else { m::WINDOW_INSET };
+        let width = (f32::from(cx.viewport_size().width) - 2. * pad - widgets::SCROLL_BAR - m::TIGHT).max(1.);
+        let model = otalk::current();
+        if let Some(row) = self.list.selected_row() {
+            self.list.keep_in_sight(row);
+        }
+        let values = model.clone();
+        let list = ColumnListView::new(
+            cx,
+            "rex-preferences",
+            &self.list,
+            vec![Column::new("Setting", width * 0.6).no_sort(), Column::new("Value", width * 0.4).no_sort()],
+            self.rows.len(),
+            move |v: &Self, cell, g| {
+                if let Some(&i) = v.rows.get(cell.row) {
+                    let setting = v.layout.entries[i].setting;
+                    if cell.column == 0 {
+                        cell.text(g, of_text(&v.layout.item(i).label));
+                    } else {
+                        cell.text(g, summary(setting, &values.read(setting.id).unwrap()));
+                    }
+                }
+            },
+        )
+        .empty_text("No matching settings.")
+        .on_select(cx.listener(|v: &mut Self, _, cx| v.select(cx)))
+        .on_open(cx.listener(|v: &mut Self, _, cx| {
+            if let Some(index) = v.selected {
+                let s = v.layout.entries[index].setting;
+                if otalk::supported(s.id) {
+                    match v.layout.item(index).editor {
+                        Editor::Switch | Editor::Choice => v.send(s.id, json!({}), cx),
+                        Editor::Text | Editor::Palette => v.field.focus(cx),
+                        _ => {}
+                    }
+                }
+            }
+        }));
+        let list = if compact { list.no_header() } else { list };
+        let mut sections = vec!["All".into()];
+        sections.extend(self.layout.source.sections.iter().map(|s| of_text(&s.title)));
+        let section = MenuField::new("preferences-section", sections, self.section.map_or(0, |i| i + 1)).name("Section").on_change(cx.listener(|v: &mut Self, index: &usize, cx| {
+            v.section = index.checked_sub(1);
+            v.filter(None, cx);
+        }));
+        let search = div().flex().flex_shrink_0().items_center().gap(px(m::TIGHT)).child(section).child(div().flex_1().min_w_0().child(TextControl::new(cx, &self.search)));
+        let mut panel = div().size_full().flex().flex_col().p(px(pad)).gap(px(if compact { m::TIGHT } else { m::STACK })).child(search).child(div().flex_1().min_h_0().child(list));
+        if let Some(index) = self.selected {
+            let s = self.layout.entries[index].setting;
+            let group = of_text(&self.layout.section(index).title);
+            let value = model.read(s.id).unwrap();
+            if !compact {
+                panel = panel.child(StringView::new(format!("{} / {}", group, of_text(&self.layout.item(index).label))).bold(true).cut(true));
+            }
+            panel = panel.child(self.editor(index, &value, cx));
+            if let Some(problem) = &self.problem {
+                panel = panel.child(widgets::inline_error(problem.clone()));
+            }
+            let scope = MenuField::new("reset-scope", vec!["Setting".into(), group, "All".into()], self.scope as usize).name("Scope").on_change(cx.listener(|v: &mut Self, index: &usize, cx| {
+                v.scope = [Scope::Setting, Scope::Group, Scope::All][*index];
+                cx.invalidate();
+            }));
+            let mut buttons = div().flex().flex_wrap().flex_shrink_0().items_center().gap(px(m::TIGHT)).child(scope);
+            let (defaults, revert) = self.scope.enabled(&self.layout, index, &model);
+            for (label, reset, enabled) in [("Defaults", false, defaults), ("Revert", true, revert)] {
+                buttons = buttons.child(Button::new(label).enabled(enabled).on_click(cx.listener(move |v: &mut Self, _, cx| {
+                    if let Some(i) = v.selected
+                        && v.layout.entries[i].setting.id == s.id
+                    {
+                        v.submit(s.id, Ok(v.scope.edit(&v.layout, i, reset)), cx);
+                    }
+                })));
+            }
+            if model.developer_mode() && s.id == "client.setting.developer.mode.enabled" {
+                buttons = buttons.child(Button::new("Diagnostics…").enabled(workspace().is_some()).on_click(|_, _| {
+                    if let Some(window) = workspace() {
+                        window.messenger().send(WinMsg::Command("client.diagnostics".into()));
+                    }
+                }));
+            }
+            panel = panel.child(buttons);
+        }
+        panel
+    }
+}

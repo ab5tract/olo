@@ -1,0 +1,361 @@
+//! Session disclosure is local to a workspace. The rows refer to Rex
+//! IDs even when two hosts have sessions or panes with the same title.
+
+use super::*;
+use crate::keymap::WorkspaceChoice;
+use std::collections::BTreeMap;
+
+#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct Groups(BTreeMap<String, BTreeMap<String, bool>>);
+
+impl Groups {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn open(&self, host: &str, session: &str, selected: bool) -> bool {
+        self.0.get(host).and_then(|rows| rows.get(session)).copied().unwrap_or(selected)
+    }
+
+    fn set(&mut self, host: &str, session: &str, open: bool) {
+        self.0.entry(host.to_owned()).or_default().insert(session.to_owned(), open);
+    }
+
+    fn collapse_others<'a>(&mut self, host: &str, keep: &str, sessions: impl Iterator<Item = &'a str>) {
+        for id in sessions {
+            if id != keep {
+                self.set(host, id, false);
+            }
+        }
+    }
+}
+
+pub(crate) struct SessionTab {
+    id: String,
+    title: String,
+    selected: bool,
+}
+
+impl RexWindow {
+    pub(super) fn group_action(&mut self, provider: &str, session: Option<&str>, cx: &mut olo_kit::Cx<Self>) -> ProviderRun {
+        let host = &self.active_host;
+        let Some(id) = session.or(self.active_session.as_deref()) else { return ProviderRun::refused("Choose a session.") };
+        {
+            let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(h) = state.hosts.get(host).filter(|h| h.session_summaries.iter().any(|s| s.session_id == id)) else {
+                return ProviderRun::refused("The session is no longer available.");
+            };
+            if provider == "session.collapse_others" {
+                self.presentation.groups.collapse_others(host, id, h.session_summaries.iter().map(|s| s.session_id.as_str()));
+            } else {
+                self.presentation.groups.set(host, id, provider == "session.expand");
+            }
+        }
+        cx.invalidate();
+        ProviderRun::done(json!({"session_id":id,"expanded":self.presentation.groups.open(host,id,self.active_session.as_deref()==Some(id))}))
+    }
+
+    pub(crate) fn session_tabs(&self, state: &HubState, host: &str, session: &SessionView, labels: &[String]) -> Vec<SessionTab> {
+        let selected = host == self.active_host && self.active_session.as_ref() == Some(&session.session_id);
+        if !self.presentation.groups.open(host, &session.session_id, selected) {
+            return vec![];
+        }
+        let (live, top) = top_level_window_indices(&state.subagents, host, session);
+        top.into_iter()
+            .map(|i| {
+                let top = &session.windows[i].window_id;
+                let id = self.tab_to_show(state, host, session, top, &live);
+                let active = session.active_window_id.as_deref().is_some_and(|id| state.subagents.root_ancestor(host, &session.session_id, id, &live) == *top);
+                SessionTab { id, title: labels.get(i).cloned().unwrap_or_else(|| top.clone()), selected: selected && active }
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn group_rows(&self, host: &str, session: &str, title: String, heading: Element, tabs: Vec<SessionTab>, size: f32, selected: bool, cx: &mut olo_kit::Cx<Self>) -> Element {
+        let (hk, sid) = (host.to_owned(), session.to_owned());
+        let open = self.presentation.groups.open(host, session, selected);
+        // Snap the pitch once so adjacent session and tab highlights
+        // stay the same height at 1.25 and 1.75 scale.
+        let scale = cx.scale_factor();
+        let height = ((m::LABEL_ROW + m::TIGHT + sidebar_growth(size)) * scale).round() / scale;
+        let heading = heading.h(px(height));
+        let latch = widgets::control(format!("rex-fold-{}", style::key(&(host, session))), m::CONTROL_HEIGHT, height, move |g, b, s| {
+            let p = theme::palette();
+            let ink = if s.pressed { style::c(p.keyboard_navigation) } else { style::secondary_text(&p) };
+            crate::transcript_view::paint_disclosure(g, b.center(), open, ink);
+        })
+        .look(open)
+        .agent("DisclosureTriangle", title, Some(open))
+        .focusable()
+        .pointing()
+        .on_click(cx.listener(move |v: &mut Self, _, cx| {
+            v.presentation.groups.set(&hk, &sid, !open);
+            cx.invalidate();
+        }));
+        let heading = div().flex().flex_row().items_center().child(latch).child(div().flex_1().min_w_0().child(heading));
+        let mut rows = div().flex().flex_col().w_full().flex_shrink_0().child(heading);
+        for tab in tabs {
+            let (hk, sid) = (host.to_owned(), session.to_owned());
+            let id = tab.id;
+            let label = tab.title;
+            let chosen = tab.selected;
+            let name = label.clone();
+            let row = widgets::control(format!("rex-group-tab-{}", style::key(&(host, session, &id))), 0., height, move |g, b, _| {
+                let p = theme::palette();
+                if chosen {
+                    style::fill_rect(g, b, style::c(style::selection_ground(&p, p.panel_background, false)));
+                }
+                let ink = if chosen { style::c(style::selection_text(&p, p.panel_text, false)) } else { style::c(p.panel_text) };
+                let left = b.left() + px(m::TIGHT);
+                style::label_fit(g, left, b.center().y, style::Align::Left, name.clone(), size, style::ui_font(FontWeight::NORMAL), ink, (b.right() - left).max(px(0.)));
+            })
+            .look((&label, chosen, size.to_bits()))
+            .agent("Tab", label, Some(chosen))
+            .fills()
+            .pointing()
+            .focusable()
+            .on_click(cx.listener(move |v: &mut Self, _, cx| {
+                if !quick_terminal::reveal_tab(v.id, &hk, &sid, &id) {
+                    v.show_window(hk.clone(), sid.clone(), id.clone(), cx);
+                }
+            }));
+            rows = rows.child(div().w_full().h(px(height)).pl(px(m::CONTROL_HEIGHT + m::WINDOW_INSET + ROW_ICON)).child(row));
+        }
+        rows
+    }
+
+    pub(super) fn choose_workspace(&self, provider: &str, cx: &mut olo_kit::Cx<Self>) -> ProviderRun {
+        if self.presentation.pinned.is_some() {
+            return ProviderRun::refused("Return the tab to its workspace to change sessions.");
+        }
+        let permit = crate::ui::automation::Permit::current();
+        let picker = match keymap::workspace_choice(provider) {
+            Ok(rx) => rx,
+            Err(why) => return ProviderRun::refused(why),
+        };
+        let create = provider == "session.new.on_host";
+        let sidebar = (self.side_pane.collapsed(), self.side_pane.width());
+        let source = self.id;
+        let window = cx.view_handle();
+        ProviderRun::pending(async move {
+            let request = picker.await.map_err(|_| "The choice was canceled.")?;
+            let WorkspaceChoice { host, connection, session, tab, pane, new_window } = request;
+            if !window.is_open() {
+                return Err("The workspace closed.".into());
+            }
+            let hub = the_hub();
+            let session = if create {
+                let view = hub.automation_create_until(&host, &connection, None, None, None, None, permit.clone()).await?;
+                view.session_id
+            } else {
+                session.ok_or("Choose a session.")?
+            };
+            let selected = {
+                let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                let h = state.hosts.get(&host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(&connection))).ok_or("The host reconnected.")?;
+                let view = h.sessions.get(&session).ok_or("The session closed.")?;
+                if let Some(id) = &tab {
+                    let target = view.windows.iter().find(|w| &w.window_id == id).ok_or("The tab closed.")?;
+                    if pane.as_ref().is_some_and(|id| target.find_block(id).is_none()) {
+                        return Err("The pane moved or closed.".into());
+                    }
+                } else if pane.is_some() {
+                    return Err("This pane has no tab.".into());
+                }
+                view.clone()
+            };
+            if let Some(id) = &tab {
+                hub.reveal_workspace_until(&host, &connection, &selected, id, pane.as_deref(), permit).await?;
+            } else if !create && let Some(permit) = permit {
+                permit.begin()?;
+            }
+            if new_window {
+                let tab = tab.or_else(|| selected.active_window().or_else(|| selected.windows.first()).map(|w| w.window_id.clone()));
+                let result = json!({"session_id":session, "window_id":tab, "block_id":pane});
+                let destination = DestinationWindow { host, session, tab, pane, connection };
+                if !destination.current() {
+                    return Err("The destination changed. Choose it again.".into());
+                }
+                if let Some(tab) = &destination.tab
+                    && quick_terminal::reveal_tab(source, &destination.host, &destination.session, tab)
+                {
+                    return Ok(result);
+                }
+                let saved = SavedWorkspaceState {
+                    active_host: destination.host.clone(),
+                    active_session: Some(destination.session.clone()),
+                    session_index: 0,
+                    sidebar_collapsed: sidebar.0,
+                    sidebar_width: sidebar.1,
+                    active_screen: None,
+                    active_screen_tab: None,
+                    went: Default::default(),
+                    pinned: None,
+                    groups: Default::default(),
+                    host_filter: Default::default(),
+                };
+                let current = move || window.is_open() && destination.current() && !destination.pinned();
+                let id = crate::alternate::open_workspace_if(saved, Some(Box::new(current))).await?;
+                let mut result = result;
+                result["workspace_id"] = json!(id);
+                return Ok(result);
+            }
+            show(window, host, session, tab, pane, connection).await
+        })
+    }
+
+    pub(super) fn create_workspace(&mut self, tab: bool, cx: &mut olo_kit::Cx<Self>) -> ProviderRun {
+        if self.presentation.pinned.is_some() {
+            return ProviderRun::refused("Return the tab to its workspace to open another tab or session.");
+        }
+        let host = self.active_host.clone();
+        let control = the_hub().state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(&host).and_then(|h| h.control.clone());
+        let Some(control) = control else { return ProviderRun::refused("The host is disconnected.") };
+        let window = cx.view_handle();
+        if tab && self.active_session.is_some() {
+            let Some((chosen, view)) = self.resolve_active_session().filter(|(key, _)| *key == host) else {
+                return ProviderRun::refused("The selected session is not attached.");
+            };
+            let result = the_hub().new_workspace_tab(&chosen, &view);
+            let started = crate::activity_watch::active_transcript();
+            self.exit_screen_for_navigation(cx);
+            return ProviderRun::pending(async move {
+                let tab = result.await?;
+                if let Some(transcript) = started {
+                    crate::activity_watch::close_viewer_if(&transcript);
+                }
+                Ok(json!({"session_id":view.session_id,"window_id":tab}))
+            });
+        }
+        let answer = the_hub().automation_create_until(&host, &control, None, None, None, None, crate::ui::automation::Permit::current());
+        ProviderRun::pending(async move {
+            let view = answer.await?;
+            show(window, host, view.session_id, view.active_window_id, None, control).await
+        })
+    }
+}
+
+/// Keep the selected record pinned until the desktop handles the launch.
+struct DestinationWindow {
+    host: String,
+    session: String,
+    tab: Option<String>,
+    pane: Option<String>,
+    connection: olo_rex_client::ControlClient,
+}
+
+impl DestinationWindow {
+    fn current(&self) -> bool {
+        if self.connection.is_closed() {
+            return false;
+        }
+        let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(server) = state.hosts.get(&self.host).filter(|h| h.conn_state == HostConnState::Connected && h.control.as_ref().is_some_and(|c| c.same_connection(&self.connection))) else {
+            return false;
+        };
+        server.sessions.get(&self.session).is_some_and(|view| destination_shown(view, self.tab.as_deref(), self.pane.as_deref()))
+    }
+
+    fn pinned(&self) -> bool {
+        self.tab.as_ref().is_some_and(|tab| quick_terminal::markers(&self.host, &self.session).contains_key(tab))
+    }
+}
+
+fn destination_shown(view: &SessionView, tab: Option<&str>, pane: Option<&str>) -> bool {
+    let active = view.active_window().or_else(|| view.windows.first());
+    active.map(|w| w.window_id.as_str()) == tab
+        && pane.is_none_or(|id| active.is_some_and(|w| crate::workspace::focused(w) == Some(id) && w.find_block(id).is_some_and(|b| b.availability.as_ref().is_none_or(|a| a.is_ready()))))
+}
+
+async fn show(window: WindowHandle<RexWindow>, host: String, session: String, tab: Option<String>, pane: Option<String>, connection: olo_rex_client::ControlClient) -> Result<Value, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window.update(move |view, cx| {
+        let present = {
+            let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+            state.hosts.get(&host).is_some_and(|h| {
+                h.control.as_ref().is_some_and(|c| c.same_connection(&connection))
+                    && h.sessions.get(&session).is_some_and(|s| tab.as_ref().is_none_or(|id| s.windows.iter().any(|w| &w.window_id == id && pane.as_deref().is_none_or(|p| w.find_block(p).is_some()))))
+            })
+        };
+        if !present {
+            let _ = tx.send(Err("The selection changed before the window could show it.".to_owned()));
+            return;
+        }
+        view.exit_screen_for_navigation(cx);
+        crate::activity_watch::close_viewer();
+        view.message(WinMsg::SelectSession(host.clone(), session.clone()), cx);
+        if let Some(id) = &tab {
+            quick_terminal::reveal_tab(view.id, &host, &session, id);
+        }
+        let _ = tx.send(Ok(json!({"session_id":session,"window_id":tab,"block_id":pane})));
+    });
+    rx.await.map_err(|_| "The workspace closed.")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_workspace_requires_the_requested_tab_and_focused_pane() {
+        let mut view: SessionView = serde_json::from_value(json!({
+            "revision":1, "session_id":"s", "active_window_id":"one",
+            "windows":[
+                {"window_id":"one", "layers":[{"kind":"tiled","layer_id":"l","blocks":[{"block_id":"a"}]}]},
+                {"window_id":"two", "layers":[{"kind":"tiled","layer_id":"m","blocks":[{"block_id":"b"}]}]}
+            ]
+        }))
+        .unwrap();
+        assert!(destination_shown(&view, Some("one"), Some("a")));
+        assert!(!destination_shown(&view, Some("two"), Some("b")));
+        assert!(!destination_shown(&view, Some("one"), Some("b")));
+        view.windows.reverse();
+        assert!(destination_shown(&view, Some("one"), Some("a")));
+        view.active_window_id = Some("two".into());
+        assert!(!destination_shown(&view, Some("one"), None));
+        assert!(destination_shown(&view, Some("two"), Some("b")));
+    }
+
+    #[test]
+    fn collapse_others_keeps_the_named_group_and_its_namesake_on_another_host() {
+        let mut groups = Groups::default();
+        groups.set("bench", "same", true);
+        groups.set("local", "same", true);
+        groups.set("bench", "keep", true);
+        groups.collapse_others("bench", "keep", ["same", "keep"].into_iter());
+        assert!(!groups.open("bench", "same", true));
+        assert!(groups.open("bench", "keep", false));
+        assert!(groups.open("local", "same", false));
+        let saved = serde_json::to_string(&groups).unwrap();
+        assert_eq!(serde_json::from_str::<Groups>(&saved).unwrap(), groups);
+    }
+
+    #[test]
+    fn a_queued_launch_cannot_follow_focus_or_another_connection() {
+        let Some(desk) = crate::ui::client_tests::Desk::open("ui::workspace_actions::navigation::tests::a_queued_launch_cannot_follow_focus_or_another_connection") else { return };
+        let session: SessionView = serde_json::from_value(json!({
+            "revision":1, "session_id":"s", "active_window_id":"one",
+            "windows":[{"window_id":"one", "layers":[{"kind":"tiled","layer_id":"l","blocks":[{"block_id":"a"}]}]}, {"window_id":"two"}]
+        }))
+        .unwrap();
+        let connection = {
+            let mut state = desk.hub.state.lock().unwrap();
+            let host = state.hosts.get_mut("local").unwrap();
+            host.sessions.insert("s".into(), session.clone());
+            host.control.clone().unwrap()
+        };
+        let target = DestinationWindow { host: "local".into(), session: "s".into(), tab: Some("one".into()), pane: Some("a".into()), connection };
+        assert!(target.current());
+        desk.hub.state.lock().unwrap().hosts.get_mut("local").unwrap().sessions.get_mut("s").unwrap().active_window_id = Some("two".into());
+        assert!(!target.current());
+        let (control, _requests) = desk.hub.rt.block_on(desk.hub.test_requests());
+        {
+            let mut state = desk.hub.state.lock().unwrap();
+            let host = state.hosts.get_mut("local").unwrap();
+            host.sessions.insert("s".into(), session);
+            host.control = Some(control);
+        }
+        assert!(!target.current());
+    }
+}

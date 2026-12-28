@@ -687,7 +687,12 @@ fn folder_launches_wait_for_the_revision_decision() {
     host.stage().unwrap();
     host.hub.event(HubEvent::OpenFolder("second".into()));
     assert_eq!(host.hub.windows.len(), 1);
-    assert_eq!(host.hub.launches, vec![(vec![], Some("first".to_owned())), (vec![], Some("second".to_owned()))]);
+    let folders = host.hub.launches.iter().map(|(paths, target)| {
+        assert!(paths.is_empty());
+        let Some(crate::WindowTarget::Folder(name)) = target else { panic!("Expected a folder launch") };
+        name.as_str()
+    });
+    assert!(folders.eq(["first", "second"]));
     host.release(Ok(()));
     assert!(host.hub.launches.is_empty());
     assert_eq!(host.hub.windows.len(), 3);

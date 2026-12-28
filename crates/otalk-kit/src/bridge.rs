@@ -1328,8 +1328,17 @@ impl Window {
 
     fn menus(&self, cx: &mut Cx<Self>) -> Vec<Menu> {
         if !self.access.shown() && !self.cleaning() {
-            let native = self.controls.platform.menus(cx);
+            let mut native = self.controls.platform.menus(cx);
             if !native.is_empty() {
+                if let Some(commands) = self.picture.as_ref().and_then(|p| p.view.command_menu()) {
+                    let extra = Menu::new(gestures::caption(commands).to_owned());
+                    if let Some(index) = native.iter().position(|m| m.title == extra.title) {
+                        let menu = std::mem::take(&mut native[index]);
+                        native[index] = keypad::append_commands(menu, commands);
+                    } else {
+                        native.push(keypad::append_commands(extra, commands));
+                    }
+                }
                 return native;
             }
             if let Some(commands) = self.picture.as_ref().and_then(|p| p.view.command_menu()) {
@@ -1403,7 +1412,12 @@ impl Window {
     }
 
     fn menu_row(&mut self, cx: &mut Cx<Self>) -> Element {
-        let bar = MenuBar::of(self, cx, |w, cx| w.menus(cx));
+        let bar = if self.options.foundation == Foundation::Rex {
+            let menus = self.menus(cx);
+            MenuBar::said(cx, menus, |w: &mut Window, cx| w.menus(cx), menu::on_command, true)
+        } else {
+            MenuBar::of(self, cx, |w, cx| w.menus(cx))
+        };
         olo_kit::menu::offer_context(self, cx, |w, _| w.authoring_menus());
         let waiting = self.revision.as_ref().and_then(|r| r.waiting);
         if (!self.progress && waiting.is_none()) || self.gestures.carrying() || self.access.shown() {
@@ -1569,7 +1583,9 @@ impl View for Window {
             } else {
                 root.child(self.menu_row(cx))
             };
-            if let Some(commands) = self.component_view().and_then(otalk_runtime::View::command_menu) {
+            if self.options.foundation != Foundation::Rex
+                && let Some(commands) = self.component_view().and_then(otalk_runtime::View::command_menu)
+            {
                 let key = commands.key.clone();
                 root = root.on_mouse_down(olo_kit::MouseButton::Right, cx.listener(move |w: &mut Window, e: &olo_kit::MouseDownEvent, cx| keypad::context(w, &key, e, cx))).capture_key_down(
                     cx.listener(|w: &mut Window, e: &KeyDownEvent, cx| {
@@ -1908,10 +1924,9 @@ impl View for Window {
         true
     }
 
-    // Tracker chooses the destination and the drag action. Other apps
-    // keep the element handler for ordinary file drops.
+    // The native pane chooses the destination and drag action.
     fn takes_drops(&self) -> bool {
-        !self.closing && self.controls.platform.has_folder() && self.component_view().is_some()
+        !self.closing && self.controls.platform.takes_drops() && self.component_view().is_some()
     }
 
     fn drop_over(&mut self, offer: Option<&olo_kit::DropOffer>, at: olo_kit::Point<olo_kit::Pixels>, cx: &mut Cx<Self>) -> Option<olo_kit::DropAccept> {
@@ -1991,6 +2006,7 @@ impl View for Window {
     }
 
     fn save_state(&mut self, cx: &mut Cx<Self>) -> Option<String> {
+        self.controls.platform.prepare_upgrade(cx);
         serde_json::to_string(&self.snapshot(cx)?).ok()
     }
 }

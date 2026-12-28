@@ -843,6 +843,7 @@ fn grants(ui: &mut Ui, selected: &Selection, name: Option<&str>, grants: RexGran
             check("Sign in to other hosts with your SSH keys", grants.ssh_keys, |g| &mut g.ssh_keys);
         }
         check("Read and set the clipboard", grants.clipboard, |g| &mut g.clipboard);
+        check("Control Rex windows and panes", grants.ui_remote_control, |g| &mut g.ui_remote_control);
         check("Ask to run commands on this computer", grants.run_commands, |g| &mut g.run_commands);
     });
     ui.add(div().flex().flex_col().gap(px(m::STACK)).children(checks));

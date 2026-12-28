@@ -21,7 +21,7 @@ use olo_kit::{
         side_divider_within,
     },
 };
-use olo_rex_client::{LayerKind, LayerState, LayoutNode, WindowView};
+use olo_rex_client::{LayerKind, LayerState, LayoutNode};
 use olo_rex_vt::{
     FormatKind, TerminalTheme, encode_paste,
     input::{MouseAction, MouseButton as VtButton},
@@ -43,9 +43,47 @@ use crate::{
     panels::{self, AskpassReply, AskpassRequest, OloAskpass},
     settings::{BarBehavior, SchemeChoice, Settings, SidebarMode, ToolbarLayout},
     terminal_pane::{self, Metrics, PanePaintArgs, PaneVisualState},
-    themes::{self, hsla},
+    themes::hsla,
     went::Place,
 };
+
+mod audio;
+#[path = "automation.rs"]
+pub mod automation;
+#[cfg(test)]
+mod client_tests;
+mod desktop_actions;
+mod embedded;
+mod host_tools;
+pub mod menu_provider;
+pub(crate) mod onboarding;
+mod pane_controls;
+mod quick_terminal;
+pub mod status_parts;
+pub use embedded::{TerminalLayout, TerminalSheet, TerminalSurface};
+pub use pane_controls::{PaneControl, WorkspaceArea};
+pub(crate) use quick_terminal::load_quick_terminal;
+pub use quick_terminal::{PinnedWorkspace, toggle_quick_terminal};
+mod copy_history;
+mod files;
+mod hints;
+mod host_actions;
+mod host_filter;
+mod migration;
+pub mod navigation_rail;
+pub(crate) mod preferences;
+mod providers;
+pub(crate) mod routes;
+mod shortcuts;
+pub(crate) mod sign_in;
+mod split_fit;
+mod terminal_actions;
+mod updates;
+mod windows;
+#[path = "workspace/actions.rs"]
+pub(crate) mod workspace_actions;
+
+pub(crate) use providers::{Destination, ProviderError, ProviderRun, request_action};
 
 pub const APP_ID: &str = "olo.rex";
 const STATUS_ROW_H: f32 = 18.0;
@@ -80,6 +118,12 @@ pub struct SavedWorkspaceState {
     /// shown under each top-level tab.
     #[serde(default)]
     pub went: crate::went::Saved,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pinned: Option<PinnedWorkspace>,
+    #[serde(default, skip_serializing_if = "workspace_actions::Groups::is_empty")]
+    pub(crate) groups: workspace_actions::Groups,
+    #[serde(default, skip_serializing_if = "host_filter::HostFilter::is_empty")]
+    pub(crate) host_filter: host_filter::HostFilter,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +140,8 @@ pub struct SavedAppState {
     /// connects (`hub::SavedForward`).
     #[serde(default)]
     pub forwards: Vec<crate::hub::SavedForward>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) listeners: Vec<crate::hub::listeners::Saved>,
     /// Last-known remote host screens preserved across in-place Rex reloads.
     #[serde(default)]
     pub cached_host_screens: Vec<crate::screens_sock::SavedHostScreens>,
@@ -206,14 +252,14 @@ fn tab_agent_panes(hub: &RexHub, host_key: &str, session_id: &str, w: &olo_rex_c
 
 /// A file going to or from a pane's host, at the status bar's end: what,
 /// a bar, how much of how much, and Stop where it can be stopped.
-fn transfer_said(t: crate::hub::Transfer, win_id: WinId) -> Element {
+fn transfer_said(t: crate::hub::Transfer) -> Element {
     let fraction = if t.total > 0 { t.done as f32 / t.total as f32 } else { 0.0 };
     let bar = canvas(move |g, b| {
         let p = theme::palette();
         let bar = style::snap_centred(g, b.center(), 120.0, 8.0);
         widgets::level_bar(g, bar, fraction, None, &p);
     })
-    .paint_key(style::key((t.done * 1000 / t.total.max(1), t.total)))
+    .paint_key(style::key((t.done.saturating_mul(1000) / t.total.max(1), t.total)))
     .w(px(120.0))
     .h(px(m::LABEL_ROW))
     .flex_shrink_0();
@@ -232,13 +278,9 @@ fn transfer_said(t: crate::hub::Transfer, win_id: WinId) -> Element {
         })
         .child(bar)
         .child(StringView::new(olo_kit::tr!("{} of {}", megabytes(t.done), megabytes(t.total))).size(style::SMALL_SIZE).height(m::LABEL_ROW).dim(true));
-    if t.stoppable {
-        row = row.child(Button::new("Stop").small().id("rex-transfer-stop").on_click(move |_, _| {
-            if let Some(slot) = wins().map.get(&win_id) {
-                slot.handle.messenger().send(WinMsg::StopTransfer);
-            }
-        }));
-    }
+    row = row.child(Button::new("Stop").small().id("rex-transfer-stop").on_click(move |_, _| {
+        the_hub().stop_transfer(&t.key, t.id);
+    }));
     row.into_element()
 }
 
@@ -253,7 +295,7 @@ fn megabytes(bytes: u64) -> String {
 /// would read as two words); those older than a day removed.
 fn pasted_image_file(mime: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let dir = olo_xdg::cache_dir().join("rex-pasted");
-    std::fs::create_dir_all(&dir)?;
+    crate::files_sock::ensure_private_dir_sync(&dir)?;
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
             if e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(86_400)) {
@@ -267,14 +309,23 @@ fn pasted_image_file(mime: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
         m => m.strip_prefix("image/").filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("png"),
     };
     let when = utc_stamp(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
-    let mut path = dir.join(format!("pasted-{when}.{ending}"));
-    let mut n = 2;
-    while path.exists() {
-        path = dir.join(format!("pasted-{when}-{n}.{ending}"));
-        n += 1;
+    use std::{io::Write as _, os::unix::fs::OpenOptionsExt as _};
+    for index in 1.. {
+        let suffix = if index == 1 { String::new() } else { format!("-{index}") };
+        let path = dir.join(format!("pasted-{when}{suffix}.{ending}"));
+        match std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&path) {
+            Ok(mut file) => {
+                if let Err(e) = file.write_all(bytes) {
+                    let _ = std::fs::remove_file(path);
+                    return Err(e);
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
     }
-    std::fs::write(&path, bytes)?;
-    Ok(path)
+    unreachable!()
 }
 
 /// `secs` since the epoch as "2026-11-24-101203" (UTC: a name, not a
@@ -304,6 +355,7 @@ fn pane_name(hub: &RexHub, key: &BlockKey) -> String {
 /// Global Rex application controller (shared safely across windows via `olo_sync::Mutex`).
 pub struct RexApp {
     pub keymap: KeymapEngine,
+    keymap_version: Option<(olo_rex_client::ControlClient, u64, String)>,
     /// How the SSH agent stands (asked once as Rex starts), for Diagnostics.
     pub ssh_agent: olo_rex_client::AgentStatus,
     attention: Attention,
@@ -357,13 +409,17 @@ pub fn open_rename(what: Renaming) {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct WorkspaceSelection {
     host: String,
     session: Option<String>,
+    tab: Option<String>,
     block: Option<String>,
     active: bool,
     terminal: bool,
+    surface: Option<u32>,
+    prompt: Option<u64>,
+    pinned: Option<PinnedWorkspace>,
 }
 
 impl WorkspaceSelection {
@@ -435,8 +491,9 @@ pub fn follow_desktop_settings(rex: &olo_protocol::RexSettings) {
     hub.follow_shared(rex);
 }
 
-pub fn init_app(settings: Settings, _initial_cwd: Option<String>, _restored: Vec<SavedWorkspaceState>) {
-    let active_theme = themes::resolve_theme(&settings, &theme::palette());
+pub fn init_app(mut settings: Settings, _initial_cwd: Option<String>, _restored: Vec<SavedWorkspaceState>) {
+    let active_theme = crate::settings::otalk::resolve_theme(&mut settings, &theme::palette());
+    sign_in::start();
     let askpass = OloAskpass::new(
         || {
             open_or_raise_panel(WinRole::Askpass);
@@ -458,7 +515,7 @@ pub fn init_app(settings: Settings, _initial_cwd: Option<String>, _restored: Vec
     let _ = HUB.set(hub.clone());
     let _ = ASKPASS.set(askpass);
     let _ = RUN_APPROVALS.set(run_approvals);
-    let _ = APP.set(Mutex::new(RexApp { keymap, ssh_agent: Default::default(), renaming: None, attention: Attention::new(), broadcast_windows: HashSet::new() }));
+    let _ = APP.set(Mutex::new(RexApp { keymap, keymap_version: None, ssh_agent: Default::default(), renaming: None, attention: Attention::new(), broadcast_windows: HashSet::new() }));
     olo_rex_client::ssh::set_weak_crypto_hook(Some(Arc::new(|notice| {
         if let Some(a) = APP.get() {
             a.lock().unwrap_or_else(|e| e.into_inner()).attention.weak_crypto(notice.dedup_key, notice.title, notice.body);
@@ -468,7 +525,7 @@ pub fn init_app(settings: Settings, _initial_cwd: Option<String>, _restored: Vec
     crate::manage::spawn(&hub);
 
     // How the SSH agent stands, asked once and off this thread, for Diagnostics.
-    let agent_override = settings.ssh_agent_socket.map(PathBuf::from);
+    let agent_override = crate::hub::routes::agent(settings.ssh_agent_socket.map(PathBuf::from));
     let _ = std::thread::Builder::new().name("rex-ssh-probe".into()).spawn(move || {
         if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
             let status = rt.block_on(olo_rex_client::inspect_ssh_agent(agent_override.as_deref()));
@@ -490,22 +547,30 @@ fn handle_hub_notice(notice: HubNotice) {
             }
         }
         HubNotice::StateChanged => {
+            if crate::alternate::profile().is_some() {
+                files::activation::changed();
+                desktop_actions::refresh_devices();
+                host_actions::changed();
+                host_tools::changed();
+            }
+            quick_terminal::host_changed();
             crate::otalk::changed(None);
-            // Rebuild keymap if server bindings updated.
             if let (Some(m), Some(hub)) = (APP.get(), HUB.get()) {
-                let (bindings, modes, diags) = {
-                    let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                    let local = st.hosts.get("local");
-                    (
-                        local.map(|h| h.keymap_bindings.clone()).unwrap_or_default(),
-                        local.map(|h| h.keymap_modes.clone()).unwrap_or_default(),
-                        local.map(|h| h.keymap_diagnostics.clone()).unwrap_or_default(),
-                    )
-                };
                 let mut a = m.lock().unwrap_or_else(|e| e.into_inner());
-                a.keymap.rebuild(&bindings, &modes, &diags);
+                let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                // Unrelated state notices must not cancel a held key sequence.
+                let local = st.hosts.get("local").and_then(|h| Some((h, h.control.as_ref()?, h.keymap_config.as_ref()?)));
+                if let Some((host, ctrl, config)) = local {
+                    let current = a.keymap_version.as_ref().is_some_and(|(old, generation, hash)| old.same_connection(ctrl) && *generation == config.generation && *hash == config.hash);
+                    if !current {
+                        a.keymap.rebuild_with_actions(&host.keymap_bindings, &host.keymap_modes, &host.keymap_diagnostics, &host.keymap_actions);
+                        a.keymap.use_desktop(&host.desktop_keys);
+                        a.keymap_version = Some((ctrl.clone(), config.generation, config.hash.clone()));
+                    }
+                } else if a.keymap_version.take().is_some() {
+                    a.keymap.rebuild(&[], &[], &[]);
+                }
                 if a.attention.has_notes() {
-                    let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
                     a.attention.prune(|target| match target {
                         Target::Host(h) => st.hosts.contains_key(h),
                         Target::Pane(p) => st.blocks.contains_key(p),
@@ -516,19 +581,19 @@ fn handle_hub_notice(notice: HubNotice) {
             broadcast_msg(WinMsg::Redraw);
             crate::manage::changed();
         }
-        HubNotice::PromptRequested { host_key, req } => {
-            if let Some(w) = selected_workspace(&host_key, None, None) {
-                w.messenger().send(WinMsg::ShowPrompt { host_key, req });
-            } else if let Some(hub) = HUB.get() {
-                hub.respond_prompt(&host_key, &req.call_id, true, None);
+        HubNotice::PromptRequested { call, req } => {
+            if let Some((target, window)) = Destination::capture(&call.source.host, req.session_id.as_deref(), req.block_id.as_deref()) {
+                window.messenger().send(WinMsg::ShowPrompt { call, req, target });
+            } else {
+                call.unsupported("No workspace is showing the requested prompt target");
             }
         }
-        HubNotice::PromptEnded { host_key, call_id } => {
-            broadcast_to_role(WinRole::Workspace, move || WinMsg::EndPrompt { host_key: host_key.clone(), call_id: call_id.clone() });
+        HubNotice::PromptEnded { token } => {
+            broadcast_to_role(WinRole::Workspace, move || WinMsg::EndPrompt(token));
         }
-        HubNotice::Attention { target, title, body, kind } => {
+        HubNotice::Attention { target, title, body, kind, activity } => {
             if let Some(a) = APP.get() {
-                a.lock().unwrap_or_else(|e| e.into_inner()).attention.show(target, title, body, kind);
+                a.lock().unwrap_or_else(|e| e.into_inner()).attention.show(target, title, body, kind, activity);
             }
         }
         HubNotice::SetClipboard(text) => {
@@ -671,6 +736,9 @@ pub fn host_moved(from: String, to: String, sessions: std::collections::HashMap<
 /// shows it, in Preferences (said over the manage socket, where a pane
 /// shows it).
 pub fn server_changed() {
+    if crate::alternate::profile().is_some() {
+        routes::server::changed();
+    }
     crate::manage::changed();
 }
 
@@ -806,6 +874,9 @@ fn open_account(hub: &Arc<RexHub>, key: &str) {
 /// root in and says what it shows. Nothing, where its server isn't one
 /// to look after from here.
 fn open_server(hub: &Arc<RexHub>, key: &str) {
+    if crate::alternate::profile().is_some() {
+        return routes::server::open(key, false);
+    }
     if managed_host(hub, key).is_some() {
         olo_kit::app_menu::open_settings(&format!("rex/host:{key}:server"));
     }
@@ -814,6 +885,9 @@ fn open_server(hub: &Arc<RexHub>, key: &str) {
 /// [`open_server`], straight to the question of updating the Rex server
 /// once it has been looked at.
 fn open_server_for_update(hub: &Arc<RexHub>, key: &str) {
+    if crate::alternate::profile().is_some() {
+        return routes::server::open(key, true);
+    }
     if managed_host(hub, key).is_some() {
         olo_kit::app_menu::open_settings(&format!("rex/host:{key}:server-update"));
     }
@@ -1133,18 +1207,12 @@ pub(crate) fn otalk_target_ready(key: &BlockKey, window: &str) -> bool {
     shown && !app().broadcast_windows.contains(&(key.host_key.clone(), key.session_id.clone(), window.to_owned()))
 }
 
-pub fn request_action(host: &str, session: Option<String>, block: Option<String>, action: String, args: Option<Value>) -> bool {
-    let Some(w) = selected_workspace(host, session.as_deref(), block.as_deref()) else { return false };
-    w.messenger().send(WinMsg::PerformAction { host: host.to_owned(), session, block, action, args });
-    true
-}
-
 fn workspace() -> Option<WindowHandle<RexWindow>> {
-    wins().map.iter().filter(|(_, s)| s.role == WinRole::Workspace).min_by_key(|(id, w)| (!w.selection.active, **id)).map(|(_, s)| s.handle.clone())
+    wins().map.iter().filter(|(_, s)| s.role == WinRole::Workspace && s.selection.pinned.is_none()).min_by_key(|(id, w)| (!w.selection.active, **id)).map(|(_, s)| s.handle.clone())
 }
 
-fn can_focus_otalk(overlay: Option<&ActiveOverlay>, searching: bool, pending: Option<&BlockKey>) -> bool {
-    overlay.is_none() && !searching && pending.is_none()
+fn can_focus_otalk(prompt_open: bool, searching: bool, pending: Option<&BlockKey>) -> bool {
+    !prompt_open && !searching && pending.is_none()
 }
 
 pub(crate) fn review_otalk(key: &BlockKey, above: impl FnOnce() + Send + 'static) {
@@ -1331,6 +1399,14 @@ pub fn open_section_from_cli(section: &str) {
 }
 
 pub fn open_workspace_window(restored: Option<SavedWorkspaceState>) {
+    if crate::alternate::profile().is_some() {
+        olo_kit::proxy().send(crate::NewWorkspace::restore(restored));
+        return;
+    }
+    open_native_workspace(restored);
+}
+
+fn open_native_workspace(restored: Option<SavedWorkspaceState>) -> WinId {
     let id = next_win_id();
     let mut opts = WindowOptions::new("Olo Rex Client", 1080.0, 700.0);
     opts.min_size = Some((320.0, 220.0));
@@ -1338,6 +1414,7 @@ pub fn open_workspace_window(restored: Option<SavedWorkspaceState>) {
     opts.restore_key = Some(format!("rex-ws-{}", id.0));
     let handle = olo_kit::open_window(opts, move |cx| RexWindow::new_workspace(id, restored, cx));
     wins().map.insert(id, WinSlot { role: WinRole::Workspace, handle, selection: Default::default() });
+    id
 }
 
 pub fn open_or_raise_panel(role: WinRole) {
@@ -1371,6 +1448,8 @@ fn next_win_id() -> WinId {
 
 #[derive(Clone)]
 pub enum WinMsg {
+    Setup(onboarding::Message),
+    AudioChosen(Box<(crate::audio::Target, olo_system::audio::Device)>),
     Redraw,
     Screens,
     ShowTarget(Target, Option<String>),
@@ -1390,38 +1469,29 @@ pub enum WinMsg {
     Said(String),
     Raise,
     ShowPrompt {
-        host_key: String,
+        call: crate::hub::client::Call,
         req: olo_rex_client::ClientPromptRequested,
+        target: Destination,
     },
-    EndPrompt {
-        host_key: String,
-        call_id: String,
-    },
-    PerformAction {
-        host: String,
-        session: Option<String>,
-        block: Option<String>,
-        action: String,
-        args: Option<Value>,
-    },
-    /// The pane's file transfer stopped (a Quick Look's download).
-    StopTransfer,
+    EndPrompt(u64),
+    PerformAction(providers::Requested),
+    /// A request to open a local file or download a remote preview.
     OpenPreview(BlockKey, String),
     /// Cmd+click a file or folder path in a terminal: open/reveal in Olo Tracker.
     RevealInTracker(BlockKey, String),
     /// Dismiss the current status-bar error banner (`×` button).
     DismissFeedback,
     SetClipboard(String),
-    PasteText(BlockKey, olo_rex_client::ControlClient, String),
+    PasteText(terminal_actions::PasteTarget, String),
+    CopyScanned(Box<copy_history::Scanned>),
     /// A picture pasted (its type and bytes): to the pane's host, its path typed.
-    PasteImage(BlockKey, String, Vec<u8>),
+    PasteImage(terminal_actions::PasteTarget, crate::hub::files::Pane, String, Vec<u8>),
     PaneCommand(BlockKey, String),
     FocusBlock(BlockKey),
     Command(String),
-    RunOverlayIndex(usize),
-    TogglePromptCheck(String),
-    ConfirmOverlay,
-    DismissOverlay,
+    ChoosePrompt(u64, String),
+    ConfirmOverlay(u64),
+    DismissOverlay(u64),
     TabChanged,
     SelectSession(String, String),
     SelectHost(String),
@@ -1674,9 +1744,11 @@ impl ActiveScreenState {
 
 /// One window of Olo Rex (either a main Workspace window or a secondary dialog panel).
 pub struct RexWindow {
+    presentation: embedded::Presentation,
     pub id: WinId,
     pub role: WinRole,
     pub focus: FocusHandle,
+    window_requests: windows::WindowRequests,
     pub active_host: String,
     pub active_session: Option<String>,
     session_index: usize,
@@ -1703,8 +1775,10 @@ pub struct RexWindow {
     last_transcript_ptr: usize,
     last_transcript_gen: u64,
     activity_search_field: Option<Child<TextField>>,
+    host_filter: host_filter::HostFilter,
     activity_type_filter: ActivityTypeFilter,
     activity_state_filter: ActivityStateFilter,
+    activity_priority: bool,
     active_screen: Option<ActiveScreenState>,
     screen_pane: Option<Child<olo_screen_pane::ScreenPane>>,
     resolved_screens_cache: Option<(u64, u64, Arc<crate::activity_screens::ResolvedActivityScreens>)>,
@@ -1720,7 +1794,6 @@ pub struct RexWindow {
     /// changes only then (under an overlay it did all the same).
     terminals_shown: Rc<std::cell::Cell<bool>>,
     pub overlay: Option<ActiveOverlay>,
-    pub overlay_field: Option<Child<TextField>>,
     pub find_open: bool,
     /// The key of the command key's chord just handed to the menu bar,
     /// while it is still down (its repeats are swallowed).
@@ -1729,7 +1802,11 @@ pub struct RexWindow {
     pub askpass_field: Option<Child<TextField>>,
     pub preedit: Option<String>,
     pub window_active: bool,
+    terminal_focus: Option<terminal_actions::TerminalFocus>,
+    copy_history: Option<Box<copy_history::Pending>>,
     pub dropping: bool,
+    file_drop: Option<files::DropTarget>,
+    file_menu: files::FileMenu,
     pub unread_marked: bool,
     /// The look the terminals' colours were last made for: its mode and
     /// its own terminal colours' id (another theme in the same mode is
@@ -1739,7 +1816,7 @@ pub struct RexWindow {
 
 fn selected_block(session: &olo_rex_client::SessionView) -> Option<&str> {
     let win = session.active_window().or_else(|| session.windows.first())?;
-    win.focused_block_id.as_deref().filter(|id| win.all_blocks().any(|b| b.block_id == *id)).or_else(|| win.all_blocks().next().map(|b| b.block_id.as_str()))
+    crate::workspace::focused(win)
 }
 
 fn connection_age(age: Duration) -> String {
@@ -1760,7 +1837,32 @@ fn selected_session_index(rows: &[olo_rex_client::SessionSummary], selected: Opt
 }
 
 #[derive(Default)]
-struct PaneVisuals(HashMap<BlockKey, Rc<PaneVisualState>>);
+struct PaneVisuals(HashMap<BlockKey, Rc<PaneVisualState>>, Rc<terminal_pane::FocusTrail>);
+
+/// Ask once per surface and preference change. A surface that declines P3
+/// stays in sRGB until the next request.
+#[derive(Default)]
+struct TerminalGamut {
+    p3: bool,
+    surface: Option<u32>,
+}
+
+impl TerminalGamut {
+    fn request(&mut self, surface: Option<u32>, p3: bool) -> Option<olo_kit::Gamut> {
+        if self.p3 == p3 && (!p3 || self.surface == surface) {
+            return None;
+        }
+        *self = Self { p3, surface };
+        Some(if p3 { olo_kit::Gamut::DisplayP3 } else { olo_kit::Gamut::Srgb })
+    }
+}
+
+/// The root view receives composition and window focus events. Its child paints the caret.
+#[derive(Default, Clone, PartialEq)]
+struct TerminalInputView {
+    active: bool,
+    preedit: Option<String>,
+}
 
 impl RexWindow {
     fn clear_feedback(&mut self) {
@@ -2890,7 +2992,6 @@ impl RexWindow {
     }
 
     fn feedback_line(&mut self, cx: &mut olo_kit::Cx<Self>) -> Option<Element> {
-        self.due.at(self.notice.until(), cx, |_, cx| cx.invalidate());
         if let Some((title, detail)) = &self.problem {
             let p = theme::palette();
             let scale = cx.scale_factor();
@@ -2959,6 +3060,9 @@ impl RexWindow {
             }));
             return Some(div().w_full().flex().flex_row().items_start().gap(px(m::TIGHT)).child(alert_icon).child(col));
         }
+        if crate::alternate::profile().is_some() {
+            return None;
+        }
         self.notice.text().map(|s| div().child(StringView::new(s.clone()).size(style::SMALL_SIZE).height(STATUS_ROW_H).cut(true)))
     }
 
@@ -2975,26 +3079,6 @@ impl RexWindow {
         let focus = FocusHandle::new();
         focus.focus(cx);
 
-        let overlay_field = widgets::text_field(cx, |f| f.name("Filter").hint("Type to filter…"));
-        cx.subscribe(&overlay_field, |w: &mut Self, e: &TextFieldEvent, cx| match e {
-            TextFieldEvent::Changed => {
-                let txt = w.overlay_field.as_ref().map(|f| f.read(cx).text().to_owned()).unwrap_or_default();
-                if let Some(ov) = &mut w.overlay {
-                    match ov {
-                        ActiveOverlay::RexPrompt { query, selected_idx, .. } => {
-                            *query = txt;
-                            *selected_idx = 0;
-                        }
-                    }
-                }
-                cx.invalidate();
-            }
-            TextFieldEvent::Entered => {
-                w.confirm_overlay(cx);
-            }
-            TextFieldEvent::Typed(_) => {}
-        });
-
         let find_field = widgets::text_field(cx, |f| f.name("Find").hint("Find in terminal…"));
         cx.subscribe(&find_field, |w: &mut Self, e: &TextFieldEvent, cx| match e {
             TextFieldEvent::Changed => w.run_find_query(cx),
@@ -3009,8 +3093,16 @@ impl RexWindow {
         });
 
         let terminals_shown = Rc::new(std::cell::Cell::new(true));
-        let panes_view =
-            cx.new_view(|_| PanesView { win_id: id, session: None, width: None, area: Rc::new(std::cell::Cell::new(olo_kit::Size::default())), scale_seen: None, shown: terminals_shown.clone() });
+        let panes_view = cx.new_view(|_| PanesView {
+            win_id: id,
+            session: None,
+            pinned: restored.as_ref().and_then(|s| s.pinned.clone()),
+            presented: None,
+            width: None,
+            area: Rc::new(std::cell::Cell::new(olo_kit::Size::default())),
+            scale_seen: None,
+            shown: terminals_shown.clone(),
+        });
 
         // (The demo's other windows, opened as it starts, for the live
         // lint and for pictures: `OLO_REX_DEMO_OPEN=app.hosts`, the
@@ -3046,11 +3138,17 @@ impl RexWindow {
         }
 
         Self {
+            presentation: embedded::Presentation {
+                pinned: restored.as_ref().and_then(|r| r.pinned.clone()),
+                groups: restored.as_ref().map(|r| r.groups.clone()).unwrap_or_default(),
+                ..Default::default()
+            },
             id,
             role: WinRole::Workspace,
             focus,
             active_host: restored.as_ref().map(|r| r.active_host.clone()).unwrap_or_else(|| "local".to_owned()),
             session_index: restored.as_ref().map_or(0, |r| r.session_index),
+            host_filter: restored.as_ref().filter(|_| crate::alternate::profile().is_some()).map(|r| r.host_filter.clone()).unwrap_or_default(),
             active_session: restored.and_then(|r| r.active_session),
             side_pane,
             pending_focus: None,
@@ -3062,6 +3160,7 @@ impl RexWindow {
             activity_search_field: Some(activity_search_field),
             activity_type_filter: ActivityTypeFilter::All,
             activity_state_filter: ActivityStateFilter::All,
+            activity_priority: false,
             active_screen: None,
             screen_pane: None,
             resolved_screens_cache: None,
@@ -3080,14 +3179,18 @@ impl RexWindow {
             panes_view: Some(panes_view),
             terminals_shown,
             overlay: None,
-            overlay_field: Some(overlay_field),
             find_open: false,
             command_chord: None,
             find_field: Some(find_field),
             askpass_field: None,
             preedit: None,
             window_active: cx.is_window_active(),
+            terminal_focus: None,
+            copy_history: None,
+            window_requests: Default::default(),
             dropping: false,
+            file_drop: None,
+            file_menu: files::FileMenu::default(),
             unread_marked: false,
             last_look: None,
         }
@@ -3126,6 +3229,7 @@ impl RexWindow {
             }
         };
         Self {
+            presentation: Default::default(),
             id,
             role,
             focus,
@@ -3140,8 +3244,10 @@ impl RexWindow {
             last_transcript_ptr: 0,
             last_transcript_gen: 0,
             activity_search_field: None,
+            host_filter: Default::default(),
             activity_type_filter: ActivityTypeFilter::All,
             activity_state_filter: ActivityStateFilter::All,
+            activity_priority: false,
             active_screen: None,
             screen_pane: None,
             resolved_screens_cache: None,
@@ -3160,36 +3266,29 @@ impl RexWindow {
             panes_view: None,
             terminals_shown: Rc::new(std::cell::Cell::new(false)),
             overlay: None,
-            overlay_field: None,
             find_open: false,
             command_chord: None,
             find_field: None,
             askpass_field,
             preedit: None,
             window_active: cx.is_window_active(),
+            terminal_focus: None,
+            copy_history: None,
+            window_requests: Default::default(),
             dropping: false,
+            file_drop: None,
+            file_menu: files::FileMenu::default(),
             unread_marked: false,
             last_look: None,
         }
     }
 
-    /// Where this window is, for its status bar at rest: its host, and
-    /// its session if it shows one ("Local · main").
-    /// What the status bar says at rest: the folder and the size of the
-    /// pane the keyboard is in, which nothing else in the window says
-    /// (it said the host and the session: the sidebar's selected row,
-    /// again); the host and session where no pane is.
-    /// What the status bar says, at its far end, of a host that has
-    /// been silent about something typed into the pane the keyboard is
-    /// in: the link has stopped, or the host has. What was typed is
-    /// still drawn; this is how it is known not to have arrived.
-    /// What the host of the pane the keyboard is in has of Olo's (its
-    /// typing helper, its bridge, the skill for agents): the status
-    /// bar's three marks, for a far host.
-    fn host_has(&mut self) -> Option<crate::hub::HostHas> {
+    /// Keep a mark's click target paired with the host we queried.
+    fn host_has(&mut self) -> Option<(String, crate::hub::HostHas)> {
         let hub = the_hub().clone();
         let host = self.focused_block_key().map_or_else(|| self.active_host.clone(), |focused| focused.host_key);
-        hub.state.lock().unwrap_or_else(|e| e.into_inner()).host_has(&host)
+        let indicators = hub.state.lock().unwrap_or_else(|e| e.into_inner()).host_has(&host)?;
+        Some((host, indicators))
     }
 
     fn silent_host(&mut self) -> Option<String> {
@@ -3200,7 +3299,17 @@ impl RexWindow {
         Some(crate::hub::silent_said(&host.label, host.is_local, st.host_silent(&focused.host_key)?))
     }
 
-    fn where_it_is(&mut self, resolved_opt: Option<&Arc<crate::activity_screens::ResolvedActivityScreens>>, cx: &olo_kit::Cx<Self>) -> String {
+    fn where_it_is(&mut self, status: &status_parts::StatusParts, resolved_opt: Option<&Arc<crate::activity_screens::ResolvedActivityScreens>>, cx: &olo_kit::Cx<Self>) -> String {
+        use status_parts::Kind;
+        if status.is_empty() {
+            return String::new();
+        }
+        {
+            let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(line) = crate::audio::Direction::BOTH.into_iter().find_map(|d| crate::audio::description(&state, d)) {
+                return line;
+            }
+        }
         if let Some(scr_id) = self.active_screen.as_ref().map(|s| s.id.clone()) {
             let hub = the_hub().clone();
             let (place, item_opt) = {
@@ -3215,34 +3324,45 @@ impl RexWindow {
                 };
                 (place, Self::lookup_verified_screen(&st, &resolved, &scr_id))
             };
-            let mut parts: Vec<String> = Vec::with_capacity(3);
-            parts.push(place);
+            let mut grid = Vec::with_capacity(2);
+            let mut state = None;
             if let Some(item) = item_opt {
                 if item.host_disconnected {
-                    parts.push(olo_kit::words::tr("Disconnected").to_owned());
+                    state = Some(olo_kit::words::tr("Disconnected"));
                 } else if item.is_running() {
                     if let Some((w, h)) = item.size
                         && w > 0
                         && h > 0
                     {
-                        parts.push(format!("{w} × {h}"));
+                        grid.push(format!("{w} × {h}"));
                     }
-                    // Show Live fit scale (non-redundant info) instead of repeating
-                    // "You have control" (Opus #5 & #12).
-                    if let Some(pane) = &self.screen_pane
+                    if status.detailed(Kind::Grid)
+                        && let Some(pane) = &self.screen_pane
                         && pane.read(cx).shown_tab() == olo_screen_pane::Tab::Live
                         && let Some(ratio) = pane.read(cx).live_fit_scale()
                     {
                         let pct = (ratio * 100.0).round().clamp(1.0, 400.0) as u32;
-                        parts.push(format!("{pct}%"));
+                        grid.push(format!("{pct}%"));
                     }
                 } else {
-                    parts.push(olo_kit::words::tr("Stopped").to_owned());
+                    state = Some(olo_kit::words::tr("Stopped"));
                 }
             }
-            return parts.join(" · ");
+            let mut label = status.text(&place, "", &grid.join(" · "));
+            if status.shows(Kind::Connection)
+                && let Some(state) = state
+            {
+                if !label.is_empty() {
+                    label.push_str(" · ");
+                }
+                label.push_str(state);
+            }
+            return label;
         }
         if let Some(tr) = crate::activity_watch::active_transcript() {
+            if !status.shows(Kind::Transcript) {
+                return String::new();
+            }
             let g = tr.lock().unwrap_or_else(|e| e.into_inner());
             return g.target.status_bar_text(g.last_timestamp());
         }
@@ -3266,21 +3386,30 @@ impl RexWindow {
             let home = g.process.as_ref().and_then(|p| p.home.clone()).or(home);
             let folder = crate::hub::folder_said(&g.pwd, home.as_deref());
             let size = olo_kit::tr!("{} × {}", columns, rows).to_string();
-            return [far.as_str(), folder.as_str(), size.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            return status.text(&far, &folder, &size);
+        }
+        if !status.shows(Kind::Host) {
+            return String::new();
         }
         let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(host) = st.hosts.get(&self.active_host) else { return String::new() };
         let session =
             self.active_session.as_deref().and_then(|id| host.session_summaries.iter().find(|s| s.session_id == id)).map(|s| if s.label.is_empty() { s.session_id.as_str() } else { s.label.as_str() });
         match session {
-            Some(session) => olo_kit::tr!("{} · {}", host.label, session).to_string(),
-            None => host.label.clone(),
+            Some(session) if status.detailed(Kind::Host) => olo_kit::tr!("{} · {}", host.label, session).to_string(),
+            _ => host.label.clone(),
         }
     }
 
     fn resolve_active_session(&mut self) -> Option<(String, olo_rex_client::SessionView)> {
         let hub = the_hub().clone();
         let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pin) = &self.presentation.pinned {
+            let (host, session) = pin.location();
+            self.active_host = host.to_owned();
+            self.active_session = Some(session.to_owned());
+            return pin.resolve(&st);
+        }
         let host = st.hosts.get(&self.active_host).or_else(|| st.hosts.get("local"))?;
         self.active_host.clone_from(&host.key);
         // Keep a restored selection until bootstrap has supplied the host's list.
@@ -3303,6 +3432,9 @@ impl RexWindow {
 
     fn focused_block_key(&mut self) -> Option<BlockKey> {
         let (hk, sess) = self.resolve_active_session()?;
+        if self.elsewhere(&sess).is_some() {
+            return None;
+        }
         let bid = selected_block(&sess)?.to_owned();
         Some(BlockKey { host_key: hk, session_id: sess.session_id, block_id: bid })
     }
@@ -3330,55 +3462,24 @@ impl RexWindow {
 
     fn dismiss_overlay(&mut self, cx: &mut olo_kit::Cx<Self>) {
         self.cancel_preview();
-        if let Some(ActiveOverlay::RexPrompt { host_key, req, .. }) = self.overlay.take() {
-            the_hub().respond_prompt(&host_key, &req.call_id, true, None);
+        if let Some(overlay) = self.overlay.take() {
+            the_hub().respond_prompt(overlay.call, overlays::PromptReply::Cancelled);
         }
         self.focus.focus(cx);
         cx.invalidate();
     }
 
-    fn confirm_overlay(&mut self, cx: &mut olo_kit::Cx<Self>) {
-        let ov = self.overlay.take();
-        match ov {
-            Some(ActiveOverlay::RexPrompt { host_key, req, query, selected_idx, checked_ids }) => {
-                let val = if req.prompt.kind == "pick" {
-                    if req.prompt.multiple {
-                        let ids: Vec<String> = checked_ids.into_iter().collect();
-                        json!({ "ids": ids })
-                    } else {
-                        let items = req.prompt.items.as_deref().unwrap_or(&[]);
-                        let filtered: Vec<&olo_rex_client::PromptItem> = items.iter().filter(|it| overlays::fuzzy_score(&it.title, &query).is_some()).collect();
-                        if let Some(chosen) = filtered.get(selected_idx) {
-                            json!({ "id": chosen.id })
-                        } else if req.prompt.allow_other {
-                            json!({ "other": query })
-                        } else {
-                            Value::Null
-                        }
-                    }
-                } else {
-                    json!({ "value": query })
-                };
-                the_hub().respond_prompt(&host_key, &req.call_id, false, Some(val));
-            }
-            None => {}
+    fn confirm_overlay(&mut self, clicked: Option<&str>, cx: &mut olo_kit::Cx<Self>) {
+        let Some(overlay) = self.overlay.as_ref() else { return };
+        let Some(reply) = overlay.answer(clicked) else { return };
+        let overlay = self.overlay.take().unwrap();
+        if overlay.target.current(self) {
+            the_hub().respond_prompt(overlay.call, reply);
+        } else {
+            overlay.call.refuse("The prompt target changed");
         }
         self.focus.focus(cx);
         cx.invalidate();
-    }
-
-    fn pick_overlay_index(&mut self, index: usize, cx: &mut olo_kit::Cx<Self>) {
-        if let Some(ActiveOverlay::RexPrompt { host_key, req, .. }) = &mut self.overlay {
-            let hk = host_key.clone();
-            let cid = req.call_id.clone();
-            let chosen = req.prompt.items.as_ref().and_then(|v| v.get(index)).map(|i| i.id.clone());
-            self.overlay = None;
-            if let Some(id) = chosen {
-                the_hub().respond_prompt(&hk, &cid, false, Some(json!({ "id": id })));
-            }
-            self.focus.focus(cx);
-            cx.invalidate();
-        }
     }
 
     /// Says what the window shows now, for Back and Forward (`went`): an
@@ -3397,12 +3498,16 @@ impl RexWindow {
             let live: HashSet<String> = sess.windows.iter().map(|w| w.window_id.clone()).collect();
             st.subagents.root_ancestor(hk, &sess.session_id, window, &live)
         };
-        self.went.shows(Place::Tab { host: hk.clone(), session: sess.session_id.clone(), window: window.to_owned() }, Some(&top));
+        let pane = crate::alternate::profile().and_then(|_| selected_block(sess)).map(str::to_owned);
+        self.went.shows(Place::Tab { host: hk.clone(), session: sess.session_id.clone(), window: window.to_owned(), pane }, Some(&top));
     }
 
     /// Whether Back (`by` negative) or Forward has anywhere to go: a place
     /// before or after that is still there.
     fn can_go(&mut self, by: isize) -> bool {
+        if crate::alternate::profile().is_some() && self.presentation.pinned.is_some() {
+            return false;
+        }
         let hub = the_hub().clone();
         let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         let screens = self.resolved_screens_cached(&st);
@@ -3416,6 +3521,12 @@ impl RexWindow {
         if self.role != WinRole::Workspace {
             return;
         }
+        if crate::alternate::profile().is_some() {
+            if self.can_go(by) {
+                self.visit_history(by, cx).local(self.id);
+            }
+            return;
+        }
         let place = {
             let hub = the_hub().clone();
             let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -3423,7 +3534,7 @@ impl RexWindow {
             self.went.step(by, |p| place_is_there(&st, &screens, p))
         };
         match place {
-            Some(Place::Tab { host, session, window }) => self.show_window(host, session, window, cx),
+            Some(Place::Tab { host, session, window, .. }) => self.show_window(host, session, window, cx),
             Some(Place::Screen(id)) => self.open_screen(id, None, false, ScreenOpenExpectation::default(), cx),
             None => {}
         }
@@ -3531,6 +3642,10 @@ impl RexWindow {
 
     /// Asks for a session's new name.
     fn rename_session(&self, host_key: &str, session_id: &str) {
+        if crate::alternate::profile().is_some() {
+            workspace_actions::rename_target(self.id, host_key, session_id, crate::workspace::Label::Session);
+            return;
+        }
         let label = {
             let hub = the_hub().clone();
             let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -3543,6 +3658,10 @@ impl RexWindow {
     /// Asks for a tab's name: the one it was given, if any, to change;
     /// what it shows as now, to say which tab.
     fn rename_tab(&self, host_key: &str, session: &olo_rex_client::SessionView, window_id: &str) {
+        if crate::alternate::profile().is_some() {
+            workspace_actions::rename_target(self.id, host_key, &session.session_id, crate::workspace::Label::Tab(window_id.into()));
+            return;
+        }
         let Some(i) = session.windows.iter().position(|w| w.window_id == window_id) else { return };
         let was = crate::hub::tab_label(&session.windows[i]).unwrap_or_default().to_owned();
         let shown = {
@@ -3604,7 +3723,11 @@ impl RexWindow {
     }
 
     /// Execute any of the ~105 Rex actions cleanly.
-    pub fn execute_action(&mut self, action: &str, args: Option<Value>, cx: &mut olo_kit::Cx<Self>) {
+    fn local_action(&mut self, action: &str, cx: &mut olo_kit::Cx<Self>) {
+        if let Some(id) = action.strip_prefix("files.menu.") {
+            self.run_file_menu(id, cx);
+            return;
+        }
         let hub = the_hub().clone();
         match action {
             "back" => self.go(-1, cx),
@@ -3724,14 +3847,6 @@ impl RexWindow {
                 st.settings.save();
                 cx.invalidate();
             }
-            "app.toggle_sidebar" => {
-                self.side_pane.toggle();
-                let collapsed = self.side_pane.collapsed();
-                let mut st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.settings.sidebar_collapsed = collapsed;
-                st.settings.save();
-                cx.invalidate();
-            }
             "app.settings" => olo_kit::app_menu::open_settings("rex"),
             // (Keep It Going's settings had a window of the app's own: they
             // are the pane's Agents now, and what asked for the window by
@@ -3744,7 +3859,6 @@ impl RexWindow {
             c if c.starts_with("host.move:") => open_move(&hub, c.trim_start_matches("host.move:")),
             // (What the pane's host may do here: Preferences ▸ Rex, on
             // Hosts, at that host; as its window's Permissions… does.)
-            "host.permissions" => olo_kit::app_menu::open_settings(&format!("rex/host:{}:permissions", self.active_host)),
             // (A host named by its key: for agents, and the page's pictures.)
             // (`host.manage:KEY`, or `host.manage:KEY:TAB` on a tab of it by
             // name, `rex`, `olo`, `files`, `screens` or `tweaks`: agents
@@ -3952,18 +4066,11 @@ impl RexWindow {
             c if c.starts_with("host.server:") => open_server(&hub, c.trim_start_matches("host.server:")),
             "app.forward_port" => olo_kit::app_menu::open_settings("rex/ports"),
             "app.pair_device" => olo_kit::app_menu::open_settings("rex/remote-access"),
-            "app.diagnostics" => olo_kit::app_menu::open_settings("rex/diagnostics"),
-            "app.new_window" => open_workspace_window(None),
-            "app.close_window" => {
-                self.exit_screen_for_navigation(cx);
-                cx.request_close();
-            }
             "app.quit" => {
                 self.exit_screen_for_navigation(cx);
                 shutdown_app();
                 olo_kit::quit();
             }
-            "app.reload_config" => hub.reload_server_config(&self.active_host, Feedback::start(self.id).again(WinMsg::Command("app.reload_config".into()))),
             "host.reconnect" => hub.connect_host(&self.active_host),
             // (A host let go of, and connected again, by its key: what
             // Hosts and Ports' one button does, for agents.)
@@ -4118,37 +4225,12 @@ impl RexWindow {
                         st.blocks.get(&bk).and_then(|br| br.lock().unwrap_or_else(|e| e.into_inner()).terminal.selection_text().ok().flatten())
                     };
                     if let Some(txt) = sel.filter(|s| !s.is_empty()) {
-                        olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string(txt));
+                        copy_to_clipboard(self.id, txt);
                         cx.invalidate();
                     }
                 }
             }
-            "terminal.paste" => {
-                let Some(bk) = self.focused_block_key() else { return };
-                let Some(connection) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(&bk.host_key).and_then(|h| h.control.clone()) else { return };
-                let to = cx.messenger();
-                olo_kit::clipboard::paste_item(move |item| {
-                    if let Some(text) = item.and_then(|i| i.text()).filter(|s| !s.is_empty()) {
-                        to.send(WinMsg::PasteText(bk, connection, text));
-                        return;
-                    }
-                    // No text: check for copied file URIs (`text/uri-list`, etc.)
-                    // or a pasted picture (put on the pane's host as a file of its
-                    // own and its path typed).
-                    olo_kit::clipboard::paste_as(vec!["x-special/gnome-copied-files".into(), "text/uri-list".into(), "image/png".into(), "image/".into()], move |got| {
-                        if let Some((mime, bytes)) = got {
-                            if let Some((paths, _)) = olo_kit_base::clipboard::copied_files(&mime, &bytes) {
-                                let joined = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
-                                if !joined.is_empty() {
-                                    to.send(WinMsg::PasteText(bk, connection, joined));
-                                    return;
-                                }
-                            }
-                            to.send(WinMsg::PasteImage(bk, mime, bytes));
-                        }
-                    });
-                });
-            }
+            "terminal.paste" => self.paste_clipboard(cx).local(self.id),
             "terminal.select_all" => {
                 if let Some(bk) = self.focused_block_key()
                     && let Some(br) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned()
@@ -4168,22 +4250,6 @@ impl RexWindow {
                     self.redraw_panes(cx);
                 }
             }
-            "terminal.clear_scrollback" => {
-                if let Some(bk) = self.focused_block_key() {
-                    if let Some(br) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned() {
-                        br.lock().unwrap_or_else(|e| e.into_inner()).terminal.vt_write(b"\x1b[2J\x1b[3J\x1b[H");
-                    }
-                    self.redraw_panes(cx);
-                }
-            }
-            "terminal.reset" => {
-                if let Some(bk) = self.focused_block_key() {
-                    if let Some(br) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned() {
-                        br.lock().unwrap_or_else(|e| e.into_inner()).terminal.reset();
-                    }
-                    self.redraw_panes(cx);
-                }
-            }
             "terminal.find" => {
                 self.find_open = true;
                 if let Some(f) = &self.find_field {
@@ -4199,21 +4265,6 @@ impl RexWindow {
             }
             "terminal.find_next" => self.step_find(false, cx),
             "terminal.find_previous" => self.step_find(true, cx),
-            "terminal.copy_mode" => {
-                if let Some(bk) = self.focused_block_key()
-                    && let Some(br) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned()
-                {
-                    let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
-                    if g.copy_mode.is_some() {
-                        g.copy_mode = None;
-                        let _ = g.terminal.clear_selection();
-                    } else {
-                        let (cx_pos, cy_pos) = g.render_state.cursor().viewport_pos.unwrap_or((0, 0));
-                        g.copy_mode = Some(CopyMode::enter(&g.terminal, cx_pos, cy_pos));
-                    }
-                }
-                self.redraw_panes(cx);
-            }
             "terminal.scroll_page_up" | "terminal.scroll_page_down" | "terminal.scroll_top" | "terminal.scroll_bottom" | "terminal.prompt_prev" | "terminal.prompt_next" => {
                 if let Some(tr) = crate::activity_watch::active_transcript() {
                     let max_y = f32::from(self.transcript_scroll.max_offset().height);
@@ -4336,21 +4387,6 @@ impl RexWindow {
                     }
                 }
             }
-            "files.quick_look" => {
-                if let Some(bk) = self.focused_block_key() {
-                    let selected_path = {
-                        let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                        st.blocks.get(&bk).and_then(|br| {
-                            let g = br.lock().unwrap_or_else(|e| e.into_inner());
-                            g.terminal.selection_text().ok().flatten().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
-                        })
-                    };
-                    if let Some(p) = selected_path {
-                        self.open_preview(bk, p);
-                        cx.invalidate();
-                    }
-                }
-            }
             "files.open_in_tracker" => {
                 if let Some(bk) = self.focused_block_key() {
                     open_block_in_tracker(&hub, &bk, crate::hub::HostPin::Any);
@@ -4394,25 +4430,9 @@ impl RexWindow {
                 for br in blocks {
                     let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
                     if g.unread {
-                        g.unread = false;
-                        g.unread_cleared_at = Some(Instant::now());
+                        g.set_user_unread(false);
                     }
                 }
-                cx.invalidate();
-            }
-            "client.mode.enter" => {
-                if let Some(mode) = args.as_ref().and_then(|a| a.get("mode")).and_then(Value::as_str) {
-                    let once = args.as_ref().and_then(|a| a.get("once")).and_then(Value::as_bool).unwrap_or(false);
-                    app().keymap.enter_mode(mode.to_owned(), once);
-                    cx.invalidate();
-                }
-            }
-            "client.mode.exit" => {
-                app().keymap.exit_mode();
-                cx.invalidate();
-            }
-            "client.mode.exit_all" => {
-                app().keymap.exit_all_modes();
                 cx.invalidate();
             }
             // (On a host reached over SSH: put there over SSH, in the
@@ -4453,32 +4473,8 @@ impl RexWindow {
             return;
         }
 
-        // Overlay navigation keys take top priority when an overlay is open.
         if self.overlay.is_some() {
-            match e.keystroke.key.as_str() {
-                "escape" => {
-                    self.dismiss_overlay(cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                "up" => {
-                    if let Some(ActiveOverlay::RexPrompt { selected_idx, .. }) = &mut self.overlay {
-                        *selected_idx = selected_idx.saturating_sub(1);
-                    }
-                    cx.invalidate();
-                    cx.stop_propagation();
-                    return;
-                }
-                "down" => {
-                    if let Some(ActiveOverlay::RexPrompt { selected_idx, .. }) = &mut self.overlay {
-                        *selected_idx += 1;
-                    }
-                    cx.invalidate();
-                    cx.stop_propagation();
-                    return;
-                }
-                _ => return,
-            }
+            return;
         }
 
         if self.find_open && self.find_field.as_ref().is_some_and(|f| f.is_focused(cx)) {
@@ -4546,14 +4542,38 @@ impl RexWindow {
         // User is actively typing into the terminal: cancel any stale pending reload restore (Neon #10).
         self.pending_restored_screen = None;
 
-        // Check Copy Mode first!
+        // Copy mode owns the keyboard before shortcuts or terminal input.
         if let Some(bk) = self.focused_block_key() {
             let hub = the_hub().clone();
-            if let Some(br) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned() {
+            let focused = hub.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned();
+            if let Some(br) = focused {
                 let cm_action = {
                     let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
+                    // A literal find character or search query belongs to
+                    // the copy cursor even when a shortcut uses that key.
+                    if crate::alternate::profile().is_some() && g.copy_mode.as_ref().is_some_and(|cm| cm.pending.is_none() && cm.search_prompt.is_none()) {
+                        drop(g);
+                        if self.configured_copy_key(e, cx) {
+                            return;
+                        }
+                        g = br.lock().unwrap_or_else(|e| e.into_inner());
+                    }
                     if let Some(mut cm) = g.copy_mode.take() {
-                        let res = cm.handle_key(&mut g.terminal, &e.keystroke.key, e.keystroke.key_char.as_deref(), e.keystroke.modifiers.control, e.keystroke.modifiers.shift);
+                        let mut mods = e.keystroke.modifiers;
+                        if mods.shift && matches!(e.keystroke.key.as_str(), "left" | "right" | "up" | "down") && keymap::command_held(&e.keystroke) {
+                            mods.control = false;
+                            mods.platform = true;
+                        }
+                        let res = if e.keystroke.composing {
+                            CopyModeAction::Continue
+                        } else if crate::alternate::profile().is_some()
+                            && let Some(run) = self.defer_copy(&bk, &br, &g, &cm, copy_history::Input::Key(e.keystroke.key.clone(), e.keystroke.key_char.clone(), mods), cx)
+                        {
+                            run.local(self.id);
+                            CopyModeAction::Continue
+                        } else {
+                            cm.handle_key_with_modifiers(&mut g.terminal, &e.keystroke.key, e.keystroke.key_char.as_deref(), mods)
+                        };
                         match res {
                             CopyModeAction::Continue => {
                                 g.copy_mode = Some(cm);
@@ -4570,9 +4590,9 @@ impl RexWindow {
                 };
                 if let Some(act) = cm_action {
                     if let CopyModeAction::Yank(txt) = act {
-                        olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string(txt));
+                        copy_to_clipboard(self.id, txt);
                     }
-                    cx.invalidate();
+                    self.redraw_panes(cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -4613,26 +4633,15 @@ impl RexWindow {
         }
         let command = keymap::command_held(k);
         let cmd = keymap::cmd_held(k);
-        let engaged = app().keymap.engaged();
-        let bound = engaged || !app().keymap.is_empty();
-        let ask_configuration = |w: &mut Self, cx: &mut olo_kit::Cx<Self>| -> bool {
-            let km_match = app().keymap.handle_key(k, cmd);
-            match km_match {
-                KeyMatch::Execute { action, args } => {
-                    w.execute_action(&action, args, cx);
-                    cx.stop_propagation();
-                    true
-                }
-                KeyMatch::Pending { .. } | KeyMatch::Blocked => {
-                    cx.invalidate();
-                    cx.stop_propagation();
-                    true
-                }
-                // (No key of its: whose it is goes on being asked below.)
-                KeyMatch::Passthrough => false,
-            }
+        let (engaged, bound) = {
+            let mut state = app();
+            let map = &mut state.keymap;
+            (map.engaged() || e.is_held && map.holds(k, cx.physical_keycode()), !map.is_empty())
         };
-        if engaged && ask_configuration(self, cx) {
+        // A configured binding takes precedence in a hosted workspace.
+        // The kit still owns native menu defaults.
+        let configured_first = engaged || bound && crate::alternate::profile().is_some();
+        if configured_first && self.configured_key(e, cmd, cx) {
             return;
         }
         if command || own_plain_shortcut(k) {
@@ -4645,7 +4654,7 @@ impl RexWindow {
                 return;
             }
         }
-        if bound && !engaged && ask_configuration(self, cx) {
+        if bound && !configured_first && self.configured_key(e, cmd, cx) {
             return;
         }
         if k.modifiers.shift && !k.modifiers.control && !k.modifiers.alt {
@@ -4663,7 +4672,7 @@ impl RexWindow {
             }
         }
         let step = olo_kit::tab_step(k);
-        if step != 0 && self.resolve_active_session().is_some_and(|(_, s)| s.windows.len() > 1) {
+        if step != 0 && !(k.key == "tab" && crate::alternate::profile().is_some() && app().keymap.tab_removed(step)) && self.resolve_active_session().is_some_and(|(_, s)| s.windows.len() > 1) {
             self.execute_action(if step > 0 { "window.next" } else { "window.previous" }, None, cx);
             cx.stop_propagation();
             return;
@@ -4720,6 +4729,12 @@ impl RexWindow {
             return;
         }
 
+        if e.keystroke.composing {
+            return;
+        }
+        let terminal = keymap::terminal_key(e, cx);
+        let e = terminal.as_ref();
+        let k = &e.keystroke;
         // To the pane the keyboard is in (to every pane of the tab while Type in All Panes is on).
         let Some(bk) = self.focused_block_key() else { return };
         let targets = self.input_target_blocks(&bk);
@@ -4795,6 +4810,10 @@ impl RexWindow {
     /// …" with no check, "Export" that copied, and Copy enabled with
     /// nothing selected.)
     fn build_menu_bar(&mut self) -> Vec<Menu> {
+        if crate::alternate::profile().is_some() {
+            let menus = self.presentation.menus.clone();
+            return menu_provider::compile(self, &menus);
+        }
         let hub = the_hub().clone();
         let broadcast_on = self.active_window_key().is_some_and(|key| app().broadcast_windows.contains(&key));
         let sidebar_shown = self.side_pane.showing();
@@ -4816,8 +4835,10 @@ impl RexWindow {
             let g = block.lock().unwrap_or_else(|e| e.into_inner());
             (help.keep_going, g.terminal.has_selection(), g.copy_mode.is_some(), g.search.total_matches() > 0)
         });
+        let file_key = focused.as_ref().filter(|_| pane && self.terminals_shown.get() && self.overlay.is_none());
+        self.file_menu.refresh(file_key, selected);
         let session = self.resolve_active_session().map(|(_, s)| s);
-        let window = session.as_ref().and_then(|s| s.active_window().or_else(|| s.windows.first()).map(|w| (w.zoomed_block_id.is_some(), w.all_blocks().count())));
+        let window = session.as_ref().and_then(|s| s.active_window().or_else(|| s.windows.first()).map(|w| (crate::workspace::zoomed(w), w.all_blocks().count())));
         let (zoomed, panes) = if screen_visible { (false, 0) } else { window.unwrap_or((false, 0)) };
         let tab = window.is_some();
         // The session's tabs by name, the first nine with their keys
@@ -4848,9 +4869,9 @@ impl RexWindow {
                 tabs = tabs.item(name, format!("window.select_{}", i + 1)).checked(Some(&w.window_id) == active.as_ref());
             }
         }
-        vec![
-            Menu::new("Olo Rex Client")
-                .app_items(Some("rex"))
+        let application = Menu::new("Olo Rex Client").app_items(Some("rex"));
+        let mut menus = vec![
+            application
                 .item("New Window", "app.new_window")
                 .item("New Session", "session.new")
                 .item("Rename Session…", "session.rename")
@@ -4931,7 +4952,12 @@ impl RexWindow {
             // first menu, and the account in Agents: Ben, 2026-11-24,
             // "all the different rex prefs and settings and stuff has got
             // really confusing and disorganized".)
-            Menu::new("Hosts")
+            self.with_audio(
+                (if crate::alternate::profile().is_some() {
+                    Menu::new("Hosts").item("Routes and Forwards…", "rex.routes").item("Pair a Device…", "app.pair_device").separator()
+                } else {
+                    Menu::new("Hosts")
+                })
                 .item("Add Host…", "app.add_host")
                 .item("Hosts and Ports…", "app.hosts")
                 .separator()
@@ -4946,45 +4972,53 @@ impl RexWindow {
                 .enabled(managed_host(&hub, &self.active_host).is_some())
                 .item("Reload Server Configuration", "app.reload_config")
                 .separator()
-                .item("Remote Access…", "app.pair_device")
+                .item("Remote Access…", if crate::alternate::profile().is_some() { "rex.remote-access" } else { "app.pair_device" })
                 .item("Diagnostics…", "app.diagnostics"),
+            ),
             tabs,
-            Menu::new("Pane")
-                .item("Split Right", "pane.split_right")
-                .enabled(pane)
-                .item("Split Down", "pane.split_down")
-                .enabled(pane)
-                .item("Split to Fit", "pane.split_best_fit")
-                .enabled(pane)
-                .item("New Floating Terminal", "layer.new_floating")
-                .enabled(pane)
-                .separator()
-                .submenu(
-                    Menu::new("Focus")
-                        .item("Left", "pane.focus_left")
-                        .enabled(panes > 1)
-                        .item("Right", "pane.focus_right")
-                        .enabled(panes > 1)
-                        .item("Up", "pane.focus_up")
-                        .enabled(panes > 1)
-                        .item("Down", "pane.focus_down")
-                        .enabled(panes > 1),
-                )
-                .item("Zoom Pane", "pane.zoom_toggle")
-                .checked(zoomed)
-                .enabled(zoomed || panes > 1)
-                .item("Type in All Panes", "pane.broadcast_toggle")
-                .checked(broadcast_on)
-                .enabled(pane && (panes > 1 || broadcast_on))
-                .separator()
-                // (The files of the pane's folder, on this computer or its host.)
-                .item("Quick Look", "files.quick_look")
-                .enabled(pane)
-                .item(olo_kit_base::tracker::LABEL, "files.open_in_tracker")
-                .enabled(pane && hub.tracker_pin(&self.active_host).is_some())
-                .separator()
-                .item("Close Pane", "pane.close")
-                .enabled(pane),
+            {
+                let menu = Menu::new("Pane")
+                    .item("Split Right", "pane.split_right")
+                    .enabled(pane)
+                    .item("Split Down", "pane.split_down")
+                    .enabled(pane)
+                    .item("Split to Fit", "pane.split_best_fit")
+                    .enabled(pane);
+                if crate::alternate::profile().is_some() { menu.item("Arrange Panes…", "pane.arrange").enabled(pane) } else { menu }
+            }
+            .item("New Floating Terminal", "layer.new_floating")
+            .enabled(pane)
+            .separator()
+            .submenu({
+                let focus = Menu::new("Focus")
+                    .item("Left", "pane.focus_left")
+                    .enabled(panes > 1)
+                    .item("Right", "pane.focus_right")
+                    .enabled(panes > 1)
+                    .item("Up", "pane.focus_up")
+                    .enabled(panes > 1)
+                    .item("Down", "pane.focus_down")
+                    .enabled(panes > 1);
+                if crate::alternate::profile().is_some() && panes > 1 { focus.separator().item("Focus Next Pane", "pane.focus_next").item("Focus Previous Pane", "pane.focus_previous") } else { focus }
+            })
+            .item("Zoom Pane", "pane.zoom_toggle")
+            .checked(zoomed)
+            .enabled(zoomed || panes > 1)
+            .item("Type in All Panes", "pane.broadcast_toggle")
+            .checked(broadcast_on)
+            .enabled(pane && (panes > 1 || broadcast_on))
+            .separator()
+            // (The files of the pane's folder, on this computer or its host.)
+            .submenu(self.file_menu.submenu())
+            .enabled(file_key.is_some())
+            .item("Quick Look", self.file_menu.quick_look())
+            .keyed_as("files.quick_look")
+            .enabled(self.file_menu.can_preview())
+            .item(olo_kit_base::tracker::LABEL, "files.open_in_tracker")
+            .enabled(pane && hub.tracker_pin(&self.active_host).is_some())
+            .separator()
+            .item("Close Pane", "pane.close")
+            .enabled(pane),
             Menu::new("Agents")
                 .item("Next Waiting Agent", "agent.jump_next_blocked")
                 .item("Mark All as Read", "agent.mark_all_read")
@@ -4998,13 +5032,31 @@ impl RexWindow {
                 .separator()
                 .item("Install Olo’s Skill for Agents", "olo.install_remote_skill")
                 .enabled(pane),
-        ]
+        ];
+        if crate::alternate::profile().is_some() {
+            app().keymap.apply_desktop(&mut menus);
+        }
+        menus
     }
 
     fn render_workspace(&mut self, cx: &mut olo_kit::Cx<Self>) -> Element {
+        if crate::alternate::profile().is_some() {
+            keymap::refresh_profile();
+            self.report_navigation(cx);
+        }
         let viewport = cx.viewport_size();
+        self.observe_window_state(cx);
         // (What its panes view may take its terminals by, as it is now.)
         self.terminals_shown.set(self.shows_terminals(f32::from(viewport.width)));
+        let active = self.window_active && self.terminals_shown.get() && !self.find_open;
+        let input = cx.window_state::<TerminalInputView>();
+        if input.active != active || input.preedit != self.preedit {
+            input.active = active;
+            input.preedit.clone_from(&self.preedit);
+            if let Some(panes) = &self.panes_view {
+                panes.update(cx, |_, cx| cx.invalidate());
+            }
+        }
         let scale = cx.scale_factor();
         let surface = cx.surface_id();
         let hub = the_hub().clone();
@@ -5022,14 +5074,23 @@ impl RexWindow {
         let look = theme::palette();
         if !self.last_look.as_ref().is_some_and(|(mode, id)| *mode == look.mode && *id == look.terminal.id) {
             self.last_look = Some((look.mode, look.terminal.id.clone()));
-            hub.recolour(|settings| themes::resolve_theme(settings, &look));
+            hub.recolour(|settings| crate::settings::otalk::resolve_theme(settings, &look));
             if let Some(pv) = &self.panes_view {
                 pv.update(cx, |_, cx| cx.invalidate());
             }
         }
 
         let settings = hub.state.lock().unwrap_or_else(|e| e.into_inner()).settings.clone();
+        if let Some(typography) = &settings.typography
+            && let Some(gamut) = cx.window_state::<TerminalGamut>().request(surface, typography.pane.display_p3)
+        {
+            cx.on_next_frame(move |window| {
+                window.set_gamut(gamut, false);
+            });
+        }
         let active_theme = hub.state.lock().unwrap_or_else(|e| e.into_inner()).active_theme();
+        let quick = self.presentation.pinned.as_ref().is_some_and(PinnedWorkspace::quick);
+        let active_theme = quick_terminal::theme_for(quick, active_theme, &settings);
         if let Some((hk, sid)) = &self.created_session {
             let ready = hub.state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(hk).is_some_and(|h| h.sessions.contains_key(sid));
             if ready {
@@ -5054,14 +5115,39 @@ impl RexWindow {
         }
         let previous = self.active_session.clone();
         let sess_info = self.resolve_active_session();
+        self.present_pinned_tab(sess_info.as_ref());
+        let elsewhere = sess_info.as_ref().and_then(|(_, session)| self.elsewhere(session));
+        self.presentation.ghost = elsewhere.is_some();
+        if self.presentation.ghost {
+            self.terminals_shown.set(false);
+        }
+        if crate::alternate::profile().is_some() {
+            let selected = sess_info.as_ref().filter(|_| !self.presentation.ghost && self.active_screen.is_none());
+            self.presentation.guide.focus(selected, self.presentation.pinned.is_some(), cx);
+        }
+        self.watch_last_tab(sess_info.as_ref());
         self.note_shown(sess_info.as_ref());
+        let mut focus_changed = false;
+        let mut active_changed = false;
         if let Some(slot) = wins().map.get_mut(&self.id) {
-            let focused = sess_info.as_ref().and_then(|(_, s)| selected_block(s));
+            let focused = sess_info.as_ref().filter(|_| !self.presentation.ghost).and_then(|(_, s)| selected_block(s));
+            focus_changed = slot.selection.host != self.active_host || slot.selection.session != self.active_session || slot.selection.block.as_deref() != focused;
             slot.selection.host.clone_from(&self.active_host);
             slot.selection.session.clone_from(&self.active_session);
+            slot.selection.tab = sess_info.as_ref().and_then(|(_, s)| s.active_window().or_else(|| s.windows.first())).map(|w| w.window_id.clone());
             slot.selection.block = focused.map(str::to_owned);
+            active_changed = slot.selection.active != self.window_active;
             slot.selection.active = self.window_active;
-            slot.selection.terminal = self.terminals_shown.get() && can_focus_otalk(self.overlay.as_ref(), self.find_open, self.pending_focus.as_ref());
+            slot.selection.surface = surface;
+            slot.selection.prompt = self.overlay.as_ref().map(|o| o.call.token);
+            slot.selection.terminal = self.terminals_shown.get() && can_focus_otalk(self.overlay.is_some(), self.find_open, self.pending_focus.as_ref());
+        }
+        if focus_changed || active_changed {
+            files::activation::changed();
+        }
+        if focus_changed && self.window_active {
+            self.copy_history = None;
+            self.cancel_keys(cx);
         }
         // (What it shows, for the order a connection made again attaches
         // in: the choice is kept while its host is away.)
@@ -5082,7 +5168,7 @@ impl RexWindow {
                 app().attention.hide(self.id);
                 hub.hide_window_front_pane(self.id);
             } else {
-                let content_visible = !matches!(self.side_pane.panes(f32::from(viewport.width), 460.0), SidePanes::Pane) && self.overlay.is_none() && tr_active.is_none();
+                let content_visible = !self.presentation.ghost && !matches!(self.side_pane.panes(f32::from(viewport.width), 460.0), SidePanes::Pane) && self.overlay.is_none() && tr_active.is_none();
                 let pane = if content_visible { self.focused_block_key() } else { None };
                 // (The tab in front is looked at: all its dot stands
                 // for is seen, not the pane with the keyboard alone.)
@@ -5099,7 +5185,22 @@ impl RexWindow {
             }
         }
         // Sync Deskbar + window tab unread badge!
-        let has_unread = {
+        let preferences = crate::alternate::profile().map(|_| crate::settings::otalk::current());
+        let bars = preferences.as_deref().map(preferences::appearance::Bars::new).unwrap_or_default();
+        let has_unread = if let Some(model) = preferences.as_ref() {
+            let count = {
+                let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.blocks
+                    .values()
+                    .filter(|b| {
+                        let pane = b.lock().unwrap_or_else(|e| e.into_inner());
+                        pane.unread && !pane.muted && model.signals(pane.unread_activity).badge
+                    })
+                    .count()
+            };
+            app().attention.badge(count.try_into().unwrap_or(u32::MAX));
+            count != 0
+        } else {
             let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
             st.blocks.values().any(|b| b.lock().unwrap_or_else(|e| e.into_inner()).unread)
         };
@@ -5109,91 +5210,16 @@ impl RexWindow {
         }
 
         // (A terminal-style window's: the command key's chords reach it with Shift.)
-        let said = self.build_menu_bar();
-        let menu_bar = MenuBar::said(cx, said, |v: &mut Self, _| v.build_menu_bar(), olo_kit::menu::on_command, true);
+        let menu_bar = crate::alternate::profile().is_none().then(|| {
+            let said = self.build_menu_bar();
+            MenuBar::said(cx, said, |v: &mut Self, _| v.build_menu_bar(), olo_kit::menu::on_command, true)
+        });
 
         let total_w = f32::from(viewport.width).max(320.0);
 
         // Adaptive SidePane: never squeezes split terminals below 460 pt; folds cleanly in vertical thirds!
         let side_layout = self.side_pane.panes(total_w, 460.0);
         let side_w = side_layout.width();
-
-        // Build TabStrip from active session's top-level windows only; native
-        // child subagent tabs nest under their parent tab's kit tree button.
-        let mut strip_tabs = Vec::new();
-        let mut top_ids: Vec<String> = Vec::new();
-        // (What choosing each shows: the tab last shown under it.)
-        let mut shown_ids: Vec<String> = Vec::new();
-        let mut active_tab_idx = 0usize;
-        if let Some((ref hk, ref sess)) = sess_info {
-            let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-            let names = crate::hub::session_tab_names(&st, hk, sess);
-            let (live, top_indices) = top_level_window_indices(&st.subagents, hk, sess);
-            let active_raw_id = sess.active_window_id.as_deref().or_else(|| sess.windows.first().map(|w| w.window_id.as_str()));
-            let active_root_id = active_raw_id.map(|id| st.subagents.root_ancestor(hk, &sess.session_id, id, &live));
-            let active_is_child = active_raw_id.is_some_and(|raw| active_root_id.as_deref() != Some(raw));
-
-            for (strip_idx, &w_idx) in top_indices.iter().enumerate() {
-                let w = &sess.windows[w_idx];
-                top_ids.push(w.window_id.clone());
-                shown_ids.push(self.tab_to_show(&st, hk, sess, &w.window_id, &live));
-                let is_active_root = active_root_id.as_deref() == Some(w.window_id.as_str());
-                if is_active_root {
-                    active_tab_idx = strip_idx;
-                }
-                let descendants = st.subagents.descendants_tree(hk, &sess.session_id, &w.window_id, &live);
-                let children_count = descendants.len();
-                let child_active = is_active_root && active_is_child;
-
-                let mut tab_act = AgentActivity::Idle;
-                let mut tab_unread: Option<Option<Instant>> = None;
-                let mut tab_help = crate::agent::Help::default();
-                let mut accum_block = |bk: BlockKey| {
-                    let h = crate::hub::help_of(&bk);
-                    tab_help.keep_going |= h.keep_going;
-                    tab_help.auto_approve |= h.auto_approve;
-                    if let Some(br) = st.blocks.get(&bk) {
-                        let g = br.lock().unwrap_or_else(|e| e.into_inner());
-                        if g.unread {
-                            tab_unread = Some(None);
-                        } else if let Some(cleared) = g.unread_cleared_at
-                            && tab_unread.is_none()
-                        {
-                            tab_unread = Some(Some(cleared));
-                        }
-                        tab_act = higher_activity(tab_act, g.agent_activity);
-                    }
-                };
-                for b in w.all_blocks() {
-                    accum_block(BlockKey { host_key: hk.clone(), session_id: sess.session_id.clone(), block_id: b.block_id.clone() });
-                }
-                for row in &descendants {
-                    accum_block(BlockKey { host_key: hk.clone(), session_id: sess.session_id.clone(), block_id: row.entry.block_id.clone() });
-                }
-                let label = names.get(w_idx).cloned().unwrap_or_default();
-                // Opus Minor: when a tab has a waiting/error badge, suppress
-                // Keep It Going's loop so the two marks don't blur at 1×.
-                let icon_help = if matches!(tab_act, AgentActivity::Blocked | AgentActivity::Error) { crate::agent::Help { keep_going: false, ..tab_help.clone() } } else { tab_help.clone() };
-                let icon_fn: Option<olo_kit::widgets::strip::PaintFn> = Some(Rc::new(move |g: &mut Painter, r: Bounds<Pixels>| paint_activity_icon(g, r, tab_act, &icon_help)));
-                let what = match tab_act {
-                    AgentActivity::Blocked => Some(olo_kit::words::tr("Waiting for approval").to_string()),
-                    AgentActivity::Working => Some(olo_kit::words::tr("Working").to_string()),
-                    AgentActivity::Error => Some(olo_kit::words::tr("Error").to_string()),
-                    AgentActivity::Done => Some(olo_kit::words::tr("Done").to_string()),
-                    AgentActivity::Idle => None,
-                };
-                let words: Vec<String> = [what, help_words(&tab_help)].into_iter().flatten().collect();
-                strip_tabs.push(StripTab {
-                    label: label.into(),
-                    icon: icon_fn,
-                    status: (!words.is_empty()).then(|| words.join("; ").into()),
-                    unread: tab_unread,
-                    children_count,
-                    child_active,
-                    ..Default::default()
-                });
-            }
-        }
 
         let active_screen_id = self.active_screen.as_ref().map(|s| s.id.clone());
         // If narrow-window mode hid the center pane behind the sidebar while a
@@ -5209,155 +5235,25 @@ impl RexWindow {
             let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
             self.resolved_screens_cached(&st)
         });
-        // When the active tab is a native child subagent tab, build a native
-        // STRIP_ROW (26 pt) breadcrumb header (`parent › child › Current` + right-aligned
-        // `harness · model · effort`) so the main view always says where you are.
-        let child_header: Option<Element> = if tr_active.is_none()
-            && active_screen_id.is_none()
-            && let Some((ref hk, ref sess)) = sess_info
-            && let Some(active_wid) = sess.active_window_id.as_deref()
-        {
-            let info = {
-                let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                let live: HashSet<String> = sess.windows.iter().map(|w| w.window_id.clone()).collect();
-                st.subagents.by_window(hk, &sess.session_id, active_wid).filter(|_| st.subagents.is_child_window(hk, &sess.session_id, active_wid, &live)).map(|entry| {
-                    let names = crate::hub::session_tab_names(&st, hk, sess);
-                    let mut chain: Vec<(String, String)> = Vec::new();
-                    let mut cur = entry.parent_window_id.clone();
-                    let mut seen = HashSet::new();
-                    seen.insert(entry.window_id.clone());
-                    while seen.insert(cur.clone()) {
-                        if let Some(sub) = st.subagents.by_window(hk, &sess.session_id, &cur) {
-                            let next = sub.parent_window_id.clone();
-                            let t = sub.display_title();
-                            chain.push((cur.clone(), t));
-                            if live.contains(&next) {
-                                cur = next;
-                                continue;
-                            }
-                            break;
-                        } else if let Some(widx) = sess.windows.iter().position(|w| w.window_id == cur) {
-                            let t = names.get(widx).cloned().unwrap_or_else(|| "Tab".into());
-                            chain.push((cur.clone(), t));
-                            break;
-                        } else {
-                            break;
-                        }
-                    }
-                    chain.reverse();
-                    let bk = BlockKey { host_key: hk.clone(), session_id: sess.session_id.clone(), block_id: entry.block_id.clone() };
-                    let (act, running) = st
-                        .blocks
-                        .get(&bk)
-                        .map(|br| {
-                            let g = br.lock().unwrap_or_else(|e| e.into_inner());
-                            (g.agent_activity, g.runs_agent() || g.agent_activity != AgentActivity::Idle)
-                        })
-                        .unwrap_or((AgentActivity::Idle, false));
-                    // (A tab its agent made itself: what its pane holds, where a child's harness is said.)
-                    let held = st.made_tab_holds(&bk, entry).1;
-                    (hk.clone(), sess.session_id.clone(), chain, entry.clone(), act, running, held)
-                })
-            };
-            let hdr_avail_w = (total_w - side_w - if settings.toolbar_layout == ToolbarLayout::Side { widgets::STRIP_SIDE_WIDTH } else { 0.0 }).max(200.0);
-            info.map(|(hk, sid, ancestors, entry, act, running, held)| render_child_breadcrumb_header(hk, sid, ancestors, entry, held, act, running, hdr_avail_w, cx))
-        } else {
-            None
-        };
-
-        let active_has_splits = sess_info.as_ref().and_then(|(_, s)| s.active_window().or_else(|| s.windows.first())).is_some_and(|w| w.all_blocks().count() > 1 || w.zoomed_block_id.is_some());
-        let active_shows_header = (active_has_splits && settings.pane_header_behavior != BarBehavior::Hidden) || child_header.is_some();
-        // Active tab opens seamlessly into the focused pane header or child breadcrumb header (panel_background)!
-        let (tab_content_bg, tab_content_fg) =
-            if active_shows_header { (style::c(look.panel_background), style::c(look.panel_text)) } else { (hsla(active_theme.background), hsla(active_theme.foreground)) };
-
-        let is_side_strip = settings.toolbar_layout == ToolbarLayout::Side;
-        let strip_el: Option<Element> = if !strip_tabs.is_empty()
-            && let Some((hk, sess)) = &sess_info
-        {
-            let hub = hub.clone();
-            let win_id = self.id;
-            let (hk, sid) = (hk.clone(), sess.session_id.clone());
-            let ids = top_ids;
-            let mut strip = TabStrip::new("rex-tabs", strip_tabs, active_tab_idx).content(tab_content_bg, tab_content_fg).tree_open(self.open_tree_tab).in_window(surface).on_action(cx.msg_with(
-                move |act: &StripAction| {
-                    match act {
-                        StripAction::Select(i) => {
-                            crate::activity_watch::close_viewer();
-                            if let Some(id) = shown_ids.get(*i) {
-                                hub.select_window(&hk, &sid, id);
-                            }
-                        }
-                        StripAction::Close(i) => {
-                            if let Some(id) = ids.get(*i) {
-                                hub.close_window(&hk, &sid, id);
-                            }
-                        }
-                        StripAction::New => request_new_tab(&hub, win_id, &hk, &sid),
-                        StripAction::Menu(i, at) => return WinMsg::TabMenu(*i, *at),
-                        StripAction::TreeMenu(i, bounds) => return WinMsg::TabTreeMenu(*i, *bounds),
-                        StripAction::Move { from, to, .. } => {
-                            if let Some(before) = crate::hub::moved_before(&ids, *from, *to) {
-                                hub.move_window(&hk, &sid, &ids[*from], before);
-                            }
-                        }
-                        _ => return WinMsg::Redraw,
-                    }
-                    WinMsg::TabChanged
-                },
-            ));
-            if is_side_strip {
-                strip = strip.side();
-            } else {
-                strip = strip.max_tab_width(220.0);
-            }
-            Some(if is_side_strip { div().w(px(196.0)).h_full().flex_shrink_0().child(strip) } else { div().w_full().h(px(widgets::STRIP_HEIGHT)).flex_shrink_0().child(strip) })
-        } else {
-            None
-        };
-
-        // Optional Find Bar (for Transcript view, placed neatly beneath the transcript header;
-        // for normal Terminal panes, placed above the panes).
-        let focused_bk_for_find = if self.find_open { self.focused_block_key() } else { None };
-        let (tr_find_bar, find_el) = if self.find_open
-            && let Some(ff) = &self.find_field
-        {
-            let query = ff.read(cx).text().to_owned();
-            if let Some(tr) = &tr_active {
-                let (total, sel) = {
-                    let g = tr.lock().unwrap_or_else(|e| e.into_inner());
-                    (g.matches.len(), g.match_idx)
-                };
-                let said = find_said(&query, total, sel, None);
-                (Some(crate::transcript_view::render_transcript_find_bar(cx, ff, said, total > 0, cx.msg_with(|back: &bool| WinMsg::FindStep(*back)), cx.msg_with(|_: &()| WinMsg::FindClose))), None)
-            } else {
-                let (total, sel, finding) = focused_bk_for_find
-                    .and_then(|bk| {
-                        let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                        st.blocks.get(&bk).map(|br| {
-                            let g = br.lock().unwrap_or_else(|e| e.into_inner());
-                            (g.search.total_matches(), g.search.selected_index(), g.finding)
-                        })
-                    })
-                    .unwrap_or((0, None, false));
-                let said = if finding { "Searching…".into() } else { find_said(&query, total, sel, None) };
-                (None, Some(find_bar(cx, ff, said, total > 0, cx.msg_with(|back: &bool| WinMsg::FindStep(*back)), cx.msg_with(|_: &()| WinMsg::FindClose))))
-            }
-        } else {
-            (None, None)
-        };
+        let mut frame = self.pane_frame(sess_info.as_ref(), tr_active.is_none() && active_screen_id.is_none(), total_w - side_w, &settings, &active_theme, preferences.as_deref(), cx);
+        let is_side_strip = frame.side();
+        let (tr_find_bar, find_el) = self.pane_find_bar(tr_active.as_ref(), cx);
 
         // Main center content: live Transcript view, safe read-only Tmux viewer, or normal tiled terminal panes!
         if tr_active.is_none() {
             self.last_transcript_ptr = 0;
         }
+        use status_parts::{Kind, StatusParts};
+        let status = if crate::alternate::profile().is_some() { self.presentation.status_parts.clone().unwrap_or_else(StatusParts::empty) } else { StatusParts::default() };
+        let waiting = self.window_requests.review.pending();
+        let compact_screen = active_screen_id.is_some() && f32::from(cx.viewport_size().height) < 300.0;
+        let show_status = waiting || self.problem.is_some() || !(compact_screen || status.is_empty());
         let panes_el = if let Some(ref scr_id) = active_screen_id
             && self.screen_pane.is_some()
         {
-            let center_w = (total_w - side_w - if is_side_strip && strip_el.is_some() { widgets::STRIP_SIDE_WIDTH } else { 0.0 }).max(200.0);
+            let center_w = frame.width(total_w - side_w);
             let vp_h = f32::from(cx.viewport_size().height);
-            let hide_status_now = self.problem.is_none() && vp_h < 300.0;
-            let top_chrome_h = 26.0 + if !is_side_strip && strip_el.is_some() { widgets::STRIP_HEIGHT } else { 0.0 } + if hide_status_now { 0.0 } else { 22.0 };
+            let top_chrome_h = 26.0 + frame.strip_height() + if show_status { 22.0 } else { 0.0 };
             let center_h = (vp_h - top_chrome_h).max(120.0);
             // Opus #1 & Neon #11.1: share exact `SCREEN_BREADCRUMB_H` (40 pt) so
             // `ScreenPane::set_size` receives the true available height!
@@ -5423,9 +5319,9 @@ impl RexWindow {
                     }
                 });
             }
-            let top_strip = show_breadcrumb.then(|| self.render_screen_breadcrumb_strip(scr_id, &resolved, center_w, cx));
+            frame.crumbs = show_breadcrumb.then(|| self.render_screen_breadcrumb_strip(scr_id, &resolved, center_w, cx));
             let pane_ref = self.screen_pane.as_ref().unwrap();
-            div().flex_1().min_w_0().min_h_0().w_full().flex().flex_col().children(top_strip).child(div().flex_1().min_w_0().min_h_0().w_full().child(pane_ref))
+            div().flex_1().min_w_0().min_h_0().w_full().child(pane_ref)
         } else if let Some(tr_sess) = tr_active {
             let ptr = Arc::as_ptr(&tr_sess) as usize;
             let tr_changed = ptr != self.last_transcript_ptr;
@@ -5455,6 +5351,8 @@ impl RexWindow {
                 self.last_transcript_gen = cur_gen;
             }
             div().flex_1().min_w_0().min_h_0().w_full().flex().flex_col().child(tr_el)
+        } else if let Some(pin) = elsewhere {
+            quick_terminal::placeholder(self.id, pin)
         } else if let Some((hk, sess)) = &sess_info
             && let Some(w) = sess.active_window().or_else(|| sess.windows.first())
             && w.all_blocks().next().is_some()
@@ -5469,7 +5367,7 @@ impl RexWindow {
             }
             // (Less the tabs' own column where they stand at the side: with
             // it counted in, a pane's head kept buttons it had no room for.)
-            let width = Some((total_w - side_w - if is_side_strip && strip_el.is_some() { widgets::STRIP_SIDE_WIDTH } else { 0.0 }).max(200.0));
+            let width = Some(frame.width(total_w - side_w));
             if child.read(cx).width != width {
                 child.update(cx, |pv, cx| {
                     pv.width = width;
@@ -5488,10 +5386,14 @@ impl RexWindow {
             let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
             let host = state.hosts.get(&self.active_host);
             let name = host.map_or("This computer", |h| h.label.as_str());
+            let missing = self.presentation.pinned.as_ref().filter(|_| sess_info.is_none()).filter(|pin| {
+                host.is_none_or(|h| h.conn_state == HostConnState::Connected && (h.sessions.contains_key(pin.location().1) || !h.session_summaries.iter().any(|s| s.session_id == pin.location().1)))
+            });
             let (message, action, offline) = match host.map(|h| &h.conn_state) {
+                _ if missing.is_some() => (olo_kit::words::tr("This tab is no longer available.").into(), None, false),
                 Some(HostConnState::Connected) if let Some((_, sess)) = &sess_info => {
                     let label = if sess.label.is_empty() { &sess.session_id } else { &sess.label };
-                    (olo_kit::tr!("“{}” has no terminals.", label), Some(("New Terminal", "window.new")), false)
+                    (olo_kit::tr!("“{}” has no terminals.", label), self.presentation.panes.empty_action(), false)
                 }
                 Some(HostConnState::Connected) if self.active_session.is_some() => (olo_kit::words::tr("Opening session…").into(), None, false),
                 // (A name the person gave is quoted, a host's as a session's.)
@@ -5527,44 +5429,15 @@ impl RexWindow {
                 lines = lines.child(StringView::new(olo_kit::ago::ago(at, connection_age)).dim(true).height(m::LABEL_ROW));
             }
             group = group.child(lines);
-            if let Some((label, cmd)) = action {
+            if let Some(pin) = missing {
+                group = group.child(pin.recovery(self.id));
+            } else if let Some((label, cmd)) = action {
                 group = group.child(Button::new(label).default(true).on_click(cx.msg(WinMsg::Command(cmd.into()))));
             }
             div().flex_1().min_w_0().min_h_0().child(group)
         };
 
-        // The tabs along the top of the panes, or down their side.
-        let mut center = div().flex_1().min_w_0().min_h_0().flex();
-        center = match settings.toolbar_layout {
-            ToolbarLayout::Above => {
-                let mut c = center.flex_col();
-                if let Some(s) = strip_el {
-                    c = c.child(s);
-                }
-                if let Some(ch) = child_header {
-                    c = c.child(ch);
-                }
-                if let Some(fb) = find_el {
-                    c = c.child(fb);
-                }
-                c.child(panes_el)
-            }
-            ToolbarLayout::Side => {
-                let mut inner = div().flex_1().min_w_0().min_h_0().flex().flex_col();
-                if let Some(ch) = child_header {
-                    inner = inner.child(ch);
-                }
-                if let Some(fb) = find_el {
-                    inner = inner.child(fb);
-                }
-                inner = inner.child(panes_el);
-                let mut c = center.flex_row();
-                if let Some(s) = strip_el {
-                    c = c.child(s);
-                }
-                c.child(inner)
-            }
-        };
+        let center = frame.compose(find_el, panes_el);
 
         // Sidebar (`Sessions` / `Activity`) beside center.
         let mut body_row = div().relative().flex_1().min_w_0().min_h_0().w_full().flex().flex_row();
@@ -5587,15 +5460,67 @@ impl RexWindow {
             body_row = body_row.child(side_divider_within(&self.side_pane, side_w, "Rex Sidebar", cx.msg_with(|_: &()| WinMsg::SidebarMoved)));
         }
 
+        if let Some(model) = preferences.as_deref() {
+            if self.problem.is_none()
+                && self.overlay.is_none()
+                && let Some(text) = self.notice.text()
+            {
+                body_row = body_row.child(preferences::appearance::notice(model, text, total_w, cx));
+            }
+            let swipe = preferences::gestures::Swipe::mode(model);
+            if swipe != preferences::gestures::Swipe::Off {
+                body_row = body_row.on_scroll_wheel(cx.listener(move |window, event, cx| swipe.scroll(window, event, cx)));
+            }
+        }
+
         // Overlays layered above the workspace!
+        let pin_controls = self.pinned_controls(cx);
         let mut root = div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|w, e: &KeyDownEvent, cx| w.capture_screen_key(e, cx)))
+            .capture_key_down(cx.listener(|w, e: &KeyDownEvent, cx| {
+                if let Some(picker) = &mut w.overlay {
+                    if e.keystroke.composing {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    match e.keystroke.key.as_str() {
+                        // A button behind the prompt can still be the window’s
+                        // first default button. Keep this press in the prompt.
+                        "enter" | "escape" if !e.keystroke.modifiers.modified() => {
+                            if e.keystroke.key == "escape" {
+                                w.dismiss_overlay(cx);
+                            } else {
+                                w.confirm_overlay(None, cx);
+                            }
+                            cx.capture_press(e);
+                            return;
+                        }
+                        "up" | "down" if picker.req.prompt.kind == "pick" => {
+                            picker.step(e.keystroke.key == "down");
+                            cx.invalidate();
+                        }
+                        "space" if picker.req.prompt.multiple && e.keystroke.modifiers.control => {
+                            picker.toggle(None);
+                            cx.invalidate();
+                        }
+                        _ if picker.req.prompt.kind == "pick" => {
+                            let Some(forward) = app().keymap.picker_step(e, keymap::cmd_held(&e.keystroke), cx.physical_keycode()) else { return };
+                            picker.step(forward);
+                            cx.invalidate();
+                        }
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                } else {
+                    w.capture_screen_key(e, cx);
+                }
+            }))
             .on_key_down(cx.listener(|w, e: &KeyDownEvent, cx| w.handle_terminal_key(e, cx)))
+            .on_key_up(cx.listener(|w, e: &olo_kit::KeyUpEvent, cx| w.release_configured_key(e, cx)))
             // (The mouse's back and forward buttons, and a sideways swipe.)
             .on_mouse_down(MouseButton::Navigate(olo_kit::NavigationDirection::Back), cx.listener(|w, _: &MouseDownEvent, cx| w.go(-1, cx)))
             .on_mouse_down(MouseButton::Navigate(olo_kit::NavigationDirection::Forward), cx.listener(|w, _: &MouseDownEvent, cx| w.go(1, cx)))
@@ -5608,7 +5533,8 @@ impl RexWindow {
             .on_text_input(cx.text_input())
             // (Keys repeat in a terminal, and no accents show: `TextPurpose`.)
             .text_purpose(olo_kit::TextPurpose::Terminal)
-            .child(menu_bar)
+            .children(menu_bar)
+            .children(pin_controls)
             .child(body_row);
 
         // The status bar is always there, as Tracker's is: where the
@@ -5618,34 +5544,33 @@ impl RexWindow {
         // row each time, which to a program in a terminal is the window
         // resized twice. The second design review.)
         let line = match self.feedback_line(cx) {
+            _ if waiting && self.problem.is_none() => {
+                StringView::new("Waiting for Rex programs to finish before reviewing the update.").size(style::SMALL_SIZE).height(STATUS_ROW_H).cut(true).into_any_element()
+            }
             Some(line) => line,
-            None => div().child(StringView::new(self.where_it_is(resolved_screens_once.as_ref(), cx)).size(style::SMALL_SIZE).height(STATUS_ROW_H).dim(true).cut(true)).into_any_element(),
+            None if show_status => {
+                div().child(StringView::new(self.where_it_is(&status, resolved_screens_once.as_ref(), cx)).size(style::SMALL_SIZE).height(STATUS_ROW_H).dim(true).cut(true)).into_element()
+            }
+            None => div().into_element(),
         };
-        let silent = self.silent_host();
+        let silent = (show_status && status.shows(Kind::Connection)).then(|| self.silent_host()).flatten();
         let tr_visible = !matches!(side_layout, SidePanes::Pane);
         let tr_max_y = f32::from(self.transcript_scroll.max_offset().height);
         let tr_scrollable = tr_max_y > 0.5;
         let tr_at_bottom = !tr_scrollable || -f32::from(self.transcript_scroll.offset().y) >= tr_max_y - 4.0;
-        let tr_status = tr_visible.then(crate::activity_watch::active_transcript).flatten().map(|tr| {
+        let tr_status = (show_status && tr_visible).then(crate::activity_watch::active_transcript).flatten().map(|tr| {
             let g = tr.lock().unwrap_or_else(|e| e.into_inner());
             (g.follow, g.paused_unseen, g.streaming, !g.doc.entries.is_empty())
         });
-        let has = if tr_status.is_some() { None } else { self.host_has() };
-        // (A file going to or from the focused pane's host.)
-        let transfer = self
-            .focused_block_key()
+        let indicators = (show_status && tr_status.is_none() && status.has_indicators()).then(|| self.host_has()).flatten();
+        let transfer = (show_status && status.shows(Kind::Transfer))
+            .then(|| self.focused_block_key())
+            .flatten()
             .and_then(|bk| hub.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned())
             .and_then(|b| b.lock().unwrap_or_else(|e| e.into_inner()).upload_progress.clone());
-        let marks_host = self.focused_block_key().map_or_else(|| self.active_host.clone(), |focused| focused.host_key);
-        // (What a mark's click opens, for the host it is given.)
-        type OpensFor = Rc<dyn Fn(&String, &mut WindowCx)>;
-        let open_host_window: OpensFor = Rc::new(cx.msg_with(|host: &String| WinMsg::HostOpen(host.clone())));
-        let open_account_window: OpensFor = Rc::new(cx.msg_with(|host: &String| WinMsg::AccountOpen(host.clone())));
-        let open_pool_window: OpensFor = Rc::new(cx.msg_with(|host: &String| WinMsg::PoolOpen(host.clone())));
-        let open_backup_tab: OpensFor = Rc::new(cx.msg_with(|host: &String| WinMsg::BackupOpen(host.clone())));
         let jump_live_cb = cx.msg(WinMsg::TranscriptDo(crate::transcript_view::TranscriptDo::JumpToLive));
         let transcript_tail_status = tr_status.and_then(|(follow, unseen, is_live_agent, has_entries)| {
-            if !has_entries {
+            if !has_entries || !status.shows(Kind::Transcript) {
                 return None;
             }
             // When the whole transcript fits in the viewport (`!tr_scrollable`), never show
@@ -5772,103 +5697,95 @@ impl RexWindow {
                 )
             }
         });
-        // On a short horizontal third while viewing an embedded ScreenPane (with no error
-        // banner), omit the redundant bottom status bar so ScreenPane's Live/History tabs
-        // and Take Control footer fit without clipping (host & size are in the pane header).
-        let hide_status_for_compact_screen = active_screen_id.is_some() && self.problem.is_none() && f32::from(cx.viewport_size().height) < 300.0;
-        if !hide_status_for_compact_screen {
+        if show_status {
+            let cancel = waiting.then(|| {
+                GlyphButton::new("Cancel Update Review", Glyph::Close)
+                    .id("rex-cancel-review")
+                    .on_click(cx.listener(|w, _, cx| {
+                        w.window_requests.review.cancel();
+                        cx.invalidate();
+                    }))
+                    .into_element()
+            });
+            let fields = status_parts::Fields { line, cancel, transfer, transcript: transcript_tail_status, connection: silent, indicators };
             root = root.child(
-                div().w_full().flex_shrink_0().flex().flex_col().child(widgets::separator()).child(
-                    div()
-                        .relative()
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .child(if crate::alternate::profile().is_some() {
+                        let scale = cx.scale_factor();
+                        canvas(|g, b| {
+                            let look = theme::palette();
+                            style::hline_above(g, b.left(), b.right(), b.bottom(), style::shade(&look, look.panel_background, 1.2));
+                        })
+                        .paint_key(scale.to_bits() as u64)
                         .w_full()
-                        .min_h(px(STATUS_ROW_H + 2.0))
-                        .px(px(m::SPACING))
-                        // Symmetric 1 pt vertical padding inside the 20 pt status bar; when an
-                        // error banner is open, optical 12 pt above icon/headline (9 pt + line slack)
-                        // and 12 pt below the sunken detail well.
-                        .pt(px(if self.problem.is_some() { 9.0 } else { 1.0 }))
-                        .pb(px(if self.problem.is_some() { m::SPACING } else { 1.0 }))
-                        .child(canvas(|g, b| style::fill_rect(g, b, style::c(theme::palette().panel_background))).paint_key(1).absolute().inset_0())
-                        // What the bar says stays where it is; a host that
-                        // is silent is said at the bar's far end, with the
-                        // light a waiting host has in the sidebar, in the
-                        // words' own colour (the folder and the size are
-                        // facts, and dimmer: this is a state). The two
-                        // design reviews, 2026-11-22: as a fourth fact at
-                        // the front it was too quiet, and pushed the others
-                        // along with each second.
-                        .child(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(m::SPACING))
-                                .child(div().flex_1().min_w_0().child(line))
-                                .children(transfer.map(|t| transfer_said(t, self.id)))
-                                .children(transcript_tail_status)
-                                .children(silent.map(|said| {
-                                    div()
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        // (The sidebar's light and its gap, in the
-                                        // proportion of the bar's smaller words:
-                                        // seven points and five, of eight and six.)
-                                        .gap(px((m::TIGHT * style::SMALL_SIZE / style::PLAIN_SIZE).round()))
-                                        .child(crate::panels::light_of(crate::panels::Light::Waiting, (crate::panels::LIGHT * style::SMALL_SIZE / style::PLAIN_SIZE).round()))
-                                        .child(StringView::new(said).size(style::SMALL_SIZE).height(m::LABEL_ROW))
-                                }))
-                                // What the host has of Olo's, at the very end: its
-                                // marks, each on or off (its typing helper, its
-                                // bridge, the skill for agents, its Token Manager),
-                                // with what each means for its tip.
-                                .children(has.map(|has| {
-                                    // (A click on one: the window where it is
-                                    // put on the host or taken off. The host's
-                                    // own for its helper and the bridge; the
-                                    // account's for the skill, which is a row
-                                    // there; its Token Manager's own window.)
-                                    let mark = |name: &'static str, mark: widgets::Mark, has: crate::hub::Has, open: &Rc<dyn Fn(&String, &mut WindowCx)>| {
-                                        let (open, host) = (open.clone(), marks_host.clone());
-                                        widgets::Indicator::new(name, mark).on(has.on).says(has.said).on_click(move |cx| open(&host, cx))
-                                    };
-                                    let marks = [
-                                        Some(mark("Typing helper", widgets::Mark::Keyboard, has.helper, &open_host_window)),
-                                        has.bridge.map(|bridge| mark("Olo’s bridge", widgets::Mark::Bridge, bridge, &open_host_window)),
-                                        has.skill.map(|skill| mark("Skill for agents", widgets::Mark::Book, skill, &open_account_window)),
-                                        has.pool.map(|pool| mark("Token Manager", widgets::Mark::Jar, pool, &open_pool_window)),
-                                        has.backup.map(|backup| mark("Backups", widgets::Mark::Backup, backup, &open_backup_tab)),
-                                    ];
-                                    // (Their tips clear of the bar's rule and of
-                                    // the band over it: the separator the bar
-                                    // begins with, six points. Clear of the rule
-                                    // alone, a tip stood a point over the band's
-                                    // edge: Gemini's review.)
-                                    widgets::indicators(marks.into_iter().flatten().collect(), 6.0)
-                                })),
-                        ),
-                ),
+                        .h(px(style::line_pixels(scale) / scale))
+                        .flex_shrink_0()
+                    } else {
+                        widgets::separator().into_element()
+                    })
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .min_h(px(STATUS_ROW_H + 2.0))
+                            .px(px(m::SPACING))
+                            // Symmetric 1 pt vertical padding inside the 20 pt status bar; when an
+                            // error banner is open, optical 12 pt above icon/headline (9 pt + line slack)
+                            // and 12 pt below the sunken detail well.
+                            .pt(px(if self.problem.is_some() { 9.0 } else { 1.0 }))
+                            .pb(px(if self.problem.is_some() { m::SPACING } else { 1.0 }))
+                            .child(canvas(move |g, b| bars.paint(g, b, &theme::palette())).paint_key(style::key(("rex-status", bars))).absolute().inset_0())
+                            .child(div().relative().flex().flex_row().items_center().gap(px(m::SPACING)).children(status.row(fields, cx))),
+                    ),
             );
         }
 
         // Mode pill (Copy Mode or Key Mode) anchored bottom-left.
-        let mode_pill_text = self
+        let alternate = crate::alternate::profile().is_some();
+        let receiving = alternate && active && self.terminals_shown.get() && self.pending_focus.is_none() && self.focus.is_focused(cx);
+        let (terminal, copy_mode, target) = self
             .focused_block_key()
             .and_then(|bk| {
                 let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.blocks.get(&bk).and_then(|br| br.lock().unwrap_or_else(|e| e.into_inner()).copy_mode.as_ref().map(CopyMode::status_text))
+                let block = st.blocks.get(&bk)?.lock().unwrap_or_else(|e| e.into_inner());
+                let target = if receiving && block.is_terminal && block.copy_mode.is_none() {
+                    let control = st.hosts.get(&bk.host_key).and_then(|host| host.control.clone());
+                    control.map(|control| terminal_actions::TerminalFocus { key: bk, owner: block.frame.owner, control })
+                } else {
+                    None
+                };
+                Some((block.is_terminal, block.copy_mode.as_ref().map(CopyMode::status_text), target))
             })
-            .or_else(|| app().keymap.active_mode_name().map(|m| format!("MODE: {}", m.to_uppercase())));
+            .unwrap_or_default();
+        if alternate {
+            keymap::configure_terminal(cx, receiving && terminal && copy_mode.is_none());
+            self.update_terminal_focus(target, cx);
+        }
+        let copy_mode = if self.copy_history.is_some() { Some(format!("{}  Esc", olo_kit::words::tr("Searching…"))) } else { copy_mode };
+        let mode_pill_text = copy_mode.or_else(|| app().keymap.active_mode_name().map(|m| format!("MODE: {}", m.to_uppercase())));
         if let Some(pill) = mode_pill_text {
             root = root.child(overlays::render_mode_pill(pill));
         }
 
         // Which-Key Sequence Hints HUD when waiting on a multi-chord prefix.
-        if let Some((prefix, hints)) = app().keymap.pending_hints() {
-            root = root.child(overlays::render_which_key_hud(&prefix, &hints));
+        let hints = {
+            let state = app();
+            state.keymap.pending_until().and_then(|until| {
+                if crate::alternate::profile().is_some() && !crate::settings::otalk::current().sequence_hints() && cx.window_state::<shortcuts::ShowHints>().0 != Some(until) {
+                    return None;
+                }
+                state.keymap.pending_hints().map(|(prefix, hints)| (until, prefix, hints))
+            })
+        };
+        let wake = self.notice.until().into_iter().chain(hints.as_ref().map(|(until, _, _)| *until)).min();
+        self.due.at(wake, cx, |_, cx| cx.invalidate());
+        if let Some((until, prefix, hints)) = hints {
+            let show = alternate.then(|| (cx.viewport_size().width, hints::show_keys(until, cx)));
+            root = root.child(overlays::render_which_key_hud(&prefix, &hints, show));
         }
 
         // What is open over the workspace: a question a program on a host
@@ -5876,19 +5793,21 @@ impl RexWindow {
         // Command Palette and Go to Anything were two more: its commands
         // and its sessions, tabs and panes are found in Olo's palette, as
         // every app's.)
-        if let Some(ov) = &self.overlay
-            && let Some(of) = &self.overlay_field
-        {
+        if let Some(ov) = &self.overlay {
+            let token = ov.call.token;
             let overlay_el = overlays::render_active_overlay(
                 cx,
                 ov,
-                of,
-                cx.msg_with(|_: &()| WinMsg::DismissOverlay),
-                cx.msg_with(|i: &usize| WinMsg::RunOverlayIndex(*i)),
-                cx.msg_with(|id: &String| WinMsg::TogglePromptCheck(id.clone())),
-                cx.msg_with(|_: &()| WinMsg::ConfirmOverlay),
+                cx.msg_with(move |_: &()| WinMsg::DismissOverlay(token)),
+                cx.msg_with(move |id: &String| WinMsg::ChoosePrompt(token, id.clone())),
+                cx.msg_with(move |_: &()| WinMsg::ConfirmOverlay(token)),
             );
-            root = root.child(overlay_el);
+            root = root.child(overlay_el.on_bounds_changed(cx.listener(move |w, b: &Bounds<Pixels>, cx| {
+                if let Some(overlay) = w.overlay.as_mut().filter(|o| o.call.token == token && o.size != Some(b.size)) {
+                    overlay.size = Some(b.size);
+                    cx.invalidate();
+                }
+            })));
         }
 
         let _ = scale;
@@ -5902,15 +5821,19 @@ impl RexWindow {
         let active_screen_id = self.active_screen.as_ref().map(|s| s.id.clone());
         let active_screen_controlling = self.screen_controlling();
         let shown = if active_screen_id.is_some() { None } else { self.focused_block_key() };
-        let (mode, hosts_snap, activity_rows, standalone_screens, standalone_desktop, blocked_n, native_agent_json) = {
+        let (mode, filter, mut hosts_snap, activity_rows, standalone_screens, standalone_desktop, blocked_n, native_agent_json) = {
             let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
             let mode = st.settings.sidebar_mode;
             // Astra #25: reuse the single per-render resolved inventory.
             let resolved_screens = if mode == SidebarMode::Activity { Some(resolved_once.cloned().unwrap_or_else(|| self.resolved_screens_cached(&st))) } else { None };
+            let filter = self.host_filter.controls(&st, width - 2.0 * m::SPACING, cx);
             let mut hosts_snap = Vec::new();
             let mut activity_rows = Vec::new();
             let mut blocked_total = 0usize;
             for hk in &st.host_order {
+                if !self.host_filter.shows(hk) {
+                    continue;
+                }
                 let Some(h) = st.hosts.get(hk) else { continue };
                 let mut sessions = Vec::new();
                 for s in &h.session_summaries {
@@ -5918,8 +5841,12 @@ impl RexWindow {
                     let mut sess_act = AgentActivity::Idle;
                     let mut sess_help = crate::agent::Help::default();
                     let mut unread_count = 0usize;
+                    let mut tabs = None;
                     if let Some(v) = view {
                         let tab_names = crate::hub::session_tab_names(&st, &h.key, v);
+                        if mode == SidebarMode::Sessions && crate::alternate::profile().is_some() && !v.windows.is_empty() {
+                            tabs = Some(self.session_tabs(&st, &h.key, v, &tab_names));
+                        }
                         let live: HashSet<String> = v.windows.iter().map(|w| w.window_id.clone()).collect();
                         for (tab, w) in v.windows.iter().enumerate() {
                             let is_child = st.subagents.is_child_window(&h.key, &v.session_id, &w.window_id, &live);
@@ -5927,7 +5854,7 @@ impl RexWindow {
                                 let bk = BlockKey { host_key: h.key.clone(), session_id: v.session_id.clone(), block_id: b.block_id.clone() };
                                 if let Some(br) = st.blocks.get(&bk) {
                                     let g = br.lock().unwrap_or_else(|e| e.into_inner());
-                                    sess_act = higher_activity(sess_act, g.agent_activity);
+                                    sess_act = higher_activity(sess_act, g.display_activity());
                                     let pane_help = crate::hub::help_of(&bk);
                                     sess_help.keep_going |= pane_help.keep_going;
                                     sess_help.auto_approve |= pane_help.auto_approve;
@@ -5951,7 +5878,7 @@ impl RexWindow {
                                     resolved_screens.as_ref().is_some_and(|r| r.by_owner.contains_key(&bk))
                                         || st.blocks.get(&bk).is_some_and(|br| {
                                             let g = br.lock().unwrap_or_else(|e| e.into_inner());
-                                            g.agent_activity != AgentActivity::Idle || g.runs_agent() || st.settings.activity_include_idle
+                                            g.display_activity() != AgentActivity::Idle || g.runs_agent() || st.settings.activity_include_idle
                                         })
                                 })
                                 .count();
@@ -5988,13 +5915,17 @@ impl RexWindow {
                                     let own_screens = resolved_screens.as_ref().and_then(|r| r.by_owner.get(&bk)).cloned().unwrap_or_default();
                                     // Visibility guarantee (design §5): if a live top-level pane owns a screen,
                                     // Activity forces that pane row to show so owned screens are never orphaned.
-                                    if g.agent_activity != AgentActivity::Idle || running || st.settings.activity_include_idle || attach_here || !own_screens.is_empty() {
+                                    if g.display_activity() != AgentActivity::Idle || running || st.settings.activity_include_idle || attach_here || !own_screens.is_empty() {
                                         let process = g.process.as_ref();
                                         let program = g.program_title();
                                         let home = process.and_then(|p| p.home.clone()).or_else(|| h.is_local.then(crate::hub::local_home).flatten());
                                         let pane = crate::hub::pane_title(&g.title, &g.label, program.as_deref(), "");
                                         let label = activity_title(tab_names.get(tab).map(String::as_str), agents_here.max(1), pane);
                                         let raw_detail = g.program_statuses.first().and_then(|r| r.msg.clone().or_else(|| r.title.clone())).unwrap_or_else(|| folder_name(&g.pwd, home.as_deref()));
+                                        let raw_detail = match g.progress() {
+                                            Some((_, Some(percent))) if crate::alternate::profile().is_some() => format!("{percent}% · {raw_detail}"),
+                                            _ => raw_detail,
+                                        };
                                         let help = crate::hub::help_of(&bk);
                                         let parent_agent = detect_agent_harness(program.as_deref(), &g.title);
                                         let detail = match parent_agent.as_deref() {
@@ -6016,7 +5947,7 @@ impl RexWindow {
                                             host: h.label.clone(),
                                             title: label,
                                             detail,
-                                            act: g.agent_activity,
+                                            act: g.display_activity(),
                                             help,
                                             running,
                                             parent_agent,
@@ -6029,7 +5960,7 @@ impl RexWindow {
                         }
                     }
                     let label = if !s.label.is_empty() { s.label.clone() } else { s.session_id.clone() };
-                    sessions.push((s.session_id.clone(), label, sess_act, sess_help, unread_count));
+                    sessions.push((s.session_id.clone(), label, sess_act, sess_help, unread_count, tabs));
                 }
                 let silent = st.host_silent(&h.key).map(crate::hub::silent_tip);
                 hosts_snap.push((h.key.clone(), h.label.clone(), h.conn_state.clone(), sessions, silent));
@@ -6037,69 +5968,18 @@ impl RexWindow {
             let agent_json = if mode == SidebarMode::Activity { serde_json::to_string(&st.subagents.entries).unwrap_or_default() } else { String::new() };
             let standalone = resolved_screens.as_ref().map(|r| r.standalone_by_host.clone()).unwrap_or_default();
             let standalone_desk = resolved_screens.map(|r| r.standalone_desktop.clone()).unwrap_or_default();
-            (mode, hosts_snap, activity_rows, standalone, standalone_desk, blocked_total, agent_json)
+            (mode, filter, hosts_snap, activity_rows, standalone, standalone_desk, blocked_total, agent_json)
         };
 
-        let back = canvas(|g, b| {
-            let p = theme::palette();
-            style::fill_rect(g, b, style::c(p.panel_background));
-        })
-        .paint_key(2)
-        .absolute()
-        .inset_0();
-
-        let hub_s1 = hub.clone();
-        // Match TabStrip exactly (`STRIP_HEIGHT = 34`, tabs `y = 8..34`, label center `y = 21`)
-        // so Sessions/Activity shares the exact baseline and bottom line of the tab strip!
-        let header_bg = canvas(|g, b| {
-            let p = theme::palette();
-            let (shadow, _) = bevel_colors(&p);
-            style::hline_above(g, b.left(), b.right(), b.bottom(), shadow);
-        })
-        .paint_key(201)
-        .absolute()
-        .inset_0();
-
-        // The sidebar's two lists: the kit's segmented control, the
-        // row's width, the agents waiting as Activity's count; its
-        // marks show once the sidebar is wide enough for them beside
-        // the names and the count.
-        let segments = widgets::SegmentedControl::new(
-            "rex-side",
-            [widgets::Segment::new("Sessions").mark(widgets::Mark::Terminal), widgets::Segment::new("Activity").mark(widgets::Mark::Pulse).waiting(blocked_n)],
-            if mode == SidebarMode::Activity { 1 } else { 0 },
-        )
-        .width(((width - 2.0 * m::SPACING) / 2.0).floor() * 2.0)
-        .on_choose(cx.msg_with(move |i: &usize| {
-            let activity = *i == 1;
-            {
-                let mut st = hub_s1.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.settings.sidebar_mode = if activity { SidebarMode::Activity } else { SidebarMode::Sessions };
-                st.settings.save();
-            }
-            WinMsg::Redraw
-        }));
-        let header = div()
-            .relative()
-            .w_full()
-            .h(px(widgets::STRIP_HEIGHT))
-            .flex_shrink_0()
-            // (Its top level with the tabs' tops, 8 points down the 34-point
-            // strip, so its names sit on the tab titles' line within a point
-            // and a point clear of the rule under it (`8 + 24 + 1 + 1`): at 7
-            // they sat 2 to 4 points higher than "bash", Opus's look.)
-            .pt(px(8.0))
-            .px(px(m::SPACING))
-            .flex()
-            .flex_row()
-            .items_start()
-            .child(header_bg)
-            .child(segments);
-
-        let mut list = div().flex_shrink_0().w_full().p(px(m::SPACING)).flex().flex_col().gap(px(m::SPACING));
+        use navigation_rail::{NavigationList, Rail};
+        let rail = Rail::new(self.presentation.navigator.as_ref(), mode, width, blocked_n, cx);
+        let sidebar_size = crate::alternate::profile().map_or(style::PLAIN_SIZE, |_| crate::settings::otalk::current().number("client.setting.interface.window.sidebar_text_size"));
+        let row_growth = sidebar_growth(sidebar_size);
+        let row_metrics = (width - 2.0 * m::SPACING, sidebar_size);
+        let mut list = div().flex_shrink_0().w_full().p(px(m::SPACING)).flex().flex_col().gap(px(m::SPACING)).children(filter);
         let host_order_labels: Vec<(String, String)> = hosts_snap.iter().map(|(hk, hl, ..)| (hk.clone(), hl.clone())).collect();
-        if mode == SidebarMode::Sessions {
-            for (hk, hlabel, conn, sessions, silent) in hosts_snap {
+        if rail.list() == NavigationList::HostTree {
+            for (hk, hlabel, conn, sessions, silent) in hosts_snap.drain(..) {
                 let connected = conn == HostConnState::Connected;
                 let tip = match &conn {
                     HostConnState::Connected if silent.is_some() => silent.clone().unwrap_or_default().into(),
@@ -6114,7 +5994,7 @@ impl RexWindow {
                 // second design review: the bar said it hadn't answered
                 // beside a green light here.)
                 let lit = if connected && silent.is_some() { crate::panels::Light::Waiting } else { crate::panels::light_for(&conn) };
-                let key = style::key((&hlabel, &tip, lit, selected));
+                let key = style::key((&hlabel, &tip, lit, selected, sidebar_size.to_bits()));
                 let state_words = tip.clone();
                 let tip_key = format!("rex-host-{hk}");
                 olo_kit::tip::retext(cx, tip_key.clone(), tip.clone());
@@ -6123,7 +6003,7 @@ impl RexWindow {
                 let pick = cx.msg(WinMsg::SelectHost(hk.clone()));
                 let row_label = canvas(move |g, b| {
                     let p = theme::palette();
-                    let y = style::baseline_at(g, b.center().y, style::PLAIN_SIZE) - px(style::PLAIN_SIZE * style::CAP_HEIGHT / 2.0);
+                    let y = style::baseline_at(g, b.center().y, sidebar_size) - px(sidebar_size * style::CAP_HEIGHT / 2.0);
                     style::dot(g, point(b.left() + px(m::TIGHT), y), crate::panels::LIGHT, lit.color(&p));
                     // (Selected, a disconnected host's name is a selected
                     // name: dimmed on the selection it read as something
@@ -6137,7 +6017,7 @@ impl RexWindow {
                         style::secondary_text(&p)
                     };
                     let left = b.left() + px(m::WINDOW_INSET);
-                    style::label_fit(g, left, b.center().y, style::Align::Left, hlabel.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::BOLD), ink, b.right() - left);
+                    style::label_fit(g, left, b.center().y, style::Align::Left, hlabel.clone(), sidebar_size, style::ui_font(FontWeight::BOLD), ink, b.right() - left);
                     g.agent(agent::Node {
                         role: "Button",
                         name: Some(hlabel.clone().into()),
@@ -6158,7 +6038,7 @@ impl RexWindow {
                     pick(&(), cx);
                     cx.stop_propagation();
                 });
-                let mut row = div().w_full().h(px(m::LABEL_ROW + m::TIGHT)).flex_shrink_0().flex().flex_row().items_center().gap(px(m::TIGHT));
+                let mut row = div().w_full().h(px(m::LABEL_ROW + m::TIGHT + row_growth)).flex_shrink_0().flex().flex_row().items_center().gap(px(m::TIGHT));
                 if selected {
                     let p = theme::palette();
                     row = row.bg(style::c(style::selection_ground(&p, p.panel_background, false)));
@@ -6166,13 +6046,12 @@ impl RexWindow {
                 let new_session = cx.msg(WinMsg::CreateSession(hk_new, None));
                 row = row.child(row_label).child(GlyphButton::new("New Session", Glyph::Plus).id(format!("rex-new-session-{hk}")).enabled(connected).on_click(move |_, cx| new_session(&(), cx)));
                 let mut group = div().w_full().flex_shrink_0().flex().flex_col().child(olo_kit::tip::on_row(row, tip_key, tip));
-                for (sid, slabel, sact, shelp, unread) in sessions {
+                for (sid, slabel, sact, shelp, unread, tabs) in sessions {
                     let is_active = self.active_host == hk && self.active_session.as_deref() == Some(sid.as_str());
                     let hk_sel = hk.clone();
                     let sid_sel = sid.clone();
                     let badge = if unread > 0 { Some(format!("{unread}")) } else { None };
                     let hk_end = hk.clone();
-                    let hub_end = hub.clone();
                     // (What the mark on its icon says, in words: its tip.)
                     let tip_key = format!("rex-session-{hk}-{sid}");
                     let doing = activity_words(sact);
@@ -6183,25 +6062,31 @@ impl RexWindow {
                         Some(words) => olo_kit::tip::on_row(row, tip_key, words),
                         None => row,
                     };
-                    group = group.child(tipped(sidebar_row(slabel, badge, sact, shelp, is_active, cx.msg_with(move |_: &()| WinMsg::SelectSession(hk_sel.clone(), sid_sel.clone()))).on_mouse_down(
-                        MouseButton::Right,
-                        move |e, cx| {
-                            let hub = hub_end.clone();
-                            let (hk, sid) = (hk_end.clone(), sid.clone());
-                            let mut menu = Menu::new("").item("Rename Session…", "session.rename").separator().item("End Session", "session.close");
-                            menu::resolve(std::slice::from_mut(&mut menu), true);
-                            menu::context_menu(cx, menu, e.position, move |cmd, _| match cmd {
-                                "session.close" => hub.close_session(&hk, &sid, Feedback::start(window)),
-                                "session.rename" => {
-                                    if let Some(slot) = wins().map.get(&window) {
-                                        slot.handle.messenger().send(WinMsg::RenameSession(hk.clone(), sid.clone()));
+                    let name = slabel.clone();
+                    let group_id = sid.clone();
+                    let heading =
+                        tipped(sidebar_row(slabel, badge, sact, shelp, is_active, sidebar_size, cx.msg_with(move |_: &()| WinMsg::SelectSession(hk_sel.clone(), sid_sel.clone()))).on_mouse_down(
+                            MouseButton::Right,
+                            move |e, cx| {
+                                let (hk, sid) = (hk_end.clone(), sid.clone());
+                                let mut menu = Menu::new("").item("Rename Session…", "session.rename").separator().item("End Session", "session.close");
+                                menu::resolve(std::slice::from_mut(&mut menu), true);
+                                menu::context_menu(cx, menu, e.position, move |cmd, _| match cmd {
+                                    "session.close" => workspace_actions::close_target(window, &hk, &sid, None, None),
+                                    "session.rename" => {
+                                        if let Some(slot) = wins().map.get(&window) {
+                                            slot.handle.messenger().send(WinMsg::RenameSession(hk.clone(), sid.clone()));
+                                        }
                                     }
-                                }
-                                _ => {}
-                            });
-                            cx.stop_propagation();
-                        },
-                    )));
+                                    _ => {}
+                                });
+                                cx.stop_propagation();
+                            },
+                        ));
+                    group = group.child(match tabs {
+                        Some(tabs) => self.group_rows(&hk, &group_id, name, heading, tabs, sidebar_size, is_active, cx),
+                        None => heading,
+                    });
                 }
                 list = list.child(group);
             }
@@ -6219,7 +6104,7 @@ impl RexWindow {
         let mut filtered_standalone: HashMap<String, Vec<crate::activity_screens::ActivityScreenItem>> = HashMap::new();
         let mut filtered_standalone_desktop: Vec<crate::activity_screens::ActivityScreenItem> = Vec::new();
         let mut dyn_names: Vec<String> = Vec::new();
-        if mode == SidebarMode::Activity {
+        if rail.list() == NavigationList::ActivityList {
             for row in &activity_rows {
                 let child_screens_total: usize = row.children.iter().map(|c| c.screens.len()).sum();
                 total_activity_entities += 1 + row.screens.len() + row.children.len() + child_screens_total;
@@ -6234,6 +6119,9 @@ impl RexWindow {
                 }
             }
             for (hk, list) in &standalone_screens {
+                if !self.host_filter.shows(hk) {
+                    continue;
+                }
                 total_activity_entities += list.len();
                 let hlabel = host_order_labels.iter().find(|(k, _)| k == hk).map_or(hk.as_str(), |(_, l)| l.as_str());
                 let kept: Vec<crate::activity_screens::ActivityScreenItem> =
@@ -6273,7 +6161,7 @@ impl RexWindow {
         }
 
         // Pinned Activity Search & Filter bar (below Sessions|Activity header, above scroller).
-        let activity_filter_bar = (mode == SidebarMode::Activity).then(|| {
+        let activity_filter_bar = (rail.list() == NavigationList::ActivityList).then(|| {
             let mut type_options: Vec<ActivityTypeFilter> =
                 vec![ActivityTypeFilter::All, ActivityTypeFilter::Claude, ActivityTypeFilter::Codex, ActivityTypeFilter::Agy, ActivityTypeFilter::Shell, ActivityTypeFilter::Screens];
             dyn_names.sort_by_key(|s| s.to_ascii_lowercase());
@@ -6321,7 +6209,6 @@ impl RexWindow {
                 .paint_key(count_key)
                 .w_full()
                 .h(px(m::CONTROL_HEIGHT));
-                let clear_cb = cx.msg(WinMsg::ClearActivityFilters);
                 div()
                     .w_full()
                     .flex()
@@ -6329,7 +6216,7 @@ impl RexWindow {
                     .items_center()
                     .gap(px(m::TIGHT))
                     .child(div().flex_1().min_w_0().child(count_label))
-                    .child(Button::new(olo_kit::words::tr("Show All").to_owned()).id("rex-act-clear-filter").min_width(0.0).on_click(move |_, cx| clear_cb(&(), cx)))
+                    .children(rail.clear_button(cx).map(|b| b.id("rex-act-clear-filter")))
             });
 
             let filter_bg = canvas(|g, b| {
@@ -6358,14 +6245,13 @@ impl RexWindow {
                 .children(active_bar)
         });
 
-        if mode == SidebarMode::Activity {
+        if rail.list() == NavigationList::ActivityList {
             let any_visible = !filtered_items.is_empty() || !filtered_standalone.is_empty() || !filtered_standalone_desktop.is_empty();
             let any_screens = filtered_items.iter().any(|(_, ds, subs, ..)| !ds.is_empty() || subs.iter().any(|c| !c.screens.is_empty()))
                 || !filtered_standalone.is_empty()
                 || !filtered_standalone_desktop.is_empty();
             if !any_visible {
                 if filter_active {
-                    let clear_cb = cx.msg(WinMsg::ClearActivityFilters);
                     let empty_msg = if !query_now.trim().is_empty() {
                         olo_kit::tr!("No agents or screens match “{}”.", query_now.trim()).to_string()
                     } else {
@@ -6381,7 +6267,7 @@ impl RexWindow {
                             .items_center()
                             .gap(px(10.0))
                             .child(StringView::new(empty_msg).dim(true).wrap(true))
-                            .child(Button::new(olo_kit::words::tr("Show All").to_owned()).small().min_width(0.0).on_click(move |_, cx| clear_cb(&(), cx))),
+                            .children(rail.clear_button(cx).map(Button::small)),
                     );
                 } else {
                     list = list.child(div().py(px(m::SECTION)).child(StringView::new("All agents and shells are quiet.").dim(true)));
@@ -6399,6 +6285,11 @@ impl RexWindow {
             // with the sidebar filter controls above).
             let mut rows = div().w_full().flex_shrink_0().flex().flex_col().agent("Group", "activity-subagents").agent_value(native_agent_json);
             let mut items_by_host: HashMap<String, Vec<_>> = HashMap::new();
+            if self.activity_priority {
+                // Keep each parent with its children. A blocked child can
+                // bring that group to the front of its host.
+                filtered_items.sort_by_key(|(row, _, children, ..)| activity_sort_rank(children.iter().fold(row.act, |state, child| higher_activity(state, child.act))));
+            }
             for entry in filtered_items {
                 items_by_host.entry(entry.0.host_key.clone()).or_default().push(entry);
             }
@@ -6415,8 +6306,22 @@ impl RexWindow {
                 let top_pad = if rendered_any_host { 10.0 } else { 0.0 };
                 rows = rows.child(div().w_full().pt(px(top_pad)).pb(px(6.0)).pr(px(m::TIGHT)).child(StringView::new(host_label.clone()).bold(true).size(style::SMALL_SIZE).dim(true).height(14.0)));
                 rendered_any_host = true;
+                let session_labels = if crate::alternate::profile().is_some() && !self.activity_priority {
+                    hosts_snap.iter().find(|(key, ..)| key == hk).map(|(_, _, _, sessions, _)| sessions.iter().map(|(id, name, ..)| (id.as_str(), name.as_str())).collect::<HashMap<_, _>>())
+                } else {
+                    None
+                };
+                let mut last_session = None;
 
                 for (row, direct_screens, subs, total_children, total_screens, failed_children, waiting_children, force_expand, parent_matched) in host_agents {
+                    if let Some(labels) = session_labels.as_ref()
+                        && last_session.as_ref() != Some(&row.bk.session_id)
+                    {
+                        let title = labels.get(row.bk.session_id.as_str()).copied().unwrap_or(&row.bk.session_id);
+                        let gap = if last_session.is_some() { m::SPACING } else { 0.0 };
+                        rows = rows.child(div().w_full().pt(px(gap)).pb(px(m::TIGHT)).child(StringView::new(title.to_owned()).size(sidebar_size).bold(true).cut(true)));
+                        last_session = Some(row.bk.session_id.clone());
+                    }
                     let has_children = total_children > 0 || total_screens > 0;
                     let expanded = has_children && (force_expand || !crate::activity_watch::is_folded(&row.bk));
                     let ancestor_only = filter_active && !parent_matched;
@@ -6457,7 +6362,7 @@ impl RexWindow {
                             expanded,
                             (total_children, total_screens, failed_children, waiting_children),
                             &query_terms,
-                            width - 2.0 * m::SPACING,
+                            row_metrics,
                             status_slot,
                             cx.msg_with(move |_: &()| WinMsg::FocusBlock(bk_jump.clone())),
                             cx.msg_with(move |_: &()| WinMsg::ToggleActivityFold(bk_fold.clone())),
@@ -6546,17 +6451,7 @@ impl RexWindow {
                             let you_ctrl = is_sel && active_screen_controlling;
                             let scr_menu_key = format!("scr:{}", scr.id.key());
                             let scr_menu_target = self.context_menu_row.as_deref() == Some(scr_menu_key.as_str());
-                            rows = rows.child(render_activity_screen_row_with_menu(
-                                scr,
-                                is_sel,
-                                scr_menu_target,
-                                menu_open && !scr_menu_target,
-                                you_ctrl,
-                                &query_terms,
-                                width - 2.0 * m::SPACING,
-                                win_id,
-                                cx,
-                            ));
+                            rows = rows.child(render_activity_screen_row_with_menu(scr, is_sel, scr_menu_target, menu_open && !scr_menu_target, you_ctrl, &query_terms, row_metrics, win_id, cx));
                         }
 
                         // 2. Child & grandchild subagents, each with its own screens
@@ -6611,7 +6506,7 @@ impl RexWindow {
                                     child_expanded,
                                     (sub_total, sub_screens_total, sub_failed, sub_waiting),
                                     &query_terms,
-                                    width - 2.0 * m::SPACING,
+                                    row_metrics,
                                     status_slot,
                                     cx.msg_with(move |_: &()| WinMsg::FocusBlock(child_bk_click.clone())),
                                     cx.msg_with(move |_: &()| WinMsg::ToggleActivityFold(child_bk_fold.clone())),
@@ -6661,17 +6556,8 @@ impl RexWindow {
                                     let you_ctrl = is_sel && active_screen_controlling;
                                     let scr_menu_key = format!("scr:{}", scr.id.key());
                                     let scr_menu_target = self.context_menu_row.as_deref() == Some(scr_menu_key.as_str());
-                                    rows = rows.child(render_activity_screen_row_with_menu(
-                                        scr,
-                                        is_sel,
-                                        scr_menu_target,
-                                        menu_open && !scr_menu_target,
-                                        you_ctrl,
-                                        &query_terms,
-                                        width - 2.0 * m::SPACING,
-                                        win_id,
-                                        cx,
-                                    ));
+                                    rows =
+                                        rows.child(render_activity_screen_row_with_menu(scr, is_sel, scr_menu_target, menu_open && !scr_menu_target, you_ctrl, &query_terms, row_metrics, win_id, cx));
                                 }
                             }
                         }
@@ -6685,7 +6571,7 @@ impl RexWindow {
                     let you_ctrl = is_sel && active_screen_controlling;
                     let scr_menu_key = format!("scr:{}", scr.id.key());
                     let scr_menu_target = self.context_menu_row.as_deref() == Some(scr_menu_key.as_str());
-                    rows = rows.child(render_activity_screen_row_with_menu(scr, is_sel, scr_menu_target, menu_open && !scr_menu_target, you_ctrl, &query_terms, width - 2.0 * m::SPACING, win_id, cx));
+                    rows = rows.child(render_activity_screen_row_with_menu(scr, is_sel, scr_menu_target, menu_open && !scr_menu_target, you_ctrl, &query_terms, row_metrics, win_id, cx));
                 }
             }
             // Astra #19 / Neon #5: when no `is_local` Rex server exists, render standalone
@@ -6707,7 +6593,7 @@ impl RexWindow {
                     let you_ctrl = is_sel && active_screen_controlling;
                     let scr_menu_key = format!("scr:{}", scr.id.key());
                     let scr_menu_target = self.context_menu_row.as_deref() == Some(scr_menu_key.as_str());
-                    rows = rows.child(render_activity_screen_row_with_menu(scr, is_sel, scr_menu_target, menu_open && !scr_menu_target, you_ctrl, &query_terms, width - 2.0 * m::SPACING, win_id, cx));
+                    rows = rows.child(render_activity_screen_row_with_menu(scr, is_sel, scr_menu_target, menu_open && !scr_menu_target, you_ctrl, &query_terms, row_metrics, win_id, cx));
                 }
             }
             // Opus #10, #16 / Neon-look #11: align flush with section headers (12 pt = `pl(0)`
@@ -6729,52 +6615,7 @@ impl RexWindow {
             list = list.child(rows);
         }
 
-        // Bottom-anchored sidebar footer ("Add Host…" is a Sessions action; hide in Activity).
-        let footer = (mode == SidebarMode::Sessions).then(|| {
-            let footer_bg = canvas(|g, b| {
-                let p = theme::palette();
-                style::hline(g, b.left(), b.right(), b.top(), style::shade(&p, p.panel_background, 1.25));
-            })
-            .paint_key(202)
-            .absolute()
-            .inset_0();
-            div()
-                .relative()
-                .w_full()
-                .flex_shrink_0()
-                .px(px(m::SPACING))
-                .py(px(8.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .child(footer_bg)
-                .child(Button::new("Add Host…").on_click(cx.msg_with(|_: &olo_kit::ClickEvent| WinMsg::Command("app.add_host".into()))))
-        });
-
-        div()
-            .relative()
-            .w(px(width))
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .child(back)
-            .child(header)
-            .children(activity_filter_bar)
-            .child(div().flex_1().min_h_0().child(widgets::ScrollView::new(&self.sidebar_scroll).border(false).auto_hide(true).background(theme::palette().panel_background).child(list)))
-            .children(footer)
-            .child(
-                canvas(|g, b| {
-                    let p = theme::palette();
-                    style::vline_left_of(g, b.right(), b.top(), b.bottom(), style::shade(&p, p.panel_background, 1.3));
-                })
-                .paint_key(1)
-                .absolute()
-                .right(px(0.))
-                .top(px(0.))
-                .h_full()
-                .w(px(2.)),
-            )
+        rail.render(activity_filter_bar, list, &self.sidebar_scroll, cx)
     }
 
     fn render_secondary_panel(&mut self, cx: &mut olo_kit::Cx<Self>) -> Element {
@@ -6885,11 +6726,59 @@ impl RexWindow {
     }
 }
 
+impl RexWindow {
+    fn release_screen(&mut self, cx: &mut olo_kit::Cx<Self>) {
+        // Release Take Control before in-place upgrade re-exec so local `.control`
+        // files and remote control leases are never orphaned across `exec` (Astra #5).
+        if let Some(st) = &mut self.active_screen {
+            st.controlling = false;
+            st.pending_take_control = false;
+            if let Some(pane) = &self.screen_pane {
+                pane.update(cx, |p, cx| p.stop_controlling(cx));
+            }
+        }
+    }
+
+    fn workspace_state(&self, cx: &WindowCx) -> Option<String> {
+        let (active_screen, active_screen_tab) = match (&self.active_screen, &self.screen_pane) {
+            (Some(st), Some(pane)) => (Some(st.id.clone()), Some(pane.read(cx).tab())),
+            (Some(st), None) => (Some(st.id.clone()), Some(st.tab)),
+            (None, _) => match &self.pending_restored_screen {
+                Some((id, tab)) => (Some(id.clone()), Some(*tab)),
+                None => (None, None),
+            },
+        };
+        let saved = SavedWorkspaceState {
+            active_host: self.active_host.clone(),
+            active_session: self.active_session.clone(),
+            session_index: self.session_index,
+            sidebar_collapsed: self.side_pane.collapsed(),
+            sidebar_width: self.side_pane.width(),
+            active_screen,
+            active_screen_tab,
+            went: self.went.saved(),
+            pinned: self.presentation.pinned.clone(),
+            groups: self.presentation.groups.clone(),
+            host_filter: self.host_filter.clone(),
+        };
+        serde_json::to_string(&saved).ok()
+    }
+}
+
 impl View for RexWindow {
     type Message = WinMsg;
 
     fn message(&mut self, msg: WinMsg, cx: &mut olo_kit::Cx<Self>) {
         match msg {
+            WinMsg::Setup(message) => {
+                if self.presentation.guide.accepts(self) {
+                    self.presentation.guide.receive(message, cx);
+                }
+            }
+            WinMsg::AudioChosen(choice) => {
+                let (target, device) = *choice;
+                self.start_audio(target, device, cx);
+            }
             WinMsg::StartFeedback(serial) => {
                 // (What Try Again started: the problem it is trying again
                 // stays shown until this says how it went.)
@@ -6935,12 +6824,12 @@ impl View for RexWindow {
             WinMsg::ReviewOtalk(key) => {
                 // ShowTarget dismisses overlays. Keep an unfinished Rex
                 // question and its live caller together until it is answered.
-                if can_focus_otalk(self.overlay.as_ref(), self.find_open, self.pending_focus.as_ref()) {
+                if can_focus_otalk(self.overlay.is_some(), self.find_open, self.pending_focus.as_ref()) {
                     self.message(WinMsg::ShowTarget(Target::Pane(key), None), cx);
                 }
             }
             WinMsg::OtalkPlaced(key) => {
-                if can_focus_otalk(self.overlay.as_ref(), self.find_open, self.pending_focus.as_ref()) && self.terminals_shown.get() && self.focused_block_key().as_ref() == Some(&key) {
+                if can_focus_otalk(self.overlay.is_some(), self.find_open, self.pending_focus.as_ref()) && self.terminals_shown.get() && self.focused_block_key().as_ref() == Some(&key) {
                     self.focus.focus(cx);
                     cx.activate_window();
                     self.notice.say("Prompt placed. Press Return in the terminal to send it.", Duration::from_secs(5));
@@ -6950,7 +6839,9 @@ impl View for RexWindow {
             WinMsg::ShowTarget(target, token) => {
                 self.exit_screen_for_navigation(cx);
                 self.pending_focus = None;
-                self.overlay = None;
+                if self.overlay.is_some() {
+                    self.dismiss_overlay(cx);
+                }
                 self.find_open = false;
                 self.focus.focus(cx);
                 match target {
@@ -6989,6 +6880,7 @@ impl View for RexWindow {
                 the_hub().create_session(&hk, None, dir, Feedback::start(self.id).again(again));
             }
             WinMsg::Redraw => {
+                self.window_requests.review.changed();
                 if self.pending_restored_screen.is_some() {
                     self.try_restore_pending_screen(cx);
                 }
@@ -7014,44 +6906,45 @@ impl View for RexWindow {
                 cx.activate_window();
                 cx.invalidate();
             }
-            WinMsg::ShowPrompt { host_key, req } => {
-                if self.active_host != host_key {
-                    let hub = the_hub().clone();
-                    hub.respond_prompt(&host_key, &req.call_id, true, None);
+            WinMsg::ShowPrompt { call, req, target } => {
+                if !call.allowed(the_hub()) {
+                    call.refuse("UI Remote Control is disabled");
                     return;
                 }
-                let mut checked = HashSet::new();
-                if let Some(items) = &req.prompt.items {
-                    for it in items {
-                        if it.selected {
-                            checked.insert(it.id.clone());
+                // The server may open its next prompt before the previous
+                // worker's EndPrompt message reaches this window.
+                let busy = self.overlay.as_ref().is_some_and(|overlay| overlay.call.active());
+                if self.role != WinRole::Workspace || busy || !target.current(self) {
+                    call.unsupported("The workspace cannot show this prompt");
+                    return;
+                }
+                let Some(overlay) = ActiveOverlay::new(call, target, req, cx) else { return };
+                let token = overlay.call.token;
+                cx.subscribe(&overlay.field, move |w: &mut Self, event: &TextFieldEvent, cx| {
+                    let Some(active) = w.overlay.as_mut().filter(|o| o.call.token == token) else { return };
+                    match event {
+                        TextFieldEvent::Changed => {
+                            let text = active.field.read(cx).text().to_owned();
+                            active.filter(text);
+                            cx.invalidate();
                         }
+                        TextFieldEvent::Entered => w.confirm_overlay(None, cx),
+                        TextFieldEvent::Typed(_) => {}
                     }
-                }
-                let init_val = req.prompt.value.clone().unwrap_or_default();
-                self.overlay = Some(ActiveOverlay::RexPrompt { host_key, req, query: init_val.clone(), selected_idx: 0, checked_ids: checked });
-                if let Some(f) = &self.overlay_field {
-                    f.update(cx, |f, cx| f.set_text(init_val, cx));
-                    f.focus(cx);
-                }
+                });
+                self.cancel_keys(cx);
+                overlay.field.focus(cx);
+                self.overlay = Some(overlay);
                 cx.invalidate();
             }
-            WinMsg::EndPrompt { host_key, call_id } => {
-                if matches!(&self.overlay, Some(ActiveOverlay::RexPrompt { host_key: source, req, .. }) if source == &host_key && req.call_id == call_id) {
+            WinMsg::EndPrompt(token) => {
+                if self.overlay.as_ref().is_some_and(|o| o.call.token == token) {
                     self.overlay = None;
                     self.focus.focus(cx);
                     cx.invalidate();
                 }
             }
-            WinMsg::PerformAction { host, session, block, action, args } => {
-                let focused = self.focused_block_key();
-                if host == self.active_host
-                    && session.as_ref().is_none_or(|s| Some(s) == self.active_session.as_ref())
-                    && block.as_ref().is_none_or(|b| focused.as_ref().is_some_and(|f| &f.block_id == b))
-                {
-                    self.execute_action(&action, args, cx);
-                }
-            }
+            WinMsg::PerformAction(request) => self.perform_action(request, cx),
             WinMsg::OpenPreview(bk, path) => {
                 self.open_preview(bk, path);
                 cx.invalidate();
@@ -7079,45 +6972,12 @@ impl View for RexWindow {
                     cx.invalidate();
                 }
             }
-            WinMsg::StopTransfer => {
-                self.cancel_preview();
-                cx.invalidate();
-            }
             WinMsg::SetClipboard(txt) => {
                 olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string(txt));
             }
-            WinMsg::PasteText(bk, connection, txt) => {
-                if self.active_screen.is_none() && self.focused_block_key().as_ref() == Some(&bk) {
-                    let hub = the_hub().clone();
-                    let (is_local, bracketed) = {
-                        let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                        let is_local = st.hosts.get(&bk.host_key).is_some_and(|h| h.is_local);
-                        let bracketed = st.blocks.get(&bk).is_some_and(|b| b.lock().unwrap_or_else(|e| e.into_inner()).terminal.bracketed_paste_mode());
-                        (is_local, bracketed)
-                    };
-                    // When pasting local desktop file paths into a remote Rex terminal,
-                    // rewrite them to `rex://local/…` URIs so remote agents know they
-                    // live on the desktop and can fetch them with `olo get`.
-                    let pasted = if is_local {
-                        txt
-                    } else {
-                        let home = crate::hub::local_home().map(PathBuf::from);
-                        rewrite_local_paths_for_remote(&txt, home.as_deref(), |p| p.exists())
-                    };
-                    let encoded = encode_paste(&pasted, bracketed).unwrap_or_else(|_| pasted.into_bytes());
-                    hub.write_input(&bk, encoded, Some(&connection));
-                }
-            }
-            WinMsg::PasteImage(bk, mime, bytes) => {
-                if self.active_screen.is_none() && self.focused_block_key().as_ref() == Some(&bk) {
-                    let feedback = Feedback::start(self.id);
-                    // (Written on a worker: a picture is megabytes.)
-                    std::thread::spawn(move || match pasted_image_file(&mime, &bytes) {
-                        Ok(path) => the_hub().upload_files(&bk, vec![path], feedback),
-                        Err(e) => feedback.problem("Couldn’t paste the picture.", e),
-                    });
-                }
-            }
+            WinMsg::PasteText(target, text) => self.review_paste(target, text, cx),
+            WinMsg::CopyScanned(scanned) => self.copy_scanned(*scanned, cx),
+            WinMsg::PasteImage(target, pane, mime, bytes) => self.paste_image(target, pane, mime, bytes),
             WinMsg::FocusBlock(bk) => {
                 crate::activity_watch::close_viewer();
                 self.pending_restored_screen = None;
@@ -7385,17 +7245,26 @@ impl View for RexWindow {
                 }
             }
             WinMsg::Command(cmd) => self.execute_action(&cmd, None, cx),
-            WinMsg::RunOverlayIndex(i) => self.pick_overlay_index(i, cx),
-            WinMsg::TogglePromptCheck(id) => {
-                if let Some(ActiveOverlay::RexPrompt { checked_ids, .. }) = &mut self.overlay {
-                    if !checked_ids.remove(&id) {
-                        checked_ids.insert(id);
+            WinMsg::ChoosePrompt(token, id) => {
+                if let Some(overlay) = self.overlay.as_mut().filter(|o| o.call.token == token) {
+                    if overlay.req.prompt.multiple {
+                        overlay.toggle(Some(&id));
+                        cx.invalidate();
+                    } else {
+                        self.confirm_overlay(Some(&id), cx);
                     }
-                    cx.invalidate();
                 }
             }
-            WinMsg::ConfirmOverlay => self.confirm_overlay(cx),
-            WinMsg::DismissOverlay => self.dismiss_overlay(cx),
+            WinMsg::ConfirmOverlay(token) => {
+                if self.overlay.as_ref().is_some_and(|o| o.call.token == token) {
+                    self.confirm_overlay(None, cx);
+                }
+            }
+            WinMsg::DismissOverlay(token) => {
+                if self.overlay.as_ref().is_some_and(|o| o.call.token == token) {
+                    self.dismiss_overlay(cx);
+                }
+            }
             WinMsg::TabChanged => {
                 self.pending_restored_screen = None;
                 self.close_screen(cx);
@@ -7529,6 +7398,7 @@ impl View for RexWindow {
                 let _ = live;
                 let Some(&w_idx) = top_indices.get(i) else { return };
                 let tab = sess.windows[w_idx].window_id.clone();
+                let address = quick_terminal::Address::new(&hk, &sess.session_id, &tab);
                 let count = top_indices.len();
                 let top_ids: Vec<String> = top_indices.iter().map(|&idx| sess.windows[idx].window_id.clone()).collect();
                 let panes = sess.windows.get(w_idx).map(|w| tab_agent_panes(the_hub(), &hk, &sess.session_id, w)).unwrap_or_default();
@@ -7569,6 +7439,7 @@ impl View for RexWindow {
                 if !running_kids.is_empty() {
                     menu = menu.item(stop_children_label(&running_kids), "sub.stop_all").separator();
                 }
+                let menu = quick_terminal::tab_menu(menu, &address);
                 let mut menu =
                     menu.item("Move Tab Left", "window.move_left").enabled(i > 0).item("Move Tab Right", "window.move_right").enabled(i + 1 < count).separator().item("Close Tab", "window.close");
                 menu::resolve(std::slice::from_mut(&mut menu), true);
@@ -7623,7 +7494,8 @@ impl View for RexWindow {
                             hub.move_window(&hk, &sess.session_id, &tab, before);
                         }
                     }
-                    "window.close" => hub.close_window(&hk, &sess.session_id, &tab),
+                    "window.close" => workspace_actions::close_target(window, &hk, &sess.session_id, Some(&tab), None),
+                    _ if cmd.starts_with("quick.") || cmd.starts_with("tab.") => quick_terminal::tab_command(cmd, window, &address),
                     _ => {}
                 });
             }
@@ -7763,7 +7635,28 @@ impl View for RexWindow {
     }
 
     fn command(&mut self, command: &str, cx: &mut olo_kit::Cx<Self>) -> bool {
-        if olo_kit::app_menu::run(command, cx) {
+        if crate::alternate::profile().is_some() {
+            match command {
+                command if olo_kit::app_menu::settings_target(command) == Some("rex") => {
+                    self.execute_action("client.settings", None, cx);
+                    return true;
+                }
+                olo_kit::app_menu::SHORTCUTS => {
+                    self.execute_action("client.shortcuts.edit", None, cx);
+                    return true;
+                }
+                "rex.routes" => {
+                    routes::open(&self.active_host);
+                    return true;
+                }
+                "rex.remote-access" => {
+                    open_section_from_cli("remote-access");
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if self.audio_command(command, cx) || olo_kit::app_menu::run(command, cx) {
             return true;
         }
         match command {
@@ -7782,8 +7675,16 @@ impl View for RexWindow {
     }
 
     fn window_activated(&mut self, active: bool, cx: &mut olo_kit::Cx<Self>) {
+        self.activate_presentation(active, cx);
         self.window_active = active;
+        if active && self.role == WinRole::Workspace {
+            automation::activated(self.id);
+        }
         if !active {
+            self.preedit = None;
+            self.cancel_keys(cx);
+            self.copy_history = None;
+            self.update_terminal_focus(None, cx);
             app().attention.hide(self.id);
             if let Some(hub) = HUB.get() {
                 hub.hide_window_front_pane(self.id);
@@ -7812,7 +7713,9 @@ impl View for RexWindow {
                 && let Some(session) = &self.active_session
                 && let Some(hub) = HUB.get()
             {
-                hub.take_tab_in_front(&self.active_host, session);
+                if self.presentation.pinned.is_none() && !self.presentation.ghost {
+                    hub.take_tab_in_front(&self.active_host, session);
+                }
             }
             if let Some(st) = &mut self.active_screen
                 && st.pending_take_control
@@ -7831,6 +7734,16 @@ impl View for RexWindow {
     }
 
     fn window_closing(&mut self, cx: &mut olo_kit::Cx<Self>) {
+        self.stop_audio();
+        self.window_requests.closing();
+        if self.role == WinRole::Workspace {
+            self.cancel_keys(cx);
+            self.copy_history = None;
+            self.update_terminal_focus(None, cx);
+        }
+        if self.overlay.is_some() {
+            self.dismiss_overlay(cx);
+        }
         self.close_screen(cx);
         if let Some(hub) = HUB.get() {
             hub.window_shows(self.id, &self.active_host, None);
@@ -7841,81 +7754,20 @@ impl View for RexWindow {
         self.role == WinRole::Workspace
     }
 
-    fn drop_over(&mut self, offer: Option<&DropOffer>, _: Point<Pixels>, cx: &mut olo_kit::Cx<Self>) -> Option<DropAccept> {
-        // Never accept terminal file/text drops while an embedded screen is open (Astra #6).
-        if self.active_screen.is_some() {
-            if self.dropping {
-                self.dropping = false;
-                cx.invalidate();
-            }
-            return None;
-        }
-        let accepted = offer.filter(|o| o.copy).and_then(|o| {
-            let mime = if o.types.iter().any(|t| t == "text/uri-list") {
-                Some("text/uri-list")
-            } else {
-                ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"].into_iter().find(|t| o.types.iter().any(|x| x == t))
-            }?;
-            Some(DropAccept { target: "rex-pane".into(), mime: mime.into(), action: DragAction::Copy, allow_copy: false })
-        });
-        if self.dropping != accepted.is_some() {
-            self.dropping = accepted.is_some();
-            cx.invalidate();
-        }
-        accepted
+    fn drop_over(&mut self, offer: Option<&DropOffer>, at: Point<Pixels>, cx: &mut olo_kit::Cx<Self>) -> Option<DropAccept> {
+        self.file_offer(offer, at, cx)
     }
 
-    fn dropped(&mut self, d: Dropped, cx: &mut olo_kit::Cx<Self>) {
-        self.dropping = false;
-        if self.active_screen.is_some() {
-            cx.invalidate();
-            return;
-        }
-        if let Some(bk) = self.focused_block_key() {
-            if d.mime == "text/uri-list" {
-                the_hub().upload_files(&bk, d.paths(), Feedback::start(self.id));
-            } else {
-                let text = String::from_utf8_lossy(&d.data).into_owned();
-                if !text.is_empty() && paste_is_safe(&text) {
-                    the_hub().send_input(&bk, text.into_bytes());
-                }
-            }
-        }
-        cx.invalidate();
+    fn dropped(&mut self, drop: Dropped, cx: &mut olo_kit::Cx<Self>) {
+        self.receive_drop(drop, cx);
     }
 
     fn save_state(&mut self, cx: &mut olo_kit::Cx<Self>) -> Option<String> {
         if self.role != WinRole::Workspace {
             return None;
         }
-        // Release Take Control before in-place upgrade re-exec so local `.control`
-        // files and remote control leases are never orphaned across `exec` (Astra #5).
-        if let Some(st) = &mut self.active_screen {
-            st.controlling = false;
-            st.pending_take_control = false;
-            if let Some(pane) = &self.screen_pane {
-                pane.update(cx, |p, cx| p.stop_controlling(cx));
-            }
-        }
-        let (active_screen, active_screen_tab) = match (&self.active_screen, &self.screen_pane) {
-            (Some(st), Some(pane)) => (Some(st.id.clone()), Some(pane.read(cx).tab())),
-            (Some(st), None) => (Some(st.id.clone()), Some(st.tab)),
-            (None, _) => match &self.pending_restored_screen {
-                Some((id, tab)) => (Some(id.clone()), Some(*tab)),
-                None => (None, None),
-            },
-        };
-        let saved = SavedWorkspaceState {
-            active_host: self.active_host.clone(),
-            active_session: self.active_session.clone(),
-            session_index: self.session_index,
-            sidebar_collapsed: self.side_pane.collapsed(),
-            sidebar_width: self.side_pane.width(),
-            active_screen,
-            active_screen_tab,
-            went: self.went.saved(),
-        };
-        serde_json::to_string(&saved).ok()
+        self.release_screen(cx);
+        self.workspace_state(cx)
     }
 
     fn body(&mut self, cx: &mut olo_kit::Cx<Self>) -> Element {
@@ -7925,6 +7777,7 @@ impl View for RexWindow {
 
 impl Drop for RexWindow {
     fn drop(&mut self) {
+        self.stop_audio();
         if self.role == WinRole::RunApprove {
             // Closing the alert window denies the pending command.
             the_run_approvals().clone().deny_front();
@@ -7947,6 +7800,9 @@ impl Drop for RexWindow {
             hub.window_shows(self.id, &self.active_host, None);
         }
         wins().map.remove(&self.id);
+        if self.presentation.pinned.is_some() {
+            broadcast_to_role(WinRole::Workspace, || WinMsg::Redraw);
+        }
         if self.role == WinRole::Workspace && !wins().map.values().any(|s| s.role == WinRole::Workspace) {
             crate::activity_watch::stop_all();
         }
@@ -7961,7 +7817,9 @@ impl Drop for RexWindow {
 
 impl TextInput for RexWindow {
     fn insert_text(&mut self, text: &str, cx: &mut olo_kit::Cx<Self>) {
-        self.preedit = None;
+        if self.preedit.take().is_some() {
+            cx.invalidate();
+        }
         // (Nor behind an agent's screen shown in the pane's place: its
         // keys are the screen's, and the terminal under it gets none.)
         if self.role != WinRole::Workspace || self.overlay.is_some() || text.is_empty() || crate::activity_watch::active_view_target().is_some() || self.active_screen.is_some() {
@@ -7974,7 +7832,14 @@ impl TextInput for RexWindow {
                 if let Some(br) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned() {
                     let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(mut cm) = g.copy_mode.take() {
-                        let res = cm.handle_key(&mut g.terminal, text, Some(text), false, false);
+                        let res = if crate::alternate::profile().is_some()
+                            && let Some(run) = self.defer_copy(&bk, &br, &g, &cm, copy_history::Input::Key(text.into(), Some(text.into()), Default::default()), cx)
+                        {
+                            run.local(self.id);
+                            CopyModeAction::Continue
+                        } else {
+                            cm.handle_key(&mut g.terminal, text, Some(text), false, false)
+                        };
                         match res {
                             CopyModeAction::Continue => {
                                 g.copy_mode = Some(cm);
@@ -7998,9 +7863,9 @@ impl TextInput for RexWindow {
             };
             if let Some(maybe_yank) = handled_cm {
                 if let Some(y) = maybe_yank {
-                    olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string(y));
+                    copy_to_clipboard(self.id, y);
                 }
-                cx.invalidate();
+                self.redraw_panes(cx);
                 return;
             }
             let targets = self.input_target_blocks(&bk);
@@ -8030,6 +7895,8 @@ impl TextInput for RexWindow {
 /// Output arriving on `rex.data.terminal.v1` invalidates ONLY this child view at vsync!
 pub struct PanesView {
     win_id: WinId,
+    presented: Option<(olo_rex_client::ControlClient, String, String, String)>,
+    pinned: Option<PinnedWorkspace>,
     session: Option<(String, String)>,
     /// The width it is given: the window's less the sidebar's beside it
     /// (none yet: the window's). A split shares it among its panes, and a
@@ -8065,76 +7932,69 @@ impl View for PanesView {
         // to a display of another scale, whose cells are another size.
         // Its area's size alone said nothing of it.)
         if self.scale_seen.replace(scale).is_some_and(|seen| seen != scale) && cx.is_window_active() && self.shown.get() {
-            the_hub().take_tab_in_front(hk, sid);
+            the_hub().take_presented_tab(hk, sid, self.pinned.as_ref().map(PinnedWorkspace::tab));
         }
-        let (settings, active_theme, host_key, host_label, is_local, sess) = {
+        let (settings, active_theme, host_key, host_label, is_local, sess, connection) = {
             let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(h) = st.hosts.get(hk) else { return div() };
             let Some(sess) = h.sessions.get(sid) else { return div() };
-            (st.settings.clone(), st.active_theme(), hk.clone(), h.label.clone(), h.is_local, sess.clone())
+            let tab = self.pinned.as_ref().map(PinnedWorkspace::tab).or_else(|| sess.active_window().or_else(|| sess.windows.first()).map(|w| w.window_id.as_str()));
+            let present = h
+                .control
+                .as_ref()
+                .filter(|control| {
+                    self.shown.get() && !self.presented.as_ref().is_some_and(|(was, key, session, shown)| was.same_connection(control) && key == hk && session == sid && Some(shown.as_str()) == tab)
+                })
+                .cloned();
+            (st.settings.clone(), st.active_theme(), hk.clone(), h.label.clone(), h.is_local, sess.clone(), present)
         };
-        let Some(win_view) = sess.active_window().or_else(|| sess.windows.first()).cloned() else { return div() };
+        let active_theme = quick_terminal::theme_for(self.pinned.as_ref().is_some_and(PinnedWorkspace::quick), active_theme, &settings);
+        let shown = match &self.pinned {
+            Some(pin) => sess.windows.iter().find(|w| w.window_id == pin.tab()),
+            None => sess.active_window().or_else(|| sess.windows.first()),
+        };
+        let Some(win_view) = shown.cloned() else { return div() };
+        if let Some(control) = connection {
+            hub.request_presented(hk, sid, &win_view.window_id, &control);
+            self.presented = Some((control, hk.clone(), sid.clone(), win_view.window_id.clone()));
+        }
 
         let metrics = Metrics::from_settings(scale, &settings);
-        let pad = crate::settings::PADDING;
+        let pad = metrics.padding;
         let win_id = self.win_id;
-
-        // Render tiled layer (or zoomed block) + any normal/minimized floating layers!
-        let tiled_layer = win_view.layers.iter().find(|l| l.layer_kind() == LayerKind::Tiled).cloned();
-        let floating_layers: Vec<_> = win_view.layers.iter().filter(|l| l.layer_kind() == LayerKind::Floating).cloned().collect();
 
         // (Its own size known as it is laid out, and said again when it
         // changes; what floats in it is cut at its edges.)
         let (area_now, area_told) = (self.area.clone(), cx.messenger());
-        let (in_front, shown) = ((hk.clone(), sid.clone()), self.shown.clone());
+        let (in_front, shown) = ((hk.clone(), sid.clone(), win_view.window_id.clone()), self.shown.clone());
         let mut layer_stack = div().relative().size_full().overflow_hidden().on_bounds_changed(move |b: &Bounds<Pixels>, wcx| {
             if area_now.get() != b.size {
+                let first = area_now.get() == olo_kit::Size::default();
                 area_now.set(b.size);
                 area_told.send(());
                 // (A new size with the window forward, the person's doing:
                 // moved to a larger display, resized. The panes in front
                 // are this view's to size, as when it was brought forward.
                 // Forward as the window is now, not as it last drew.)
-                if wcx.is_window_active() && shown.get() {
-                    the_hub().take_tab_in_front(&in_front.0, &in_front.1);
+                if !first && wcx.is_window_active() && shown.get() {
+                    the_hub().take_presented_tab(&in_front.0, &in_front.1, Some(&in_front.2));
                 }
             }
         });
 
-        let vp_w = self.width.unwrap_or_else(|| f32::from(cx.viewport_size().width)).max(200.0);
-        if let Some(zoom_id) = &win_view.zoomed_block_id {
-            let bk = BlockKey { host_key: host_key.clone(), session_id: sess.session_id.clone(), block_id: zoom_id.clone() };
-            layer_stack = layer_stack.child(render_single_pane(bk, &host_label, is_local, true, true, true, vp_w, &settings, &active_theme, &metrics, pad, win_id, cx));
-        } else if let Some(tiled) = tiled_layer {
-            if let Some(root_node) = &tiled.layout {
-                layer_stack =
-                    layer_stack.child(render_layout_node(root_node, vp_w, &host_key, &host_label, is_local, &sess.session_id, &win_view, &settings, &active_theme, &metrics, pad, win_id, cx));
-            } else if let Some(b) = tiled.blocks.first() {
-                let bk = BlockKey { host_key: host_key.clone(), session_id: sess.session_id.clone(), block_id: b.block_id.clone() };
-                layer_stack = layer_stack.child(render_single_pane(
-                    bk,
-                    &host_label,
-                    is_local,
-                    win_view.focused_block_id.as_deref() == Some(b.block_id.as_str()),
-                    false,
-                    false,
-                    vp_w,
-                    &settings,
-                    &active_theme,
-                    &metrics,
-                    pad,
-                    win_id,
-                    cx,
-                ));
-            }
-        }
-
-        // Render floating layers and minimized capsules over the tiled area!
+        let minimum = crate::alternate::profile().map(|_| {
+            let header = if settings.pane_header_behavior == BarBehavior::Always { split_fit::header(Some(&crate::settings::otalk::current())) } else { 0. };
+            split_fit::Minimum::new(metrics.cell, pad, header, scale)
+        });
+        let area = self.area.get();
+        let vp_h = f32::from(area.height);
+        let vp_w = if minimum.is_some() && f32::from(area.width) > 0. { f32::from(area.width) } else { self.width.unwrap_or_else(|| f32::from(cx.viewport_size().width)).max(200.) };
+        let focus = crate::workspace::focused(&win_view);
+        let can_minimize = crate::workspace::surfaces(&win_view).nth(1).is_some();
         let mut minimized_bar = div().absolute().right(px(m::SPACING)).bottom(px(m::SPACING)).occlude().flex().flex_row().gap(px(m::TIGHT));
         let mut has_minimized = false;
-
-        for fl in floating_layers {
-            if fl.layer_state() == LayerState::Minimized {
+        for fl in &win_view.layers {
+            if fl.layer_kind() == LayerKind::Floating && fl.layer_state() == LayerState::Minimized {
                 has_minimized = true;
                 let lid = fl.layer_id.clone();
                 let hk = host_key.clone();
@@ -8149,14 +8009,42 @@ impl View for PanesView {
                 minimized_bar = minimized_bar.child(float_chip(format!("rex-float-restore-{lid}"), title, activity, help, move || {
                     the_hub().set_layer_minimized(&hk, &sid, &lid, false);
                 }));
-            } else if let Some(b) = fl.blocks.first() {
+            }
+        }
+
+        for surface in crate::workspace::surfaces(&win_view) {
+            let fl = surface.layer;
+            let b = surface.head;
+            let bk = BlockKey { host_key: host_key.clone(), session_id: sess.session_id.clone(), block_id: b.block_id.clone() };
+            let focused = focus == Some(b.block_id.as_str());
+            let layout = |width, height, cx: &mut olo_kit::Cx<PanesView>| {
+                let node = surface.tree?;
+                if let Some(area) = split_fit::Area::fit(node, width, height, minimum) {
+                    return Some((node, area));
+                }
+                // A drop must never hit a pane at its old position behind
+                // the focused one. Leave the pane's scroll position intact.
+                let visuals = &cx.window_state::<PaneVisuals>().0;
+                for other in fl.blocks.iter().filter(|other| other.block_id != b.block_id) {
+                    if let Some(visual) = visuals.get(&BlockKey { block_id: other.block_id.clone(), ..bk.clone() }) {
+                        visual.bounds.set(Bounds::default());
+                    }
+                }
+                None
+            };
+            if fl.layer_kind() == LayerKind::Tiled {
+                let pane = match layout(vp_w, vp_h, cx) {
+                    Some((node, area)) => render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, win_id, cx),
+                    None => render_single_pane(bk, &host_label, is_local, focused, surface.zoomed, surface.zoomed || surface.tree.is_some(), vp_w, &settings, &active_theme, &metrics, pad, win_id, cx),
+                };
+                layer_stack = layer_stack.child(pane);
+            } else {
                 // Its place is a share of the panes' own area, and kept
                 // inside it. (It was a share of the whole window, set
                 // down from the panes' corner: with the sidebar open it
                 // ran past the window's right edge, and its frame, its
                 // buttons and its corner with it.)
-                let [bx, by, bw, bh] = fl.bounds;
-                let area = self.area.get();
+                let [bx, by, bw, bh] = if surface.zoomed { [0., 0., 1., 1.] } else { fl.bounds };
                 let (area_w, area_h) = if f32::from(area.width) > 1.0 && f32::from(area.height) > 1.0 {
                     (f32::from(area.width), f32::from(area.height))
                 } else {
@@ -8167,8 +8055,9 @@ impl View for PanesView {
                 let height = (area_h * bh as f32).clamp(180.0_f32.min(area_h), area_h);
                 let left = (area_w * bx as f32).clamp(0.0, (area_w - width).max(0.0));
                 let top = (area_h * by as f32).clamp(0.0, (area_h - height).max(0.0));
-                let bk = BlockKey { host_key: host_key.clone(), session_id: sess.session_id.clone(), block_id: b.block_id.clone() };
-                let focused = win_view.focused_block_id.as_deref() == Some(b.block_id.as_str());
+                let tree = layout(width, height - crate::settings::PANE_HEADER, cx);
+                let split = tree.is_some();
+                let zoomed = surface.zoomed;
                 let (hk, sid, lid) = (host_key.clone(), sess.session_id.clone(), fl.layer_id.clone());
                 // (Named as every pane is, with the icon of what runs in it.)
                 let (fl_title, fl_activity, fl_runs) = float_said(&bk, &b.label, is_local);
@@ -8191,7 +8080,11 @@ impl View for PanesView {
                         (f64::from((f32::from(to.x) - f32::from(from.x)) / w), f64::from((f32::from(to.y) - f32::from(from.y)) / h))
                     }
                 };
-                let (press_body, press_bar, press_corner) = (front.clone(), front.clone(), front.clone());
+                let (press_bar, press_corner) = (front.clone(), front.clone());
+                let pane = match tree {
+                    Some((node, area)) => render_layout_node(node, area, &host_key, &host_label, is_local, &sess.session_id, fl, focus, &settings, &active_theme, &metrics, pad, win_id, cx),
+                    None => render_single_pane(bk, &host_label, is_local, focused, zoomed, false, width, &settings, &active_theme, &metrics, pad, win_id, cx),
+                };
                 let (moved_bar, moved_corner) = (moved.clone(), moved);
                 let (hk_move, sid_move, lid_move) = (hk.clone(), sid.clone(), lid.clone());
                 let (hk_size, sid_size, lid_size) = (hk.clone(), sid.clone(), lid.clone());
@@ -8215,7 +8108,11 @@ impl View for PanesView {
                         .flex()
                         .flex_col()
                         .on_mouse_down(MouseButton::Left, move |_, cx| {
-                            press_body();
+                            // Split children choose their own block. The frame must
+                            // never send focus back to the previous header target.
+                            if !split {
+                                front();
+                            }
                             cx.stop_propagation();
                         })
                         .child(float_under())
@@ -8237,9 +8134,11 @@ impl View for PanesView {
                                 .flex_row()
                                 .items_center()
                                 .gap(px(m::TIGHT))
-                                .cursor(CursorStyle::OpenHand)
+                                .cursor(if zoomed { CursorStyle::Arrow } else { CursorStyle::OpenHand })
                                 .on_mouse_down(MouseButton::Left, move |e, cx| {
-                                    cx.node_state::<FloatDrag>().0 = Some((e.position, init_bounds));
+                                    if !zoomed {
+                                        cx.node_state::<FloatDrag>().0 = Some((e.position, init_bounds));
+                                    }
                                     press_bar();
                                     cx.stop_propagation();
                                 })
@@ -8271,21 +8170,21 @@ impl View for PanesView {
                                         .items_center()
                                         .gap(px(m::TIGHT))
                                         .on_mouse_down(MouseButton::Left, |_, cx| cx.stop_propagation())
-                                        .child(GlyphButton::new("Minimize Floating Terminal", Glyph::Minimize).id(format!("rex-float-minimize-{lid}")).quiet(!focused).on_click(move |_, _| {
-                                            the_hub().set_layer_minimized(&hk_min, &sid_min, &lid_min, true);
-                                        }))
+                                        .child(GlyphButton::new("Minimize Floating Terminal", Glyph::Minimize).id(format!("rex-float-minimize-{lid}")).enabled(can_minimize).quiet(!focused).on_click(
+                                            move |_, _| {
+                                                the_hub().set_layer_minimized(&hk_min, &sid_min, &lid_min, true);
+                                            },
+                                        ))
                                         .child(GlyphButton::new("Close Floating Terminal", Glyph::Close).id(format!("rex-float-close-{lid}")).quiet(!focused).on_click(move |_, _| {
-                                            the_hub().close_layer(&hk_close, &sid_close, &lid_close);
+                                            if crate::alternate::profile().is_some() {
+                                                workspace_actions::close_float(win_id, &hk_close, &sid_close, &lid_close);
+                                            } else {
+                                                the_hub().close_layer(&hk_close, &sid_close, &lid_close);
+                                            }
                                         })),
                                 ),
                         )
-                        .child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_h_0()
-                                .child(render_single_pane(bk, &host_label, is_local, focused, false, false, width, &settings, &active_theme, &metrics, pad, win_id, cx))
-                                .child(
+                        .child(div().relative().flex_1().min_h_0().child(pane).children((!zoomed).then(||
                                     // Its bottom right corner: sized by it.
                                     canvas(move |g, b| float_grip(g, b, focused))
                                         .id(olo_kit::SharedString::from(format!("rex-float-corner-{lid}")))
@@ -8317,9 +8216,7 @@ impl View for PanesView {
                                             if e.button == MouseButton::Left {
                                                 cx.node_state::<FloatDrag>().0 = None;
                                             }
-                                        }),
-                                ),
-                        )
+                                        }))))
                         .child(float_line()),
                 );
             }
@@ -8336,12 +8233,13 @@ impl View for PanesView {
 #[allow(clippy::too_many_arguments)]
 fn render_layout_node(
     node: &LayoutNode,
-    avail_w: f32,
+    area: split_fit::Area,
     host_key: &str,
     host_label: &str,
     is_local: bool,
     session_id: &str,
-    win_view: &WindowView,
+    layer: &olo_rex_client::LayerView,
+    focus: Option<&str>,
     settings: &Settings,
     active_theme: &TerminalTheme,
     metrics: &Metrics,
@@ -8350,14 +8248,9 @@ fn render_layout_node(
     cx: &mut olo_kit::Cx<PanesView>,
 ) -> Element {
     if let Some(split) = &node.split {
-        // Adaptive tiling: on tall narrow tiles (e.g. vertical third, < 540 pt wide),
-        // automatically stack horizontal splits vertically at full tile width so no pane
-        // squeezes into cramped ~200 pt columns!
-        let eff_horiz = split.direction.is_horizontal() && avail_w >= 540.0;
-        let ratio = (split.ratio as f32).clamp(0.1, 0.9);
-        let (before_w, after_w) = if eff_horiz { ((avail_w - 1.0).max(80.0) * ratio, (avail_w - 1.0).max(80.0) * (1.0 - ratio)) } else { (avail_w, avail_w) };
-        let before_el = render_layout_node(&split.before, before_w, host_key, host_label, is_local, session_id, win_view, settings, active_theme, metrics, pad, win_id, cx);
-        let after_el = render_layout_node(&split.after, after_w, host_key, host_label, is_local, session_id, win_view, settings, active_theme, metrics, pad, win_id, cx);
+        let (eff_horiz, ratio, before, after) = area.parts(split);
+        let before_el = render_layout_node(&split.before, before, host_key, host_label, is_local, session_id, layer, focus, settings, active_theme, metrics, pad, win_id, cx);
+        let after_el = render_layout_node(&split.after, after, host_key, host_label, is_local, session_id, layer, focus, settings, active_theme, metrics, pad, win_id, cx);
         let split_id = split.split_id.clone();
         let split_id_drag = split.split_id.clone();
         let hk_d = host_key.to_owned();
@@ -8456,11 +8349,12 @@ fn render_layout_node(
         return container;
     }
 
-    if let Some(bid) = &node.block_id {
+    if let Some(bid) = &node.block_id
+        && crate::workspace::block(layer, bid).is_some()
+    {
         let bk = BlockKey { host_key: host_key.to_owned(), session_id: session_id.to_owned(), block_id: bid.clone() };
-        let focused = win_view.focused_block_id.as_deref() == Some(bid.as_str());
-        let has_splits = win_view.all_blocks().count() > 1;
-        return render_single_pane(bk, host_label, is_local, focused, false, has_splits, avail_w, settings, active_theme, metrics, pad, win_id, cx);
+        let focused = focus == Some(bid.as_str());
+        return render_single_pane(bk, host_label, is_local, focused, false, true, area.width, settings, active_theme, metrics, pad, win_id, cx);
     }
 
     div().size_full()
@@ -8504,6 +8398,19 @@ fn link_tip(cx: &mut olo_kit::WindowCx, vis: &PaneVisualState, metrics: &Metrics
     olo_kit::tip::hover(cx, KEY, links::tip_address(&address), anchor, true);
 }
 
+fn copy_to_clipboard(window: WinId, text: String) {
+    if text.is_empty() {
+        return;
+    }
+    crate::hub::copy_terminal_text(text);
+    if crate::alternate::profile().is_some()
+        && crate::settings::otalk::current().read("client.setting.terminal.selection.play_animation_on_copy") == Some(Value::Bool(true))
+        && let Some(slot) = wins().map.get(&window)
+    {
+        slot.handle.messenger().send(WinMsg::Said("Copied to the clipboard.".into()));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_single_pane(
     bk: BlockKey,
@@ -8529,10 +8436,11 @@ fn render_single_pane(
         return div().size_full().child(StringView::new("Attaching terminal stream…").dim(true));
     };
 
-    let (creator_name, title, pwd, activity, ports_list, password_prompt, scrolled, counting, runs_agent) = {
+    let (creator_name, has_stream, title, pwd, activity, ports_list, password_prompt, scrolled, counting, runs_agent) = {
         let g = br.lock().unwrap_or_else(|e| e.into_inner());
         (
             g.creator_name.clone(),
+            g.is_terminal,
             g.said(if is_local { crate::hub::local_home() } else { None }.as_deref()),
             g.pwd.clone(),
             g.agent_activity,
@@ -8546,8 +8454,10 @@ fn render_single_pane(
         )
     };
 
-    // Native onboarding walkthrough card for `com.superlogical.onboarding` blocks!
     if creator_name == "com.superlogical.onboarding" {
+        if crate::alternate::profile().is_some() {
+            return onboarding::pane(bk, focused, win_id);
+        }
         let hk_ob = bk.host_key.clone();
         let sid_ob = bk.session_id.clone();
         let bid_ob = bk.block_id.clone();
@@ -8574,11 +8484,24 @@ fn render_single_pane(
                     })),
             );
     }
+    if !has_stream && let Some(status) = hub.provider_status(&bk) {
+        return div().size_full().flex().flex_col().items_center().justify_center().gap(px(m::SPACING)).p(px(m::SPACING)).child(StringView::new(status).wrap(true).lines(3)).child(
+            Button::new("Try Again").on_click(move |_, _| {
+                the_hub().retry_provider(bk.clone(), Feedback::start(win_id));
+            }),
+        );
+    }
     let git_info = hub.git_info_for(&bk, &pwd);
 
+    let preferences = crate::alternate::profile().map(|_| crate::settings::otalk::current());
     let show_header = (has_splits && settings.pane_header_behavior == BarBehavior::Always) || zoomed;
-    let header_h = crate::settings::PANE_HEADER;
-    let header_el: Option<Element> = if show_header {
+    let hover = preferences.as_ref().is_some_and(|model| model.text("client.setting.interface.panes.headers") == "on_hover");
+    let temporary = !show_header && preferences.is_some() && {
+        let headers = cx.window_state::<preferences::appearance::Headers>();
+        headers.revealed.as_ref() == Some(&bk) || (hover && headers.hovered.as_ref() == Some(&bk))
+    };
+    let header_h = split_fit::header(preferences.as_deref());
+    let header_el: Option<Element> = if show_header || temporary {
         // (What the pane is called: `hub::pane_title`.)
         let header_title = title.clone();
         let git_pill = git_info.and_then(|gi| {
@@ -8593,20 +8516,10 @@ fn render_single_pane(
         let host_pill = (!is_local).then(|| host_label.to_owned());
         let zoom_pill = zoomed.then(|| "Zoomed".to_owned());
 
-        // The same buttons on every pane that has the room, the keyboard
-        // in it or not: quiet marks, a button's face under the pointer.
-        // (Split was on the focused pane only: its head's contents moved
-        // with the keyboard, and were, by accident, what said where the
-        // keyboard was. Opus's review, 2026-11-22.)
-        let show_split_btns = pane_w >= 230.0;
-        let show_close_btn = pane_w >= 140.0;
         let show_extras = pane_w >= 260.0;
 
         let bk_click = bk.clone();
-        let bk_split_r = bk.clone();
-        let bk_split_d = bk.clone();
         let bk_zoom = bk.clone();
-        let bk_close = bk.clone();
         let title_paint = header_title.clone();
         let pane_help = crate::hub::help_of(&bk);
         let key = style::key((focused, pane_w as i32));
@@ -8664,32 +8577,21 @@ fn render_single_pane(
                 }));
             }
         }
-        if show_split_btns {
-            bar = bar
-                .child(GlyphButton::new("Split Right", Glyph::SplitRight).id(format!("rex-split-right-{}", bk.block_id)).quiet(!focused).on_click(move |_, _| {
-                    the_hub().split_pane(&bk_split_r.host_key, &bk_split_r.session_id, &bk_split_r.block_id, "right", None);
-                }))
-                .child(GlyphButton::new("Split Down", Glyph::SplitDown).id(format!("rex-split-down-{}", bk.block_id)).quiet(!focused).on_click(move |_, _| {
-                    the_hub().split_pane(&bk_split_d.host_key, &bk_split_d.session_id, &bk_split_d.block_id, "down", None);
-                }));
-        }
-        if show_close_btn {
-            bar = bar.child(GlyphButton::new("Close Pane", Glyph::Close).id(format!("rex-close-pane-{}", bk.block_id)).quiet(!focused).on_click(move |_, _| {
-                the_hub().close_block(&bk_close.host_key, &bk_close.session_id, &bk_close.block_id);
-            }));
-        }
+        let bar = cx.window_state::<pane_controls::PaneButtons>().append(bar, &bk, pane_w, focused, win_id);
         Some(bar)
     } else {
         None
     };
 
-    let visual = cx.window_state::<PaneVisuals>().0.entry(bk.clone()).or_default().clone();
+    let PaneVisuals(panes, trail) = cx.window_state::<PaneVisuals>();
+    let visual = panes.entry(bk.clone()).or_insert_with(|| if preferences.is_some() { Rc::new(PaneVisualState::with_focus_trail(trail.clone())) } else { Rc::default() }).clone();
 
     let br_paint = br.clone();
     let said_paint = title.clone();
     let bk_paint = bk.clone();
     let vis_paint = visual.clone();
     let theme_paint = active_theme.clone();
+    let input = cx.window_state::<TerminalInputView>().clone();
     let metrics_paint = metrics.clone();
 
     let br_mouse = br.clone();
@@ -8729,6 +8631,20 @@ fn render_single_pane(
     let (vis_left, metrics_left) = (visual.clone(), metrics.clone());
 
     let hub_paint = hub.clone();
+    let hosted = preferences.is_some();
+    let report_point = move |block: &crate::hub::BlockRuntime, vis: &PaneVisualState, m: &Metrics, pos: Point<Pixels>, cell: (u16, u16)| {
+        use olo_rex_term::mouse::ReportPoint;
+        if !hosted || !block.terminal.dec_mode(1016) {
+            return ReportPoint::centered(cell);
+        }
+        let rect = vis.bounds.get();
+        let x = f32::from(pos.x - rect.left()) - pad.0;
+        let y = f32::from(pos.y - rect.top()) - pad.1 - vis.shift.get();
+        let pixels = block.geometry.map(|(_, _, cw, ch)| (cw, ch));
+        ReportPoint::pixels((x * m.scale, y * m.scale), m.device_cell(), block.terminal.size(), pixels)
+    };
+    let scrolled_drag = pane_m2.clone();
+    let swipe = preferences.as_deref().map(preferences::gestures::Swipe::mode).unwrap_or_default();
     let screen_canvas = canvas(move |g, rect| {
         // Auto-resize terminal grid cleanly when layout bounds change!
         let (want_cols, want_rows) = metrics_paint.grid_size(f32::from(rect.size.width), f32::from(rect.size.height), pad);
@@ -8747,6 +8663,17 @@ fn render_single_pane(
         }
 
         let mut guard = br_paint.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        if hosted && focused && input.active && vis_paint.drag_anchor.get().is_some() {
+            let owner = guard.frame.owner;
+            let (again, changed) = vis_paint.scroll_selection(&mut guard.terminal, owner, now);
+            if let Some(delay) = again {
+                g.paint_again_within(delay.as_secs_f64());
+            }
+            if changed {
+                scrolled_drag.send(());
+            }
+        }
         let search_matches = if guard.finding { Vec::new() } else { guard.search.viewport_matches(&guard.terminal) };
         let copy_mode = guard.copy_mode.clone();
 
@@ -8757,8 +8684,7 @@ fn render_single_pane(
         // program that draws its whole screen anew at each key, as
         // Claude Code and Codex do, was seen half drawn whenever its
         // update came in two pieces, which over a slow link is often.)
-        let now = std::time::Instant::now();
-        match br_ref.held(now) {
+        match br_ref.held(now, metrics_paint.style.smooth_resize) {
             Some(left) => g.paint_again_within(left.as_secs_f64()),
             None => {
                 let missing = br_ref.frame.capture(&mut br_ref.render_state, &br_ref.terminal).unwrap_or_default();
@@ -8784,12 +8710,12 @@ fn render_single_pane(
                 theme: &theme_paint,
                 metrics: &metrics_paint,
                 focused,
-                window_active: true,
+                window_active: input.active,
                 copy_mode: copy_mode.as_ref(),
                 search_matches: &search_matches,
                 hover_link: hover.as_ref(),
-                preedit: None,
-                predicted: predicted.as_ref(),
+                preedit: input.preedit.as_deref().filter(|_| focused && input.active && !br_ref.password_prompt),
+                predicted: predicted.as_ref().filter(|_| !br_ref.password_prompt && input.preedit.is_none()),
             },
             &vis_paint,
         );
@@ -8805,8 +8731,19 @@ fn render_single_pane(
     // it, and none once the pointer has left.
     .on_mouse_move({
         let tip_host = bk.host_key.clone();
+        let hover_target = bk.clone();
         move |e: &MouseMoveEvent, cx| {
-            vis_hover.pointer.set(Some(e.position));
+            let entered = vis_hover.pointer.replace(Some(e.position)).is_none();
+            if entered
+                && !focused
+                && e.pressed_button.is_none()
+                && cx.is_window_active()
+                && cx.window_state::<TerminalInputView>().active
+                && crate::alternate::profile().is_some()
+                && crate::settings::otalk::current().flag("client.setting.interface.splits_focus.focus_follows_mouse")
+            {
+                the_hub().focus_block(&hover_target.host_key, &hover_target.session_id, &hover_target.block_id);
+            }
             if link_hover(&br_hover, &vis_hover, &metrics_hover, pad, olo_kit::keys::opens_links(&e.modifiers).then_some(e.position)) {
                 link_tip(cx, &vis_hover, &metrics_hover, pad, is_local, &tip_host);
                 pane_m4.send(());
@@ -8843,6 +8780,7 @@ fn render_single_pane(
         hub.focus_block(&bk_mouse.host_key, &bk_mouse.session_id, &bk_mouse.block_id);
         let rect = vis_mouse.bounds.get();
         let (col, row) = metrics_mouse.cell_at(rect, pad, e.position, vis_mouse.shift.get());
+        files::remember_press(&bk_mouse, (col, row), e.modifiers.shift, cx);
 
         // A click with the command key opens the link under it: an
         // address a program named (OSC 8), one in the text, a path on
@@ -8867,10 +8805,14 @@ fn render_single_pane(
         if !e.modifiers.shift {
             // (The program's click: what was selected is let go for it,
             // `press_report`, as the pane's own click below lets go of it.)
-            let sent = br_mouse.lock().unwrap_or_else(|e| e.into_inner()).press_report(VtButton::Left, key_mods(&e.modifiers), (col, row));
-            if let Some((bytes, unselected)) = sent {
+            let sent = {
+                let mut block = br_mouse.lock().unwrap_or_else(|e| e.into_inner());
+                let point = report_point(&block, &vis_mouse, &metrics_mouse, e.position, (col, row));
+                block.press_report_at(VtButton::Left, key_mods(&e.modifiers), point).map(|out| (point, out))
+            };
+            if let Some((point, (bytes, unselected))) = sent {
                 vis_mouse.drag_anchor.set(None);
-                vis_mouse.reported_at.set(Some((col, row)));
+                vis_mouse.reported_point.set(Some(point));
                 hub.send_pointer_press(&bk_mouse, bytes, in_front);
                 if unselected {
                     pane_m1.send(());
@@ -8880,36 +8822,51 @@ fn render_single_pane(
             }
         }
         let mut g = br_mouse.lock().unwrap_or_else(|e| e.into_inner());
-        if e.click_count == 2 {
-            let _ = g.terminal.select_word_at_viewport(col, row as u32);
+        let (cols, rows) = g.terminal.size();
+        let (col, row) = (col.min(cols.saturating_sub(1)), row.min(rows.saturating_sub(1)));
+        if e.click_count >= 2 {
+            let selected = if e.click_count == 2 { g.terminal.select_word_at_viewport(col, u32::from(row)) } else { g.terminal.select_line_at_viewport(col, u32::from(row)) };
             vis_mouse.drag_anchor.set(None);
-        } else if e.click_count >= 3 {
-            let _ = g.terminal.select_line_at_viewport(col, row as u32);
-            vis_mouse.drag_anchor.set(None);
+            if metrics_mouse.style.copy_on_select && selected == Ok(true) {
+                let text = g.terminal.selection_text().ok().flatten();
+                drop(g);
+                if let Some(text) = text {
+                    copy_to_clipboard(win_id, text);
+                }
+            }
         } else {
             let _ = g.terminal.clear_selection();
-            vis_mouse.drag_anchor.set(Some((col, row)));
+            if hosted {
+                vis_mouse.begin_selection(&g.terminal, g.frame.owner, (col, row));
+            } else {
+                vis_mouse.drag_anchor.set(Some((col, row)));
+            }
         }
         pane_m1.send(());
     })
-    .on_drag_move(move |e: &MouseMoveEvent, _| {
-        // A program that has the mouse: told of the move, once a cell, the
-        // button held with it (none where it asked for every move).
-        let held = br_drag.lock().unwrap_or_else(|e| e.into_inner()).mouse_held;
-        if held.is_some() || (e.pressed_button.is_none() && !e.modifiers.shift) {
-            let rect = vis_drag.bounds.get();
-            let cell = metrics_drag.cell_at(rect, pad, e.position, vis_drag.shift.get());
-            if vis_drag.reported_at.get() != Some(cell) {
-                let sent = br_drag.lock().unwrap_or_else(|e| e.into_inner()).mouse_report(MouseAction::Motion, held, key_mods(&e.modifiers), cell);
-                if let Some(bytes) = sent {
-                    vis_drag.reported_at.set(Some(cell));
-                    the_hub().send_pointer(&bk_drag, bytes);
-                }
-            }
-            if held.is_some() || e.pressed_button.is_none() {
+    .on_drag_move(move |e: &MouseMoveEvent, cx| {
+        if e.pressed_button == Some(MouseButton::Left) && !e.modifiers.shift {
+            let cell = metrics_drag.cell_at(vis_drag.bounds.get(), pad, e.position, vis_drag.shift.get());
+            if files::start_drag(&bk_drag, cell, cx) {
+                vis_drag.drag_anchor.set(None);
                 return;
             }
         }
+        // In pixel mode two points within one cell are distinct.
+        let mut block = br_drag.lock().unwrap_or_else(|e| e.into_inner());
+        let held = block.mouse_held;
+        if held.is_some() || (e.pressed_button.is_none() && !e.modifiers.shift) {
+            let cell = metrics_drag.cell_at(vis_drag.bounds.get(), pad, e.position, vis_drag.shift.get());
+            let point = report_point(&block, &vis_drag, &metrics_drag, e.position, cell);
+            let sent = if vis_drag.reported_point.get() == Some(point) { None } else { block.mouse_report_at(MouseAction::Motion, held, key_mods(&e.modifiers), point) };
+            drop(block);
+            if let Some(bytes) = sent {
+                vis_drag.reported_point.set(Some(point));
+                the_hub().send_pointer(&bk_drag, bytes);
+            }
+            return;
+        }
+        drop(block);
         if e.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -8917,7 +8874,14 @@ fn render_single_pane(
         let rect = vis_drag.bounds.get();
         let (col, row) = metrics_drag.cell_at(rect, pad, e.position, vis_drag.shift.get());
         let mut g = br_drag.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = g.terminal.set_viewport_selection((sc, sr as u32), (col, row as u32), e.modifiers.alt);
+        if hosted {
+            let owner = g.frame.owner;
+            vis_drag.extend_selection(&mut g.terminal, owner, (col, row), e.position.y, e.modifiers.alt);
+        } else {
+            let (cols, rows) = g.terminal.size();
+            let cell = |c: u16, r: u16| (c.min(cols.saturating_sub(1)), u32::from(r.min(rows.saturating_sub(1))));
+            let _ = g.terminal.set_viewport_selection(cell(sc, sr), cell(col, row), e.modifiers.alt);
+        }
         pane_m2.send(());
     })
     .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, cx| {
@@ -8925,9 +8889,17 @@ fn render_single_pane(
         // Shift brings the menu, as in a local terminal.)
         if !e.modifiers.shift {
             let cell = metrics_right.cell_at(vis_right.bounds.get(), pad, e.position, vis_right.shift.get());
-            let sent = br_right.lock().unwrap_or_else(|e| e.into_inner()).press_report(VtButton::Right, key_mods(&e.modifiers), cell);
-            if let Some((bytes, unselected)) = sent {
-                vis_right.reported_at.set(Some(cell));
+            if files::browser_menu(&bk_rclick, cell, e.position, win_id) {
+                cx.stop_propagation();
+                return;
+            }
+            let sent = {
+                let mut block = br_right.lock().unwrap_or_else(|e| e.into_inner());
+                let point = report_point(&block, &vis_right, &metrics_right, e.position, cell);
+                block.press_report_at(VtButton::Right, key_mods(&e.modifiers), point).map(|out| (point, out))
+            };
+            if let Some((point, (bytes, unselected))) = sent {
+                vis_right.reported_point.set(Some(point));
                 let in_front = the_hub().has_focus(&bk_rclick);
                 the_hub().send_pointer_press(&bk_rclick, bytes, in_front);
                 if unselected {
@@ -8948,6 +8920,7 @@ fn render_single_pane(
         // (The host as the menu was made: Open in Tracker opens on it
         // only, not on a connection made since.)
         let tracker_pin = the_hub().tracker_pin(&bk_rclick.host_key);
+        let file_pane = the_hub().file_pane(&bk_rclick).ok();
         let mut menu = Menu::new("")
             .item("Copy", "terminal.copy")
             .enabled(selected)
@@ -8957,7 +8930,7 @@ fn render_single_pane(
             .item("Copy Mode", "terminal.copy_mode")
             .checked(copying)
             .item("Quick Look", "files.quick_look")
-            .enabled(selected)
+            .enabled(file_pane.as_ref().is_some_and(|p| p.is_terminal() && (selected || p.supports("list_dir"))))
             .item(olo_kit_base::tracker::LABEL, "files.open_in_tracker")
             .enabled(tracker_pin.is_some())
             .item("Clear Scrollback", "terminal.clear_scrollback")
@@ -8967,6 +8940,9 @@ fn render_single_pane(
             .item("Zoom Pane", "pane.zoom_toggle")
             .checked(zoomed)
             .enabled(zoomed || has_splits);
+        if let Some(pane) = &file_pane {
+            menu = files::extend_menu(menu, pane);
+        }
         // (For a pane an agent runs in, or where either is already on.)
         if agent || help.any() {
             menu = menu.item("Keep It Going", "agent.keep_going_toggle").checked(help.keep_going).item("Auto Approve", "agent.auto_approve_toggle").checked(help.auto_approve);
@@ -8981,6 +8957,15 @@ fn render_single_pane(
             // (The pane the menu was made for, on the host as it was then:
             // sent as a command of the pane in front, it opened on whatever
             // connection was the host's by then: Astra R2 #16.)
+            if cmd == "files.quick_look" && file_pane.as_ref().is_none_or(|p| p.check().is_err() || p.has_selection() != selected) {
+                Feedback::start(w).problem("Couldn’t open the selection.", "The pane or selection changed.");
+                return;
+            }
+            if let Some(pane) = &file_pane
+                && files::file_menu_command(pane, cmd, w)
+            {
+                return;
+            }
             if cmd == "files.open_in_tracker" {
                 open_block_in_tracker(the_hub(), &target, crate::hub::HostPin::MustMatch(tracker_pin));
                 return;
@@ -8992,6 +8977,9 @@ fn render_single_pane(
         cx.stop_propagation();
     })
     .on_scroll_wheel(move |e: &ScrollWheelEvent, cx| {
+        if swipe.matches(e) {
+            return;
+        }
         let delta_y = f32::from(e.delta.pixel_delta(px(ch_scroll)).y);
         let mut g = br_scroll.lock().unwrap_or_else(|e| e.into_inner());
         // Where a local terminal sends it (`hub::wheel_goes`): the
@@ -9000,7 +8988,14 @@ fn render_single_pane(
         let alternate = g.terminal.active_screen() == olo_rex_vt::ScreenKind::Alternate;
         let goes = crate::hub::wheel_goes(g.terminal.mouse_tracking(), e.modifiers.shift, alternate, g.terminal.dec_mode(1007));
         if goes == crate::hub::Wheel::Scrollback {
-            vis_scroll.scroll_smooth(delta_y, ch_scroll, &mut g.terminal);
+            if metrics_scroll.style.smooth_scroll {
+                vis_scroll.scroll_smooth(delta_y, ch_scroll, &mut g.terminal);
+            } else {
+                let lines = vis_scroll.wheel_lines(delta_y, ch_scroll);
+                if lines != 0 {
+                    let _ = g.terminal.scroll_delta(-(lines as isize));
+                }
+            }
             pane_m3.send(());
             cx.stop_propagation();
             return;
@@ -9014,8 +9009,9 @@ fn render_single_pane(
             crate::hub::Wheel::Report => {
                 let cell = metrics_scroll.cell_at(vis_scroll.bounds.get(), pad, e.position, vis_scroll.shift.get());
                 let button = if lines > 0 { VtButton::Four } else { VtButton::Five };
+                let point = report_point(&g, &vis_scroll, &metrics_scroll, e.position, cell);
                 (0..lines.unsigned_abs())
-                    .filter_map(|_| g.press_report(button, key_mods(&e.modifiers), cell))
+                    .filter_map(|_| g.press_report_at(button, key_mods(&e.modifiers), point))
                     .flat_map(|(bytes, let_go)| {
                         unselected |= let_go;
                         bytes
@@ -9045,10 +9041,16 @@ fn render_single_pane(
     // paste, as in a local terminal.
     .on_mouse_down(MouseButton::Middle, move |e: &MouseDownEvent, cx| {
         let cell = metrics_middle.cell_at(vis_middle.bounds.get(), pad, e.position, vis_middle.shift.get());
-        let sent = if e.modifiers.shift { None } else { br_middle.lock().unwrap_or_else(|e| e.into_inner()).press_report(VtButton::Middle, key_mods(&e.modifiers), cell) };
+        let sent = if e.modifiers.shift {
+            None
+        } else {
+            let mut block = br_middle.lock().unwrap_or_else(|e| e.into_inner());
+            let point = report_point(&block, &vis_middle, &metrics_middle, e.position, cell);
+            block.press_report_at(VtButton::Middle, key_mods(&e.modifiers), point).map(|out| (point, out))
+        };
         match sent {
-            Some((bytes, unselected)) => {
-                vis_middle.reported_at.set(Some(cell));
+            Some((point, (bytes, unselected))) => {
+                vis_middle.reported_point.set(Some(point));
                 let in_front = the_hub().has_focus(&bk_middle);
                 the_hub().send_pointer_press(&bk_middle, bytes, in_front);
                 if unselected {
@@ -9066,6 +9068,17 @@ fn render_single_pane(
     // A button let go of, over the screen or anywhere after a press on it:
     // the program that was told of the press is told of its release.
     let mut screen_canvas = screen_canvas;
+    if focused && (has_splits || zoomed) && preferences.as_ref().is_some_and(|model| model.flag("client.setting.interface.keyboard_trackpad.use_gestures")) {
+        let key = bk.clone();
+        screen_canvas = screen_canvas.on_pinch(move |event, cx| {
+            if cx.window_state::<preferences::gestures::Pinch>().zoom(event, &key, zoomed)
+                && let Some(slot) = wins().map.get(&win_id)
+            {
+                slot.handle.messenger().send(WinMsg::PaneCommand(key.clone(), "pane.zoom".into()));
+            }
+            cx.stop_propagation();
+        });
+    }
     for (button, vt) in [(MouseButton::Left, VtButton::Left), (MouseButton::Right, VtButton::Right), (MouseButton::Middle, VtButton::Middle)] {
         for out in [false, true] {
             let (br_up, vis_up, metrics_up, bk_up) = (br.clone(), visual.clone(), metrics.clone(), bk.clone());
@@ -9077,8 +9090,11 @@ fn render_single_pane(
                 // the pane from the anchor, which the tab then opened with.
                 // Ben, 2026-11-24: "a tab will open with some text selected
                 // for no obvious reason"; the second investigator found it.)
-                if button == MouseButton::Left {
-                    vis_up.drag_anchor.set(None);
+                if button == MouseButton::Left && vis_up.drag_anchor.take().is_some() && metrics_up.style.copy_on_select {
+                    let text = br_up.lock().unwrap_or_else(|e| e.into_inner()).terminal.selection_text().ok().flatten();
+                    if let Some(text) = text {
+                        copy_to_clipboard(win_id, text);
+                    }
                 }
                 let cell = metrics_up.cell_at(vis_up.bounds.get(), pad, e.position, vis_up.shift.get());
                 let sent = {
@@ -9086,9 +9102,10 @@ fn render_single_pane(
                     if g.mouse_held != Some(vt) {
                         return;
                     }
-                    g.mouse_report(MouseAction::Release, Some(vt), key_mods(&e.modifiers), cell)
+                    let point = report_point(&g, &vis_up, &metrics_up, e.position, cell);
+                    g.mouse_report_at(MouseAction::Release, Some(vt), key_mods(&e.modifiers), point)
                 };
-                vis_up.reported_at.set(None);
+                vis_up.reported_point.set(None);
                 if let Some(bytes) = sent {
                     // (Never more than its press was: the release of a click that
                     // brought the pane forward finds it in front.)
@@ -9103,8 +9120,17 @@ fn render_single_pane(
     }
 
     let mut pane_col = div().relative().size_full().flex().flex_col();
-    if let Some(h) = header_el {
-        pane_col = pane_col.child(h);
+    if hover {
+        let key = bk.clone();
+        pane_col = pane_col.hover_key(format!("rex-header-{}", style::key(&key))).on_hover(move |over, cx| {
+            if cx.window_state::<preferences::appearance::Headers>().hover(&key, *over) {
+                cx.invalidate_owner();
+            }
+        });
+    }
+    let mut header_el = header_el;
+    if show_header {
+        pane_col = pane_col.children(header_el.take());
     }
     if password_prompt {
         pane_col = pane_col.child(
@@ -9163,7 +9189,16 @@ fn render_single_pane(
         )));
     }
     pane_col = pane_col.child(screen_box);
-
+    if let Some(header) = header_el {
+        pane_col = pane_col.child(header.absolute().top(px(0.0)).left(px(0.0)).occlude());
+    }
+    if focused
+        && has_splits
+        && let Some(model) = preferences.as_deref()
+        && let Some(color) = preferences::appearance::border(model, active_theme)
+    {
+        pane_col = pane_col.child(preferences::appearance::outline(model, &bk, color, cx));
+    }
     pane_col
 }
 
@@ -9437,8 +9472,12 @@ fn paint_query_label(g: &mut olo_kit::Painter, x: Pixels, y_center: Pixels, text
 /// window's).
 const HEADER_END: f32 = crate::settings::PADDING.0;
 
-fn sidebar_row(label: String, badge: Option<String>, act: AgentActivity, help: crate::agent::Help, selected: bool, on_click: impl Fn(&(), &mut WindowCx) + 'static) -> Element {
-    let key = style::key((&label, &badge, act as u8, &help, selected));
+fn sidebar_growth(size: f32) -> f32 {
+    (style::line_row(size) - style::line_row(style::PLAIN_SIZE)).max(0.0)
+}
+
+fn sidebar_row(label: String, badge: Option<String>, act: AgentActivity, help: crate::agent::Help, selected: bool, sidebar_size: f32, on_click: impl Fn(&(), &mut WindowCx) + 'static) -> Element {
+    let key = style::key((&label, &badge, act as u8, &help, selected, sidebar_size.to_bits()));
     let l_paint = label.clone();
     let b_paint = badge.clone();
     canvas(move |g, b| {
@@ -9451,7 +9490,7 @@ fn sidebar_row(label: String, badge: Option<String>, act: AgentActivity, help: c
         }
         let ink = style::c(if selected { style::selection_text(&p, p.panel_text, false) } else { p.panel_text });
         // Indent sessions 15 pt under host header so icon left aligns to exact pixel with host title (x=27).
-        let text_middle = style::baseline_at(g, b.center().y, style::PLAIN_SIZE) - px(style::PLAIN_SIZE * style::CAP_HEIGHT / 2.0);
+        let text_middle = style::baseline_at(g, b.center().y, sidebar_size) - px(sidebar_size * style::CAP_HEIGHT / 2.0);
         // (The icon at the size it is drawn for, as a list's small icons
         // are: at 12 points it was the 16-point one made smaller, and
         // soft at 1×. Its left edge is the host's name's.)
@@ -9468,7 +9507,7 @@ fn sidebar_row(label: String, badge: Option<String>, act: AgentActivity, help: c
             b.center().y,
             style::Align::Left,
             l_paint.clone(),
-            style::PLAIN_SIZE,
+            sidebar_size,
             style::ui_font(FontWeight::NORMAL),
             ink,
             (right - (b.left() + px(m::WINDOW_INSET + ROW_ICON + m::TIGHT))).max(px(24.0)),
@@ -9486,7 +9525,7 @@ fn sidebar_row(label: String, badge: Option<String>, act: AgentActivity, help: c
     })
     .paint_key(key)
     .w_full()
-    .h(px(m::LABEL_ROW + m::TIGHT))
+    .h(px(m::LABEL_ROW + m::TIGHT + sidebar_growth(sidebar_size)))
     .cursor(CursorStyle::PointingHand)
     .on_mouse_down(MouseButton::Left, move |_, cx| {
         on_click(&(), cx);
@@ -9503,6 +9542,8 @@ struct SplitDrag(Option<(Point<Pixels>, f32)>);
 /// where the keyboard is a line there in the look's colour. A tiled
 /// pane's head and a floating pane's bar, alike.
 fn head_ground(focused: bool, key: u64) -> Element {
+    let bars = crate::alternate::profile().map(|_| preferences::appearance::Bars::new(&crate::settings::otalk::current())).unwrap_or_default();
+    let key = style::key((key, bars));
     canvas(move |g, b| {
         let p = theme::palette();
         // Every pane's head on the panel's ground, the chosen tab's
@@ -9511,7 +9552,7 @@ fn head_ground(focused: bool, key: u64) -> Element {
         // when the head it was in alone had that ground. Where the
         // keyboard is, the title says (a weight heavier, the others
         // quieter) and the line under it.
-        g.paint_quad(olo_kit::fill(b, style::c(p.panel_background)));
+        bars.paint(g, b, &p);
         style::hline_above(g, b.left(), b.right(), b.bottom(), pane_edge(&p));
         if focused {
             // And a line along its foot in the look's colour for
@@ -9768,7 +9809,9 @@ fn split_grip(b: Bounds<Pixels>, ratio: f32, side_by_side: bool, line: f32) -> B
 /// them: the divider under the pointer, neither pane under 15%. None
 /// where there is no room to say.
 fn split_dragged(was: f32, moved: f32, span: f32) -> Option<f32> {
-    (span >= 1.0).then(|| (was + moved / span).clamp(0.15, 0.85))
+    // A split created on another client may already be narrower than
+    // the drag limits. Its first drag must not jump to the minimum.
+    (span >= 1.0).then(|| (was + moved / span).clamp(0.15_f32.min(was), 0.85_f32.max(was)))
 }
 
 /// The line under a pane's head and between panes: Terminal's.
@@ -9994,6 +10037,7 @@ enum Line2 {
 /// every kind and every level has one geometry (`activity_marks`).
 #[derive(Clone, Debug, PartialEq, Hash)]
 struct RowLook {
+    title_size: u32,
     depth: usize,
     /// One line (a filter's ancestor) or two.
     one_line: bool,
@@ -10022,8 +10066,20 @@ struct RowLook {
 }
 
 impl RowLook {
-    fn height(&self) -> f32 {
+    fn base_height(&self) -> f32 {
         if self.one_line { crate::activity_marks::ANCESTOR_ROW } else { crate::activity_marks::ROW }
+    }
+
+    fn title_size(&self) -> f32 {
+        f32::from_bits(self.title_size)
+    }
+
+    fn height(&self) -> f32 {
+        self.base_height() + sidebar_growth(self.title_size())
+    }
+
+    fn title_middle(&self) -> f32 {
+        crate::activity_marks::line1(self.base_height()) + sidebar_growth(self.title_size()) * 0.5
     }
 }
 
@@ -10063,7 +10119,7 @@ fn activity_status_slot(any_word: bool) -> f32 {
 
 /// How wide a row's name is drawn, whole (`trailing` cuts it).
 fn row_title_width(look: &RowLook) -> f32 {
-    f32::from(style::text_width(look.title.clone(), style::PLAIN_SIZE, style::ui_font(if look.bold { FontWeight::BOLD } else { FontWeight::NORMAL }))).ceil()
+    f32::from(style::text_width(look.title.clone(), look.title_size(), style::ui_font(if look.bold { FontWeight::BOLD } else { FontWeight::NORMAL }))).ceil()
 }
 
 /// Paints an Activity row (`look`) in `b`.
@@ -10084,9 +10140,9 @@ fn paint_activity_row(g: &mut Painter, b: Bounds<Pixels>, look: &RowLook) {
         g.paint_quad(olo_kit::outline(style::snap(g, full), style::c(p.keyboard_navigation), olo_kit::BorderStyle::Solid));
     }
     let (ink, quiet, muted) = (style::c(p.panel_text), style::secondary_text(&p), style::disabled_text(&p));
-    let line1_y = b.top() + px(am::line1(look.height()));
-    let baseline = style::baseline_at(g, line1_y, style::PLAIN_SIZE);
-    let name_mid = baseline - px(style::PLAIN_SIZE * style::CAP_HEIGHT / 2.0);
+    let line1_y = b.top() + px(look.title_middle());
+    let baseline = style::baseline_at(g, line1_y, look.title_size());
+    let name_mid = baseline - px(look.title_size() * style::CAP_HEIGHT / 2.0);
     let icon_b = style::snap_centred(g, point(b.left() + px(am::icon_x(look.depth) + am::ICON / 2.0), name_mid), am::ICON, am::ICON);
     let icon = look.icon;
     let badge = look.badge;
@@ -10133,10 +10189,10 @@ fn paint_activity_row(g: &mut Painter, b: Bounds<Pixels>, look: &RowLook) {
     // the least, a long name in a deep row was drawn over them. Astra.)
     let title_max = (b.left() + px(t.title_right) - left_x).max(px(0.0));
     let title_ink = if look.quiet { quiet } else { ink };
-    paint_query_label(g, left_x, line1_y, &look.title, style::PLAIN_SIZE, if look.bold { FontWeight::BOLD } else { FontWeight::NORMAL }, title_ink, title_max, &look.terms, &p);
+    paint_query_label(g, left_x, line1_y, &look.title, look.title_size(), if look.bold { FontWeight::BOLD } else { FontWeight::NORMAL }, title_ink, title_max, &look.terms, &p);
 
     if !look.one_line {
-        let line2_y = b.top() + px(am::LINE2);
+        let line2_y = b.top() + px(am::LINE2 + sidebar_growth(look.title_size()));
         let sub_max = (b.left() + px(t.word_right) - left_x).max(px(24.0));
         match &look.line2 {
             Line2::None => {}
@@ -10196,13 +10252,14 @@ fn activity_row_element(look: RowLook, agent_node: agent::Node, latch: FoldLatch
         // on its latch.)
         let (left, band) = if depth == 0 { (0.0, 20.0) } else { ((am::latch_x(depth) - 8.0).max(0.0), 16.0) };
         let centre_x = am::latch_x(depth) - left;
-        let one_line = look.one_line;
-        let latch_key = style::key(("act-latch", expanded, one_line, depth, &row_id, &name));
+        let title_middle = look.title_middle();
+        let title_size = look.title_size();
+        let latch_key = style::key(("act-latch", expanded, look.one_line, look.title_size, depth, &row_id, &name));
         let latch_btn = canvas(move |g, b| {
             let p = theme::palette();
-            let line1_y = b.top() + px(am::line1(if one_line { am::ANCESTOR_ROW } else { am::ROW }));
-            let baseline = style::baseline_at(g, line1_y, style::PLAIN_SIZE);
-            let name_mid = baseline - px(style::PLAIN_SIZE * style::CAP_HEIGHT / 2.0);
+            let line1_y = b.top() + px(title_middle);
+            let baseline = style::baseline_at(g, line1_y, title_size);
+            let name_mid = baseline - px(title_size * style::CAP_HEIGHT / 2.0);
             crate::transcript_view::paint_disclosure(g, point(b.left() + px(centre_x), name_mid), expanded, style::secondary_text(&p));
             g.agent(agent::Node { role: "Button", name: Some(name.clone().into()), bounds: b, enabled: true, clickable: true, ..Default::default() });
         })
@@ -10281,7 +10338,7 @@ fn sidebar_activity_row(
     expanded: bool,
     (total_children, total_screens, failed_children, waiting_children): (usize, usize, usize, usize),
     query_terms: &[String],
-    width: f32,
+    (width, sidebar_size): (f32, f32),
     status_slot: f32,
     on_click: impl Fn(&(), &mut WindowCx) + 'static,
     on_toggle_fold: impl Fn(&(), &mut WindowCx) + 'static,
@@ -10312,6 +10369,7 @@ fn sidebar_activity_row(
     };
     let word = if ancestor_only { None } else { agent_row_word(act, urgent_collapsed_status.as_ref()) };
     let look = RowLook {
+        title_size: sidebar_size.to_bits(),
         depth: 0,
         one_line: ancestor_only,
         title: title.clone(),
@@ -10660,9 +10718,12 @@ fn paths_by_name(text: &str, mark: &str) -> String {
 /// Activity lists it.
 fn place_is_there(st: &crate::hub::HubState, screens: &crate::activity_screens::ResolvedActivityScreens, place: &Place) -> bool {
     match place {
-        Place::Tab { host, session, window } => {
-            st.hosts.get(host).is_some_and(|h| h.conn_state == HostConnState::Connected && h.sessions.get(session).is_some_and(|s| s.windows.iter().any(|w| w.window_id == *window)))
-        }
+        Place::Tab { host, session, window, pane } => st.hosts.get(host).is_some_and(|h| {
+            h.conn_state == HostConnState::Connected
+                && h.sessions.get(session).is_some_and(|s| {
+                    s.windows.iter().any(|w| w.window_id == *window && pane.as_deref().is_none_or(|id| w.find_block(id).is_some_and(|b| b.availability.as_ref().is_none_or(|a| a.is_ready()))))
+                })
+        }),
         Place::Screen(id) => RexWindow::lookup_verified_screen(st, screens, id).is_some(),
     }
 }
@@ -10699,7 +10760,7 @@ fn sidebar_native_child_row(
     expanded: bool,
     (sub_total, sub_screens, sub_failed, sub_waiting): (usize, usize, usize, usize),
     query_terms: &[String],
-    width: f32,
+    (width, sidebar_size): (f32, f32),
     status_slot: f32,
     on_click: impl Fn(&(), &mut WindowCx) + 'static,
     on_toggle_fold: impl Fn(&(), &mut WindowCx) + 'static,
@@ -10748,6 +10809,7 @@ fn sidebar_native_child_row(
     let own_state = if ancestor_only || command { None } else { activity_state_word(child.act, child.running) };
     let state_val = urgent_collapsed_status.as_ref().map(|(w, _)| w.as_str()).or_else(|| own_state.map(|(w, _)| w)).unwrap_or(if command || child.running { "Working" } else { "Idle" }).to_owned();
     let look = RowLook {
+        title_size: sidebar_size.to_bits(),
         depth,
         one_line: ancestor_only,
         title: title.clone(),
@@ -10822,7 +10884,7 @@ fn render_activity_screen_row_with_menu(
     menu_elsewhere: bool,
     you_control: bool,
     query_terms: &[String],
-    width: f32,
+    (width, sidebar_size): (f32, f32),
     win_id: WinId,
     cx: &mut olo_kit::Cx<RexWindow>,
 ) -> Element {
@@ -10873,6 +10935,7 @@ fn render_activity_screen_row_with_menu(
     let menu_row_key = format!("scr:{}", item.id.key());
     let controlled = you_control && running && !disconnected;
     let look = RowLook {
+        title_size: sidebar_size.to_bits(),
         depth,
         one_line: false,
         title: title.clone(),
@@ -11440,6 +11503,17 @@ mod workspace_tests {
     use super::*;
     use olo_kit::size;
 
+    #[test]
+    fn terminal_gamut_requests_do_not_repeat_on_an_unsupported_surface() {
+        let mut gamut = TerminalGamut::default();
+        assert_eq!(gamut.request(Some(1), false), None);
+        assert_eq!(gamut.request(Some(1), true), Some(olo_kit::Gamut::DisplayP3));
+        assert_eq!(gamut.request(Some(1), true), None);
+        assert_eq!(gamut.request(Some(2), true), Some(olo_kit::Gamut::DisplayP3));
+        assert_eq!(gamut.request(Some(2), false), Some(olo_kit::Gamut::Srgb));
+        assert_eq!(gamut.request(Some(2), false), None);
+    }
+
     /// What a key press costs: its pane's modes read from Ghostty and its
     /// bytes encoded (`cargo test --release -p olo-rex key_cost --
     /// --ignored --nocapture`).
@@ -11533,18 +11607,16 @@ mod workspace_tests {
     }
     #[test]
     fn otalk_leaves_an_unfinished_question_on_its_own_pane() {
-        let request = olo_rex_client::ClientPromptRequested { call_id: "caller".into(), action: None, prompt: Default::default(), timeout_ms: 0 };
-        let overlay = ActiveOverlay::RexPrompt { host_key: "local".into(), req: request, query: "in progress".into(), selected_idx: 0, checked_ids: Default::default() };
         let pane = BlockKey { host_key: "local".into(), session_id: "otalk".into(), block_id: "one".into() };
-        assert!(!can_focus_otalk(Some(&overlay), false, None));
-        assert!(!can_focus_otalk(None, false, Some(&pane)));
-        assert!(!can_focus_otalk(None, true, None));
-        assert!(can_focus_otalk(None, false, None));
+        assert!(!can_focus_otalk(true, false, None));
+        assert!(!can_focus_otalk(false, false, Some(&pane)));
+        assert!(!can_focus_otalk(false, true, None));
+        assert!(can_focus_otalk(false, false, None));
     }
 
     #[test]
     fn server_requests_match_the_workspace_host_session_and_pane() {
-        let view = WorkspaceSelection { host: "dev-box".into(), session: Some("api".into()), block: Some("shell".into()), active: true, terminal: true };
+        let view = WorkspaceSelection { host: "dev-box".into(), session: Some("api".into()), tab: None, block: Some("shell".into()), active: true, terminal: true, ..Default::default() };
         assert!(view.matches("dev-box", Some("api"), Some("shell")));
         assert!(view.matches("dev-box", None, None));
         assert!(!view.matches("local", Some("api"), Some("shell")));
@@ -11609,7 +11681,8 @@ mod activity_tests {
         let _lint = olo_kit::lint::Lint::new();
         let hub = RexHub::test_offline(|_| {});
         assert!(HUB.set(hub.clone()).is_ok());
-        let app = RexApp { keymap: KeymapEngine::new(&[], &[], &[]), ssh_agent: Default::default(), renaming: None, attention: Attention::new(), broadcast_windows: HashSet::new() };
+        let app =
+            RexApp { keymap: KeymapEngine::new(&[], &[], &[]), keymap_version: None, ssh_agent: Default::default(), renaming: None, attention: Attention::new(), broadcast_windows: HashSet::new() };
         assert!(APP.set(Mutex::new(app)).is_ok());
         let mut first: olo_screen_pane::rex_sock::RexScreen = serde_json::from_value(serde_json::json!({
             "name": "activity-menu-test",
@@ -12029,8 +12102,17 @@ mod activity_tests {
                         bounds: [0.0, 0.0, 1.0, 1.0],
                         state: None,
                         layout: None,
-                        blocks: vec![BlockInfo { block_id: "b-lead".into(), label: "Lead".into(), creator_name: "".into(), flavor: "".into(), host_id: "dev".into(), owner: None }],
+                        blocks: vec![BlockInfo {
+                            block_id: "b-lead".into(),
+                            label: "Lead".into(),
+                            creator_name: "".into(),
+                            flavor: "".into(),
+                            host_id: "dev".into(),
+                            owner: None,
+                            ..Default::default()
+                        }],
                     }],
+                    ..Default::default()
                 },
                 WindowView {
                     window_id: "w-child".into(),
@@ -12044,10 +12126,19 @@ mod activity_tests {
                         state: None,
                         layout: None,
                         blocks: vec![
-                            BlockInfo { block_id: "b-child-primary".into(), label: "Builder".into(), creator_name: "".into(), flavor: "".into(), host_id: "dev".into(), owner: None },
-                            BlockInfo { block_id: "b-child-split".into(), label: "Split".into(), creator_name: "".into(), flavor: "".into(), host_id: "dev".into(), owner: None },
+                            BlockInfo {
+                                block_id: "b-child-primary".into(),
+                                label: "Builder".into(),
+                                creator_name: "".into(),
+                                flavor: "".into(),
+                                host_id: "dev".into(),
+                                owner: None,
+                                ..Default::default()
+                            },
+                            BlockInfo { block_id: "b-child-split".into(), label: "Split".into(), creator_name: "".into(), flavor: "".into(), host_id: "dev".into(), owner: None, ..Default::default() },
                         ],
                     }],
+                    ..Default::default()
                 },
             ],
         };
@@ -12140,6 +12231,9 @@ mod activity_tests {
             active_screen: Some(olo_screen_pane::ScreenId::host("dev-box", "dev-box", "verify-1")),
             active_screen_tab: Some(olo_screen_pane::Tab::History),
             went: Default::default(),
+            pinned: None,
+            groups: Default::default(),
+            host_filter: Default::default(),
         };
         let json = serde_json::to_string(&state).expect("serialize");
         assert!(!json.contains("controlling"), "Take Control must never be persisted across reload");

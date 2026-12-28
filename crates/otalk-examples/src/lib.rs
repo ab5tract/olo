@@ -52,7 +52,9 @@ macro_rules! standalone {
 }
 
 standalone!(
-    "mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot",
+    "mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity",
+    "rex" => ["menus.otalk", "navigation.otalk", "panes.otalk", "status.otalk", "preferences.otalk", "commands.otalk", "keys.otalk", "hosts.otalk"],
+    "calculator", "screenshot",
     "pantry" => ["recipes.otalk"],
     "fieldbook" => ["survey.otalk"],
     "clatter",

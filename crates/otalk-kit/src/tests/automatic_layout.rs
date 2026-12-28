@@ -2199,6 +2199,29 @@ const COMPONENTS: &str = r#"app Components {
         Panel {
             Text(label, name: "Heading")
             ActivityBrowser("Overview", ["Overview", "CPU"], change: s => label=s)
+            TerminalTool("devices")
+            TerminalLayout(navigation: "sessions", setup: "welcome", change: s => label=s) {
+                Navigator(mode: "sessions") {
+                    NavigationItem("Sessions", key: "sessions", icon: "terminal") { HostTree(); NavigationAction("Add Host…", command: "app.add_host") }
+                    NavigationItem("Activity", key: "activity", icon: "pulse") { ActivityList() }
+                }
+                WorkspaceArea() {
+                    TabStrip(new_tab: true, child_tabs: true, icons: true, orientation: "preference")
+                    Breadcrumbs()
+                    FindBar()
+                    PaneGrid(actions: ["pane.close"], empty: "session.new")
+                }
+                StatusLine() { StatusItem("grid", detail: true, name: "Grid") }
+                AppMenu("Edit", id: "edit") { CommandItem("Copy", command: "terminal.copy"); Line(); CommandList("files") }
+                KeyBindings() { KeyBinding("client.tab.next", keys: "ctrl+tab", mode: "", profile: "next-tab", args: "") }
+                CommandBrowser(title: "Commands", palette: "Command Palette", hint: "Find", command: "Action", shortcut: "Key", source: "Source", arguments: "Arguments", empty: "None") {
+                    CommandCategory("Everything", filter: "all")
+                    CommandTool("Save", action: "save")
+                }
+                PreferenceBook(title: "Preferences", search: "all") {
+                    PreferenceSection("Appearance", id: "appearance") { PreferenceItem("client.setting.terminal.typography.size", label: "Font", editor: "slider") }
+                }
+            }
             VolumePicker(action: "", change: s => label=s)
             UsageMap(action: "", collector: true, change: s => label=s)
             FolderView(mode: "list", navigator: true, change: s => label=s)
@@ -2320,6 +2343,34 @@ fn the_native_gallery_exercises_every_registered_control_argument_and_choice() {
     }
     let gaps = expected().difference(&seen).cloned().collect::<Vec<_>>();
     assert!(gaps.is_empty(), "Add native gallery examples for {}", gaps.join(", "));
+}
+
+#[test]
+fn a_short_panel_leaves_the_spare_height_for_its_sibling() {
+    let _lint = Lint::new();
+    for stack in ["Column { BODY }", "BODY"] {
+        let body = r#"Panel(density: .compact) {
+            Text("Where do you want to start?")
+            Toolbar { Button("Next", id: "next", press: () => visits += 1) }
+        }
+        Rows(1, name: "Jobs", height: 36, row: i => Text("Dock 7", name: "Destination"))"#;
+        let hub = open_source(&format!("app Jobs {{ state visits = 0\n view {{ {} }} }}", stack.replace("BODY", body)));
+        let w = &hub.windows[&1];
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            let mut top = None;
+            for height in [320, 700] {
+                let nodes = room(w, 540, height, scale);
+                let list = part(&nodes, "List", "Jobs");
+                let next = part(&nodes, "Button", "Next");
+                separate(next, list);
+                assert!(list.y - (next.y + next.height) <= 2. * m::BOX_INSET, "{stack} {next:?} {list:?}");
+                near(list.y + list.height, height as f32, "bottom of the list");
+                near(list.y, *top.get_or_insert(list.y), stack);
+                encloses(list, named(&nodes, "Destination"));
+            }
+        }
+        w.close();
+    }
 }
 
 #[test]

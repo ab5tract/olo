@@ -1,0 +1,1124 @@
+//! Workspace edits share the existing per-host window queue. Capture
+//! the connection and the server IDs before leaving the UI thread.
+
+use super::*;
+use crate::ui::automation::Permit;
+use crate::workspace::{self, Edit, Pin, Submission};
+
+type Reply = Result<Value, String>;
+
+pub(super) struct Request {
+    pub(super) pin: Pin,
+    connection: ControlClient,
+    edit: Edit,
+    options: Option<Value>,
+    remote: Option<client::Call>,
+    permit: Option<Permit>,
+    reply: tokio::sync::oneshot::Sender<Reply>,
+}
+
+impl RexHub {
+    pub(crate) fn workspace_edit(&self, host: &str, view: &SessionView, edit: Edit, remote: Option<&client::Call>) -> impl Future<Output = Reply> + Send + 'static + use<> {
+        self.workspace_submit(host, view, Submission::Now(edit), remote)
+    }
+
+    pub(crate) fn workspace_submit(&self, host: &str, view: &SessionView, submission: Submission, remote: Option<&client::Call>) -> impl Future<Output = Reply> + Send + 'static + use<> {
+        self.submit_on(host, view, submission, remote, None, Permit::current())
+    }
+
+    pub(crate) fn close_empty_session(&self, host: &str, view: &SessionView, control: &ControlClient) -> impl Future<Output = Reply> + Send + 'static + use<> {
+        let plan = workspace::Closing::capture(view, workspace::Close::Session, false);
+        let task = plan.ok().filter(|_| view.windows.is_empty()).map(|close| self.submit_on(host, view, Submission::Now(Edit::Close(close)), None, Some(control), None));
+        async move { task.ok_or("The session is no longer empty.")?.await }
+    }
+
+    pub(crate) fn reveal_workspace(&self, host: &str, control: &ControlClient, view: &SessionView, tab: &str, pane: Option<&str>) -> impl Future<Output = Reply> + Send + 'static + use<> {
+        self.reveal_workspace_until(host, control, view, tab, pane, None)
+    }
+
+    pub(crate) fn reveal_workspace_until(
+        &self,
+        host: &str,
+        control: &ControlClient,
+        view: &SessionView,
+        tab: &str,
+        pane: Option<&str>,
+        permit: Option<Permit>,
+    ) -> impl Future<Output = Reply> + Send + 'static + use<> {
+        let reveal = Edit::Reveal { tab: tab.into(), pane: pane.map(str::to_owned) };
+        self.submit_on(host, view, Submission::Now(reveal), None, Some(control), permit)
+    }
+
+    fn submit_on(
+        &self,
+        host: &str,
+        view: &SessionView,
+        submission: Submission,
+        remote: Option<&client::Call>,
+        control: Option<&ControlClient>,
+        permit: Option<Permit>,
+    ) -> impl Future<Output = Reply> + Send + 'static + use<> {
+        let pin = Pin::new(view);
+        let options = if matches!(&submission, Submission::Now(Edit::Split(_) | Edit::NewFloat | Edit::Arrange(_)) | Submission::Arrange(_)) {
+            let cwd = pin.block.as_ref().and_then(|id| {
+                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let key = BlockKey { host_key: host.to_owned(), session_id: pin.session.clone(), block_id: id.clone() };
+                let runtime = st.blocks.get(&key)?.lock().unwrap_or_else(|e| e.into_inner());
+                is_usable_cwd(&runtime.pwd).then(|| runtime.pwd.clone())
+            });
+            self.local_shell_opts(host, cwd)
+        } else {
+            None
+        };
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let queue = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.hosts.get(host).and_then(|h| Some((h.control.clone().filter(|c| control.is_none_or(|was| c.same_connection(was)))?, h.window_tx.clone()?)))
+        };
+        let remote = remote.cloned();
+        let send = move |edit| {
+            if let Some((connection, queue)) = queue {
+                if let Some(permit) = &permit
+                    && let Err(why) = permit.waiting()
+                {
+                    let _ = reply.send(Err(why));
+                    return;
+                }
+                let request = Request { pin, connection, edit, options, remote, permit, reply };
+                let _ = queue.send(HostWindowOp::Workspace(Box::new(request)));
+            } else {
+                let _ = reply.send(Err("The host is disconnected.".into()));
+            }
+        };
+        // Reserve the connection before opening a dialog. Never hold
+        // up the window worker waiting for a person to answer it.
+        let deferred = match submission {
+            Submission::Now(edit) => {
+                send(edit);
+                None
+            }
+            Submission::Ask(answer) | Submission::Arrange(answer) => Some((answer, send)),
+        };
+        async move {
+            if let Some((choice, send)) = deferred {
+                send(choice.await.map_err(|_| "The action was canceled.")?);
+            }
+            answer.await.map_err(|_| "The connection ended before the server confirmed the change.".to_owned())?
+        }
+    }
+}
+
+impl Request {
+    pub(super) async fn run(self, hub: &Arc<RexHubInner>, host: &str, control: &ControlClient, ep: &RexEndpoint) {
+        if self.reply.is_closed() {
+            return;
+        }
+        let result = self.perform(hub, host, control, ep).await;
+        let _ = self.reply.send(result);
+    }
+
+    async fn perform(&self, hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: &RexEndpoint) -> Reply {
+        if !ctrl.same_connection(&self.connection) {
+            return Err("The host reconnected. Select the pane again.".into());
+        }
+        self.allowed(ctrl)?;
+        let sid = self.pin.session.as_str();
+        let view = {
+            let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            let h = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).ok_or("The host reconnected.")?;
+            h.sessions.get(sid).cloned()
+        };
+        if matches!(self.edit, Edit::Undo) {
+            self.begin()?;
+            return undo(hub, host, ctrl, ep).await;
+        }
+        let view = view.ok_or("The session closed.")?;
+        if let Edit::Arrange(plan) = &self.edit {
+            let current = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
+            self.pin.check(&current)?;
+            if !plan.current(&current) {
+                return Err("The layout changed. Open Arrange Panes again.".into());
+            }
+            self.allowed(ctrl)?;
+            let reply = if let Some((first, second)) = plan.swap() {
+                self.begin()?;
+                ctrl.session_swap_blocks(sid, first, second).await
+            } else {
+                let data = plan.split(self.options.as_ref()).ok_or("Choose a pane to split.")?;
+                if ctrl.api_revision() >= 26 {
+                    let intent = ctrl.creation_intent("session.new_split", data).map_err(|e| e.to_string())?;
+                    self.begin()?;
+                    ctrl.create(&intent).await
+                } else {
+                    self.begin()?;
+                    ctrl.call_raw("session.new_split", Some(data)).await
+                }
+            };
+            let refreshed = refresh(hub, host, ctrl, ep, sid).await;
+            let value = reply.map_err(|e| e.to_string())?.payload;
+            refreshed?;
+            return Ok(value);
+        }
+        if let Edit::Rename { target, before, name } = &self.edit {
+            let latest = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
+            if latest.session_id != sid || latest.revision < self.pin.revision || !target.accepts(name) || target.current(&latest) != Some(before.as_str()) {
+                return Err("The name or its target changed. Open Rename again.".into());
+            }
+            if before == name {
+                return Ok(json!({"changed":false}));
+            }
+            self.allowed(ctrl)?;
+            self.begin()?;
+            let result = match target {
+                workspace::Label::Session => ctrl.session_set_label(sid, name).await,
+                workspace::Label::Tab(id) => ctrl.session_set_window_label(sid, id, name).await,
+                workspace::Label::Pane { pane, .. } => ctrl.session_set_block_label(sid, pane, name).await,
+            }
+            .map_err(|e| e.to_string())?;
+            refresh(hub, host, ctrl, ep, sid).await?;
+            return Ok(result.payload);
+        }
+        if let Edit::Reveal { tab, pane } = &self.edit {
+            let window = view.windows.iter().find(|w| &w.window_id == tab).ok_or("The tab closed.")?;
+            self.begin()?;
+            let answer = match pane {
+                Some(id) if window.find_block(id).is_some() => ctrl.session_focus_block(sid, id).await,
+                Some(_) => return Err("The pane moved or closed.".into()),
+                None => ctrl.session_focus_window(sid, tab).await,
+            };
+            let value = answer.map_err(|e| e.to_string())?.payload;
+            refresh(hub, host, ctrl, ep, sid).await?;
+            return Ok(value);
+        }
+        if let Edit::Close(plan) = &self.edit {
+            if plan.scope == workspace::Close::Session && plan.tabs.is_empty() {
+                let blocks = ctrl.session_list_blocks(sid).await.map_err(|e| format!("Couldn’t verify the empty session. {e}"))?;
+                if !blocks.payload.blocks.is_empty() {
+                    return Err("The session still has a program or a connection. Rex kept it open.".into());
+                }
+            }
+            let current = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
+            if current.session_id != sid || current.revision < self.pin.revision || !plan.current(&current) {
+                return Err("The tabs or panes changed. Check what is open and try again.".into());
+            }
+            if plan.scope == workspace::Close::Session {
+                let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                if state.hosts.get(host).is_none_or(|h| h.pending_creates.contains_key(sid) || h.control.as_ref().is_none_or(|c| !c.same_connection(ctrl))) {
+                    return Err("The connection or tabs changed. Rex kept the session open.".into());
+                }
+            }
+            self.allowed(ctrl)?;
+            self.begin()?;
+            let result = self.close(ctrl, plan).await;
+            if plan.scope == workspace::Close::Session && result.is_ok() {
+                return result;
+            }
+            let refreshed = refresh(hub, host, ctrl, ep, sid).await;
+            let value = result?;
+            refreshed?;
+            return Ok(value);
+        }
+        if matches!(self.edit, Edit::Refresh) {
+            refresh(hub, host, ctrl, ep, sid).await?;
+            return Ok(json!({"session_id":sid}));
+        }
+        let window = self.pin.check(&view)?;
+        if let Edit::Transfer { to } = &self.edit {
+            self.begin()?;
+            return transfer(hub, host, ctrl, ep, self, to).await;
+        }
+        if let Edit::MoveToTab { tab, anchor } = &self.edit {
+            if !view.windows.iter().any(|w| w.window_id == *tab && w.window_id != window.window_id && w.find_block(anchor).is_some()) {
+                return Err("The destination pane moved or closed.".into());
+            }
+        }
+        self.begin()?;
+        let result = self.apply(ctrl, window).await;
+        // A batch may have succeeded only in part. Always reconcile
+        // from a numbered view, including after a refusal.
+        let refreshed = refresh(hub, host, ctrl, ep, sid).await;
+        let value = result?;
+        refreshed?;
+        Ok(value)
+    }
+
+    /// Once admitted, finish the action and reconcile its result even
+    /// if the local caller disconnects. Host grants still apply.
+    fn begin(&self) -> Result<(), String> {
+        if let Some(permit) = &self.permit {
+            permit.begin()?;
+        }
+        Ok(())
+    }
+
+    fn allowed(&self, ctrl: &ControlClient) -> Result<(), String> {
+        if (self.permit.is_none() && self.reply.is_closed()) || self.remote.as_ref().is_some_and(|call| !call.source.control.same_connection(ctrl) || !call.allowed(crate::ui::the_hub())) {
+            return Err("The request ended or the host permissions changed.".into());
+        }
+        Ok(())
+    }
+
+    async fn close(&self, ctrl: &ControlClient, plan: &workspace::Closing) -> Reply {
+        use workspace::Close;
+        let sid = &self.pin.session;
+        let hold = if ctrl.supports("client.undo_close") { 60 } else { 0 };
+        if plan.scope == Close::Session {
+            return ctrl.session_destroy_with_undo(sid, hold).await.map(|r| r.payload).map_err(|e| e.to_string());
+        }
+        let tabs = matches!(plan.scope, Close::Tab | Close::OtherTabs);
+        let count = if tabs { plan.tabs.len() } else { plan.panes.len() };
+        let mut last = Value::Null;
+        for i in 0..count {
+            self.allowed(ctrl)?;
+            let answer = if tabs { ctrl.session_close_window_with_undo(sid, Some(&plan.tabs[i].id), hold).await } else { ctrl.block_close_with_undo(sid, &plan.panes[i], hold).await };
+            last = answer.map_err(|e| format!("Closed {i} of {count}. {e}"))?.payload;
+        }
+        Ok(last)
+    }
+
+    async fn apply(&self, ctrl: &ControlClient, window: &olo_rex_client::WindowView) -> Reply {
+        let sid = self.pin.session.as_str();
+        let focused = || self.pin.block.as_deref().ok_or("No visible pane is selected.");
+        let bounds = [0.16, 0.16, 0.68, 0.68];
+        let reply = match &self.edit {
+            Edit::Focus { direction, wrap } => ctrl.session_focus_direction_wrapped(sid, direction, *wrap).await,
+            Edit::Cycle { forward, wrap } => ctrl.session_cycle_pane(sid, *forward, *wrap).await,
+            Edit::Select(tab) => ctrl.session_focus_window(sid, tab).await,
+            Edit::Reorder { window, before } => ctrl.session_move_window(sid, window, before.as_deref()).await,
+            Edit::Split(direction) => {
+                let anchor = focused()?;
+                let reply = ctrl.session_new_split(sid, Some(anchor), direction, self.options.clone()).await.map_err(|e| e.to_string())?;
+                balance_split(ctrl, sid, anchor, &reply.payload, || self.allowed(ctrl)).await?;
+                return Ok(reply.payload);
+            }
+            Edit::NewFloat => ctrl.session_new_layer(sid, Some(&window.window_id), bounds, true, self.options.clone()).await,
+            Edit::Zoom => ctrl.session_zoom_block(sid, Some(focused()?), None).await,
+            Edit::Float => {
+                let id = focused()?;
+                if !window.layers.iter().any(|l| l.layer_kind() == olo_rex_client::LayerKind::Tiled && workspace::block(l, id).is_some()) {
+                    return Err("The pane is already floating.".into());
+                }
+                ctrl.session_float_block(sid, id, Some(bounds)).await
+            }
+            Edit::Rename { .. } | Edit::Arrange(_) => unreachable!(),
+            Edit::MoveToTab { anchor, .. } => ctrl.session_move_block(sid, focused()?, anchor, "right").await,
+            Edit::MoveToNewTab => return self.move_to_new_tab(ctrl, focused()?).await,
+            Edit::Move(direction) => {
+                let id = focused()?;
+                let to = workspace::move_target(window, id, direction).ok_or("There is no adjacent pane in that direction.")?;
+                ctrl.session_move_block(sid, id, to, direction).await
+            }
+            Edit::Resize { direction, percent } => {
+                let (split, ratio) = workspace::resize(window, focused()?, direction, *percent).ok_or("The divider cannot move that far.")?;
+                ctrl.session_resize_pane(sid, &split, ratio).await
+            }
+            Edit::Balance => {
+                let edits = workspace::balance(window, focused()?);
+                let mut last = json!({ "changed": 0 });
+                for (i, (split, ratio)) in edits.iter().enumerate() {
+                    self.allowed(ctrl)?;
+                    last = ctrl.session_resize_pane(sid, split, *ratio).await.map_err(|e| format!("Adjusted {i} of {} dividers. {e}", edits.len()))?.payload;
+                }
+                return Ok(last);
+            }
+            Edit::Minimize { all } => {
+                let ids = workspace::minimize(window, focused()?, *all);
+                let mut last = None;
+                for (i, id) in ids.iter().enumerate() {
+                    self.allowed(ctrl)?;
+                    let reply = ctrl.session_set_layer_state(sid, id, "minimized", false).await.map_err(|e| format!("Minimized {i} of {} layers. {e}", ids.len()))?;
+                    last = Some(reply.payload);
+                }
+                return last.ok_or_else(|| "Choose a floating pane with another visible layer.".into());
+            }
+            Edit::Transfer { .. } | Edit::Undo | Edit::Close(_) | Edit::Refresh | Edit::Reveal { .. } => unreachable!(),
+        };
+        reply.map(|r| r.payload).map_err(|e| e.to_string())
+    }
+}
+
+pub(super) async fn balance_split(ctrl: &ControlClient, sid: &str, anchor: &str, result: &Value, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    if !workspace::preferences().autobalance {
+        return Ok(());
+    }
+    let after = ctrl.session_view(sid).await.map_err(|e| format!("The pane opened, but Rex couldn’t read the new layout. {e}"))?.payload;
+    let added = result["block_ids"][0].as_str().ok_or("The server did not identify the new pane.")?;
+    let changes = workspace::after_split(&after, anchor, added).ok_or("The layout changed before it could be balanced.")?;
+    for (split, ratio) in changes {
+        check()?;
+        ctrl.session_resize_pane(sid, &split, ratio).await.map_err(|e| format!("The pane opened, but Rex couldn’t balance the panes. {e}"))?;
+    }
+    Ok(())
+}
+
+async fn refresh(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: &RexEndpoint, sid: &str) -> Result<(), String> {
+    let view = ctrl.session_view(sid).await.map_err(|e| format!("Could not refresh the session. {e}"))?;
+    hub.ingest_session(host, ctrl, ep, view.payload, view.seq, &[]).await;
+    Ok(())
+}
+
+async fn undo(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: &RexEndpoint) -> Reply {
+    if !ctrl.supports("client.undo_close") {
+        return Err("This server cannot undo a close.".into());
+    }
+    let restored = ctrl.client_undo_close().await.map_err(|e| e.to_string())?.payload;
+    let sid = restored.session_id.as_deref().ok_or("The server did not identify the reopened session.")?;
+    let attached = ctrl.session_attach(sid).await.map_err(|e| format!("Reopened the session but could not attach. {e}"))?;
+    hub.ingest_session(host, ctrl, ep, attached.payload.view, attached.seq, &[]).await;
+    Ok(json!({ "session_id": sid, "window_id": restored.window_id, "block_id": restored.block_id }))
+}
+
+/// Request a transfer only after attaching to the actual destination.
+/// Do not synthesize a close, destroy an empty session or retry a
+/// transfer whose acknowledgment might have been lost.
+async fn transfer(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: &RexEndpoint, request: &Request, to: &str) -> Reply {
+    let pin = &request.pin;
+    if !ctrl.supports("session.transfer_window") {
+        return Err("This server cannot move tabs between sessions.".into());
+    }
+    if to == pin.session {
+        return Err("Choose another session.".into());
+    }
+    let attached = ctrl.session_attach(to).await.map_err(|e| format!("Could not attach to the destination. {e}"))?;
+    let from = &pin.session;
+    let source = ctrl.session_view(from).await.map_err(|e| e.to_string())?.payload;
+    let selected = pin.check(&source)?;
+    let (mut tabs, old) = {
+        let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        let h = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).ok_or("The host reconnected.")?;
+        if !h.sessions.contains_key(to) {
+            return Err("The destination session closed.".into());
+        }
+        let tabs = workspace::Tab::tree(host, &source, &selected.window_id, &state.subagents);
+        let mut old = HashMap::new();
+        for tab in &tabs {
+            if !tab.absent(&attached.payload.view) {
+                return Err("The destination already contains one of these panes.".into());
+            }
+            for id in &tab.blocks {
+                let key = BlockKey { host_key: host.to_owned(), session_id: from.clone(), block_id: id.clone() };
+                if let Some(runtime) = state.blocks.get(&key) {
+                    old.insert(key, runtime.clone());
+                }
+            }
+        }
+        (tabs, old)
+    };
+    let total = tabs.len();
+    let (mut source_rev, mut dest_rev) = (source.revision, attached.payload.view.revision);
+    let mut failure = None;
+    for tab in &tabs {
+        if let Err(error) = request.allowed(ctrl) {
+            failure = Some(error);
+            break;
+        }
+        match ctrl.session_transfer_window(from, &tab.id, to, None, Some(tab.id == selected.window_id)).await {
+            Ok(result) => {
+                source_rev = source_rev.max(result.payload.revision);
+                dest_rev = dest_rev.max(result.payload.to_revision);
+            }
+            Err(error) => {
+                failure = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    // Events can reach either session before the action's reply. Use
+    // both numbered views to decide which IDs really changed address.
+    let (left, right) = tokio::join!(ctrl.session_view(from), ctrl.session_view(to));
+    let left = left.map_err(|e| format!("Could not verify the source after moving the tab. {e}"))?;
+    let right = right.map_err(|e| format!("Could not verify the destination after moving the tab. {e}"))?;
+    if left.payload.revision < source_rev || right.payload.revision < dest_rev {
+        return Err("The server has not confirmed both sides of the transfer.".into());
+    }
+    hub.ingest_session(host, ctrl, ep, left.payload, left.seq, &[]).await;
+    hub.ingest_session(host, ctrl, ep, right.payload, right.seq, &[]).await;
+    let moved = {
+        let mut state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        let h = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).ok_or("The host reconnected.")?;
+        let source = h.sessions.get(from).ok_or("The source session closed.")?;
+        let dest = h.sessions.get(to).ok_or("The destination session closed.")?;
+        tabs.retain(|tab| tab.absent(source) && tab.present(dest));
+        let moved = workspace::Transfer { host: host.into(), from: from.clone(), to: to.into(), tabs };
+        if !moved.confirmed(source, dest) {
+            return Err(failure.unwrap_or_else(|| "The tab was not found in the destination.".into()));
+        }
+        for (key, before) in old {
+            if !moved.tabs.iter().any(|t| t.blocks.contains(&key.block_id)) {
+                continue;
+            }
+            let target = BlockKey { session_id: to.into(), ..key.clone() };
+            if let Some(after) = state.blocks.get(&target) {
+                // The destination has its own terminal stream and owner.
+                // Carry local attention without replaying the bell.
+                let (muted, manual, unread, asked, bell) = {
+                    let b = before.lock().unwrap_or_else(|e| e.into_inner());
+                    (b.muted, b.explicit_unread, b.unread, b.unread_asked, b.last_bell)
+                };
+                let mut after = after.lock().unwrap_or_else(|e| e.into_inner());
+                after.muted = muted;
+                after.explicit_unread = manual;
+                after.unread |= unread;
+                after.unread_asked |= asked;
+                after.last_bell = after.last_bell.max(bell);
+            }
+            let mut saved = HELP.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(settings) = saved.remove(&key) {
+                saved.insert(target, settings);
+            }
+        }
+        crate::subagents::transferred(&mut state.subagents, &moved);
+        moved
+    };
+    let count = moved.tabs.len();
+    crate::ui::workspace_actions::transferred(moved);
+    if count != total {
+        return Err(format!("Moved {count} of {total} tabs. {}", failure.unwrap_or_else(|| "The other tabs changed.".into())));
+    }
+    Ok(json!({ "session_id": to, "window_id": selected.window_id, "revision": source_rev, "to_revision": dest_rev }))
+}
+
+impl RexHub {
+    /// A newly presented pane can wait for its existing owner. Deliberate
+    /// selection and resize use the separate take path.
+    pub(crate) fn request_presented(&self, host: &str, session: &str, tab: &str, expected: &ControlClient) {
+        let (control, ids) = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(h) = state.hosts.get(host) else { return };
+            let Some(ctrl) = h.control.clone().filter(|c| c.same_connection(expected)) else { return };
+            let Some(window) = h.sessions.get(session).and_then(|s| s.windows.iter().find(|w| w.window_id == tab)) else { return };
+            let ids =
+                panes_shown(window).into_iter().filter(|id| window.find_block(id).is_some_and(|b| b.owner.is_none() || b.owner.as_deref() != ctrl.client_id())).map(str::to_owned).collect::<Vec<_>>();
+            (ctrl, ids)
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let sid = session.to_owned();
+        self.spawn(async move {
+            if let Err(error) = control.session_claim_blocks(&sid, &ids, false).await {
+                tracing::debug!(%error, "Rex could not request the visible panes");
+            }
+        });
+    }
+}
+
+/// The desktop defaults describe interactive shells on this computer.
+/// An explicit command uses only the directory its caller approved.
+pub(super) fn shell_start(local: bool, cwd: Option<String>, command: Option<String>, choices: crate::settings::otalk::WorkspaceSettings) -> Value {
+    let mut options = json!({});
+    let explicit = command.is_some();
+    let defaults = local && !explicit;
+    if let Some(dir) = cwd.or_else(|| choices.default_folder.filter(|_| defaults)) {
+        options["cwd"] = json!(dir);
+    }
+    if let Some(cmd) = command.or_else(|| choices.shell.filter(|_| defaults)) {
+        options["shell"] = json!("none");
+        options["command"] = json!(["sh", "-c", cmd]);
+    }
+    if explicit {
+        options["exit"] = json!({"on_completion": false});
+    }
+    options
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_paths_and_commands_stay_out_of_remote_and_explicit_shells() {
+    let choices = crate::settings::otalk::WorkspaceSettings { default_folder: Some("/desktop".into()), shell: Some("desktop-shell".into()), ..Default::default() };
+    let options = |local, cwd: Option<&str>, command: Option<&str>| shell_start(local, cwd.map(str::to_owned), command.map(str::to_owned), choices.clone());
+    assert_eq!(options(false, None, None), json!({}));
+    assert_eq!(options(false, Some("/on host"), None), json!({"cwd":"/on host"}));
+    assert_eq!(options(true, None, None), json!({"cwd":"/desktop","shell":"none","command":["sh","-c","desktop-shell"]}));
+    assert_eq!(options(true, Some("/chosen"), None)["cwd"], "/chosen");
+    for local in [false, true] {
+        let cmd = json!({"command":["sh","-c","requested"],"shell":"none","exit":{"on_completion":false}});
+        assert_eq!(options(local, None, Some("requested")), cmd);
+        assert_eq!(options(local, Some("/exact path"), Some("requested"))["cwd"], "/exact path");
+    }
+}
+
+/// A single creation on the connection the caller chose. Never retry a
+/// command after losing its reply. The caller owns the command prompt.
+pub(super) struct Creation {
+    pub(super) pin: Option<Pin>,
+    connection: ControlClient,
+    label: Option<String>,
+    options: Option<Value>,
+    permit: Option<Permit>,
+    reply: tokio::sync::oneshot::Sender<Result<SessionView, String>>,
+}
+
+impl RexHub {
+    pub(crate) fn automation_create(
+        &self,
+        host: &str,
+        expected: &ControlClient,
+        view: Option<&SessionView>,
+        label: Option<String>,
+        cwd: Option<String>,
+        command: Option<String>,
+    ) -> impl Future<Output = Result<SessionView, String>> + Send + 'static + use<> {
+        self.automation_create_until(host, expected, view, label, cwd, command, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn automation_create_until(
+        &self,
+        host: &str,
+        expected: &ControlClient,
+        view: Option<&SessionView>,
+        label: Option<String>,
+        cwd: Option<String>,
+        command: Option<String>,
+        permit: Option<Permit>,
+    ) -> impl Future<Output = Result<SessionView, String>> + Send + 'static + use<> {
+        let options = self.shell_options(host, cwd, command);
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let queue = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.hosts.get(host).and_then(|h| Some((h.control.clone().filter(|c| c.same_connection(expected))?, h.window_tx.clone()?)))
+        };
+        if let Some(permit) = &permit
+            && let Err(why) = permit.waiting()
+        {
+            let _ = reply.send(Err(why));
+        } else if let Some((connection, queue)) = queue {
+            let request = Creation { pin: view.map(Pin::new), connection, label, options, permit, reply };
+            let _ = queue.send(HostWindowOp::Create(Box::new(request)));
+        } else {
+            let _ = reply.send(Err("The host is disconnected.".into()));
+        }
+        // The attach reply can overtake SessionCreated. Only the ordered
+        // event loop owns membership. Wait in the caller so the worker
+        // can still service other tabs while the new session appears.
+        let new_session = view.is_none().then(|| (self.state.clone(), host.to_owned(), expected.clone()));
+        async move {
+            let created = answer.await.map_err(|_| "The connection ended before the server confirmed the new terminal.".to_owned())??;
+            if let Some((state, host, connection)) = new_session {
+                const DISCONNECTED: &str = "The host disconnected. Check for the new session after reconnecting.";
+                tokio::time::timeout(Duration::from_secs(15), async {
+                    loop {
+                        let changed = workspace::HOST_CHANGED.notified();
+                        {
+                            let state = state.lock().unwrap_or_else(|e| e.into_inner());
+                            let (current, control) = state.hosts.get(&host).and_then(|h| Some((h, h.control.as_ref()?))).ok_or(DISCONNECTED)?;
+                            if !control.same_connection(&connection) {
+                                return Err("The host reconnected. Check for the new session before trying again.");
+                            }
+                            if control.is_closed() {
+                                return Err(DISCONNECTED);
+                            }
+                            if let Some(live) = current.sessions.get(&created.session_id).filter(|v| v.revision >= created.revision) {
+                                if !live.windows.iter().any(|w| Some(&w.window_id) == created.active_window_id.as_ref()) {
+                                    return Err("The new tab closed before it could be shown.");
+                                }
+                                return Ok(());
+                            }
+                        }
+                        tokio::select! {
+                            _ = connection.disconnected() => return Err(DISCONNECTED),
+                            _ = changed => {}
+                        }
+                    }
+                })
+                .await
+                .map_err(|_| "The session was created but has not appeared. Refresh before trying again.")??;
+            }
+            Ok(created)
+        }
+    }
+}
+
+impl Creation {
+    pub(super) async fn run(mut self, hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: &RexEndpoint) {
+        if self.reply.is_closed() {
+            return;
+        }
+        let result = self.create(hub, host, ctrl, ep).await;
+        let _ = self.reply.send(result);
+    }
+
+    async fn create(&mut self, hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: &RexEndpoint) -> Result<SessionView, String> {
+        {
+            let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            let h = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).ok_or("The host reconnected.")?;
+            if !ctrl.same_connection(&self.connection) {
+                return Err("The host reconnected.".into());
+            }
+            if let Some(pin) = &self.pin {
+                let current = h.sessions.get(&pin.session).ok_or("The session closed.")?;
+                if !current.windows.is_empty() || pin.window.is_some() {
+                    pin.check(current)?;
+                }
+            }
+        }
+        if let Some(permit) = &self.permit {
+            permit.begin()?;
+        }
+        let label = self.label.as_deref();
+        let (view, seq, created) = if let Some(pin) = &self.pin {
+            let reply = ctrl.session_new_window(&pin.session, label, self.options.take()).await.map_err(|e| e.to_string())?;
+            let tab = reply.payload["window_id"].as_str().ok_or("The server did not identify the new tab.")?;
+            let current = ctrl.session_view(&pin.session).await.map_err(|e| format!("Created the tab but could not refresh the session. {e}"))?;
+            (current.payload, current.seq, tab.to_owned())
+        } else {
+            let reply = ctrl.session_create(label, self.options.take()).await.map_err(|e| e.to_string())?;
+            let sid = reply.payload["session_id"].as_str().ok_or("The server did not identify the new session.")?;
+            let attached = ctrl.session_attach(sid).await.map_err(|e| format!("Created the session but could not attach. {e}"))?;
+            let view = attached.payload.view;
+            let tab = reply.payload["initial_windows"][0]["window_id"]
+                .as_str()
+                .or_else(|| (view.windows.len() == 1).then(|| view.windows[0].window_id.as_str()))
+                .ok_or("The server did not identify the first tab.")?;
+            let created = tab.to_owned();
+            (view, attached.seq, created)
+        };
+        if created.is_empty() || !view.windows.iter().any(|w| w.window_id == created) {
+            return Err("The new tab closed before it could be shown.".into());
+        }
+        hub.ingest_session(host, ctrl, ep, view.clone(), seq, &[]).await;
+        let mut chosen = view;
+        chosen.active_window_id = Some(created);
+        Ok(chosen)
+    }
+}
+
+impl Request {
+    /// Rex needs a placed anchor for move_block. A finished /bin/true
+    /// cannot accept terminal input. Never close a tab or a live shell
+    /// to clean up a partial move.
+    async fn move_to_new_tab(&self, ctrl: &ControlClient, pane: &str) -> Reply {
+        if ctrl.api_revision() < 31 || !["session.new_window", "session.move_block", "block.method", "block.close"].into_iter().all(|name| ctrl.supports(name)) {
+            return Err("This server does not support moving a pane to a new tab.".into());
+        }
+        let sid = &self.pin.session;
+        let shell = json!({"shell":"none","command":["/bin/true"],"exit":{"on_completion":false}});
+        let created = ctrl.session_new_window_with_focus(sid, None, Some(shell), false).await.map_err(|e| e.to_string())?.payload;
+        let tab = created["window_id"].as_str().filter(|id| !id.is_empty() && Some(*id) != self.pin.window.as_deref()).ok_or("The server did not identify a new tab.")?;
+        let ids = created["block_ids"].as_array().filter(|ids| ids.len() == 1).ok_or("The new tab needs one temporary pane.")?;
+        let anchor = ids[0].as_str().filter(|id| !id.is_empty() && *id != pane).ok_or("The server did not identify a temporary pane.")?;
+        let wait = async {
+            loop {
+                self.allowed(ctrl)?;
+                let status = ctrl.terminal_process(sid, anchor).await.map_err(|e| e.to_string())?.payload;
+                if let Some(exit) = status.last_exit {
+                    if status.child.is_some() || status.foreground.is_some() || exit.exit_code != 0 {
+                        return Err("The temporary pane is in use. Check the new tab.".to_owned());
+                    }
+                    return Ok(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(4), wait).await.map_err(|_| "The temporary pane is still running. The original pane has not moved.")??;
+        let before = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
+        self.pin.check(&before)?;
+        if !workspace::new_tab_placement(&before, tab, anchor, None) {
+            return Err("The new tab changed. The original pane has not moved.".into());
+        }
+        self.allowed(ctrl)?;
+        let result = ctrl.session_move_block(sid, pane, anchor, "right").await.map_err(|e| format!("Check both tabs. Rex couldn’t confirm the move. {e}"))?.payload;
+        let after = ctrl.session_view(sid).await.map_err(|e| format!("Moved the pane but couldn’t verify the new tab. {e}"))?.payload;
+        if after.session_id != *sid || result["revision"].as_u64().is_none_or(|r| r > after.revision) || !workspace::new_tab_placement(&after, tab, anchor, Some(pane)) {
+            return Err("The new tab changed. Check both tabs before closing anything.".into());
+        }
+        let status = ctrl.terminal_process(sid, anchor).await.map_err(|e| e.to_string())?.payload;
+        if status.child.is_some() || status.foreground.is_some() || status.last_exit.is_none_or(|exit| exit.exit_code != 0) {
+            return Err("The temporary pane is in use. Both panes remain open.".into());
+        }
+        self.allowed(ctrl)?;
+        ctrl.block_close(sid, anchor).await.map_err(|e| format!("Moved the pane but couldn’t remove the temporary pane. {e}"))?;
+        ctrl.session_focus_block(sid, pane).await.map_err(|e| format!("Moved the pane but couldn’t give it focus. {e}"))?;
+        Ok(json!({"window_id":tab, "block_id":pane}))
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Change {
+        None,
+        WrongAnchor,
+        ThirdPane,
+        Revived,
+        Foreground,
+    }
+
+    fn tab(id: &str, blocks: &[&str]) -> Value {
+        let blocks: Vec<_> = blocks.iter().map(|id| json!({"block_id":id})).collect();
+        json!({"window_id":id, "layers":[{"layer_id":id, "kind":"tiled", "blocks":blocks}]})
+    }
+
+    #[test]
+    fn new_tab_worker_removes_only_the_verified_exited_anchor() {
+        let hub = RexHub::test_offline(|_| {});
+        for revision in [31, 75] {
+            for change in [Change::None, Change::WrongAnchor, Change::ThirdPane, Change::Revived, Change::Foreground] {
+                hub.rt.block_on(async {
+                    let (ctrl, mut wire) = hub.test_requests_at(Some(revision)).await;
+                    let view = serde_json::from_value(json!({"session_id":"s","revision":1,"active_window_id":"old","windows":[tab("old", &["shell"])]})).unwrap();
+                    let (reply, _keep) = tokio::sync::oneshot::channel();
+                    let request = Request { pin: Pin::new(&view), connection: ctrl.clone(), edit: Edit::MoveToNewTab, options: None, remote: None, permit: None, reply };
+                    let mut moved = false;
+                    let mut closed = false;
+                    let mut focused = false;
+                    let work = request.move_to_new_tab(&ctrl, "shell");
+                    tokio::pin!(work);
+                    let result = tokio::time::timeout(Duration::from_secs(3), async {
+                        loop {
+                            let (rpc, send) = tokio::select! {
+                                result = &mut work => break result,
+                                Some(rpc) = wire.recv() => rpc,
+                            };
+                            let p = &rpc["payload"];
+                            assert_eq!(p["session_id"], "s");
+                            let result = match rpc["method"].as_str().unwrap() {
+                                "session.new_window" => {
+                                    assert_eq!(p["focus"], false);
+                                    assert_eq!(p["layout"]["block"]["options"]["command"], json!(["/bin/true"]));
+                                    json!({"window_id":"new","block_ids":["anchor"],"revision":2})
+                                }
+                                "com.superlogical.terminal.process" => {
+                                    assert_eq!(p["block_id"], "anchor");
+                                    let mut process = json!({"last_exit":{"exit_code":0}});
+                                    if moved && change == Change::Revived {
+                                        process["child"] = json!({"pid":24,"name":"busy"});
+                                    }
+                                    if moved && change == Change::Foreground {
+                                        process["foreground"] = json!({"pid":25,"name":"current"});
+                                    }
+                                    process
+                                }
+                                "session.view" if !moved => {
+                                    let anchor = if change == Change::WrongAnchor { "replacement" } else { "anchor" };
+                                    json!({"session_id":"s","revision":2,"active_window_id":"old",
+                                        "windows":[tab("old",&["shell"]),tab("new",&[anchor])]})
+                                }
+                                "session.move_block" => {
+                                    assert!(!moved);
+                                    assert_eq!(p["block_id"], "shell");
+                                    assert_eq!(p["anchor_block_id"], "anchor");
+                                    moved = true;
+                                    json!({"revision":3})
+                                }
+                                "session.view" => {
+                                    let mut panes = vec!["anchor", "shell"];
+                                    if change == Change::ThirdPane {
+                                        panes.push("incoming");
+                                    }
+                                    json!({"session_id":"s","revision":3,"active_window_id":"new","windows":[tab("new",&panes)]})
+                                }
+                                "block.close" => {
+                                    assert_eq!(change, Change::None);
+                                    assert!(moved && !closed);
+                                    assert_eq!(p["block_id"], "anchor");
+                                    assert!(p.get("window_id").is_none());
+                                    closed = true;
+                                    json!({"revision":4})
+                                }
+                                "session.focus_block" => {
+                                    assert!(closed);
+                                    assert_eq!(p["block_id"], "shell");
+                                    focused = true;
+                                    json!({"revision":5})
+                                }
+                                other => panic!("unexpected method {other}"),
+                            };
+                            send.send(result).unwrap();
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!(moved, change != Change::WrongAnchor);
+                    assert_eq!(closed, change == Change::None);
+                    assert_eq!(focused, closed);
+                    assert_eq!(result.is_ok(), closed);
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_rejects_the_old_picker_and_requests_only_the_explicit_tab_on_the_new_connection() {
+        let hub = RexHub::test_offline(|_| {});
+        hub.rt.block_on(async {
+            let (old, _stale) = hub.test_requests_at(Some(31)).await;
+            let (new, mut wire) = hub.test_requests_at(Some(31)).await;
+            let tab = |id: &str, block: &str| json!({"window_id":id,"layers":[{"layer_id":id,"kind":"tiled","blocks":[{"block_id":block}]}]});
+            let view: SessionView = serde_json::from_value(json!({"session_id":"s","revision":2,"active_window_id":"active",
+                "windows":[tab("active","other"),tab("pinned","mine")]}))
+            .unwrap();
+            let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+            let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), view.clone())]));
+            host.control = Some(new.clone());
+            host.window_tx = Some(tx);
+            hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+
+            assert!(hub.reveal_workspace("lab", &old, &view, "pinned", None).await.is_err());
+            assert!(queue.try_recv().is_err());
+            hub.request_presented("lab", "s", "active", &old);
+            hub.request_presented("lab", "s", "missing", &new);
+            hub.request_presented("lab", "s", "pinned", &new);
+            let (claim, reply) = tokio::time::timeout(Duration::from_secs(3), wire.recv()).await.unwrap().unwrap();
+            assert_eq!(claim["method"], "session.own_block");
+            assert_eq!(claim["payload"]["block_ids"], json!(["mine"]));
+            assert_eq!(claim["payload"]["mode"], "request");
+            reply.send(json!({})).unwrap();
+        });
+    }
+
+    #[test]
+    fn confirmed_empty_session_close_refuses_new_tabs_and_detached_programs() {
+        let hub = RexHub::test_offline(|_| {});
+        for change in ["detached", "opened", "empty"] {
+            hub.rt.block_on(async {
+                let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                let session = SessionView { session_id: "s".into(), revision: 7, ..Default::default() };
+                let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), session.clone())]));
+                let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+                let answer = hub.close_empty_session("lab", &session, &ctrl);
+                let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+                let server = async {
+                    let (call, reply) = wire.recv().await.unwrap();
+                    assert_eq!(call["method"], "session.list_blocks");
+                    if change == "detached" {
+                        reply.send(json!({"blocks":[{"block_id":"tunnel","placement":"detached"}]})).unwrap();
+                        return;
+                    }
+                    reply.send(json!({"blocks":[]})).unwrap();
+                    let (call, reply) = wire.recv().await.unwrap();
+                    assert_eq!(call["method"], "session.view");
+                    if change == "opened" {
+                        reply.send(json!({"session_id":"s","revision":8,"windows":[{"window_id":"new"}]})).unwrap();
+                        return;
+                    }
+                    reply.send(json!(session)).unwrap();
+                    let (call, reply) = wire.recv().await.unwrap();
+                    assert_eq!(call["method"], "session.destroy");
+                    assert_eq!(call["payload"]["session_id"], "s");
+                    assert_eq!(call["payload"]["undoable"], true);
+                    reply.send(json!({})).unwrap();
+                };
+                let endpoint = RexEndpoint::Unix(PathBuf::new());
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    tokio::join!(job.run(&hub.inner, "lab", &ctrl, &endpoint), server);
+                })
+                .await
+                .unwrap();
+                assert_eq!(answer.await.is_ok(), change == "empty");
+                assert!(wire.try_recv().is_err());
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_session_is_presented_only_after_its_ordered_creation_event_on_the_same_connection() {
+        let hub = RexHub::test_offline(|notice| {
+            if matches!(notice, HubNotice::StateChanged) {
+                workspace::HOST_CHANGED.notify_waiters();
+            }
+        });
+        for change in ["created", "disconnected", "reconnected", "closed"] {
+            hub.rt.block_on(async {
+                let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                let (tx, mut pending) = tokio::sync::mpsc::unbounded_channel();
+                let mut host = HostRuntime::test_connected("lab", HashMap::new());
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+                let reply = hub.automation_create("lab", &ctrl, None, Some("Draft".into()), None, None);
+                let HostWindowOp::Create(job) = pending.try_recv().unwrap() else { panic!() };
+                let view: SessionView = serde_json::from_value(json!({"session_id":"s","label":"Draft","revision":1,
+                    "active_window_id":"w","windows":[{"window_id":"w"}]}))
+                .unwrap();
+                let server = async {
+                    let (create, answer) = wire.recv().await.unwrap();
+                    assert_eq!(create["method"], "session.create");
+                    answer.send(json!({"session_id":"s","initial_windows":[{"window_id":"w"}]})).unwrap();
+                    let (attach, answer) = wire.recv().await.unwrap();
+                    assert_eq!(attach["method"], "session.attach");
+                    answer.send(json!({"client_id":"local","view":view})).unwrap();
+                };
+                let endpoint = RexEndpoint::Unix(PathBuf::new());
+                // Both RPCs completed before SessionCreated reached the event loop.
+                // The worker is available for the next request.
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    tokio::join!(job.run(&hub.inner, "lab", &ctrl, &endpoint), server);
+                })
+                .await
+                .unwrap();
+                tokio::pin!(reply);
+                tokio::select! {
+                    biased;
+                    response = &mut reply => panic!("The workspace replied before the new session was visible: {response:?}"),
+                    _ = std::future::ready(()) => {}
+                }
+                let replacement = if change == "reconnected" { Some(hub.test_requests_at(Some(31)).await) } else { None };
+                {
+                    let mut state = hub.state.lock().unwrap();
+                    let server = state.hosts.get_mut("lab").unwrap();
+                    assert!(server.sessions.is_empty());
+                    if change != "disconnected" {
+                        server.session_summaries.push(SessionSummary { session_id: "s".into(), label: "Draft".into() });
+                        assert!(install_view(&mut server.session_summaries, &mut server.sessions, view));
+                        // A fresh bootstrap can show the same IDs before
+                        // the waiting caller runs. That connection cannot
+                        // answer for the one that created the session.
+                        if let Some((new, _)) = &replacement {
+                            server.control = Some(new.clone());
+                        }
+                    } else {
+                        server.control = None;
+                    }
+                }
+                if change == "closed" {
+                    // The command loop can stop before the hub notices.
+                    ctrl.close();
+                    tokio::time::timeout(Duration::from_secs(3), ctrl.disconnected()).await.unwrap();
+                } else {
+                    (hub.notify)(HubNotice::StateChanged);
+                }
+                let result = tokio::time::timeout(Duration::from_secs(3), &mut reply).await.unwrap();
+                if change == "created" {
+                    assert_eq!(result.unwrap().active_window_id.as_deref(), Some("w"));
+                } else {
+                    let reason = if change == "reconnected" { change } else { "disconnected" };
+                    assert!(result.unwrap_err().contains(reason));
+                }
+                assert!(wire.try_recv().is_err());
+            });
+        }
+    }
+
+    #[test]
+    fn a_queued_creation_cannot_start_after_the_caller_disconnects() {
+        let hub = RexHub::test_offline(|_| {});
+        hub.rt.block_on(async {
+            let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+            let (tx, mut pending) = tokio::sync::mpsc::unbounded_channel();
+            let mut host = HostRuntime::test_connected("lab", HashMap::new());
+            host.control = Some(ctrl.clone());
+            host.window_tx = Some(tx);
+            host.is_local = false;
+            hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+            let (permit, caller) = Permit::test(Instant::now() + Duration::from_secs(30));
+            let answer = hub.automation_create_until("lab", &ctrl, None, None, None, Some("requested".into()), Some(permit));
+            let HostWindowOp::Create(job) = pending.try_recv().unwrap() else { panic!() };
+            caller.cancel();
+            let endpoint = RexEndpoint::Unix(PathBuf::new());
+            tokio::time::timeout(Duration::from_secs(3), job.run(&hub.inner, "lab", &ctrl, &endpoint)).await.unwrap();
+            assert!(answer.await.unwrap_err().contains("disconnected"));
+            assert!(wire.try_recv().is_err());
+        });
+    }
+
+    #[test]
+    fn an_arrange_dialog_cannot_act_on_a_split_reused_by_another_client() {
+        let hub = RexHub::test_offline(|_| {});
+        for mode in ["swap", "split"] {
+            hub.rt.block_on(async {
+                let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                let view: SessionView = serde_json::from_value(json!({"session_id":"s","revision":4,"active_window_id":"t",
+                    "windows":[{"window_id":"t","focused_block_id":"a","layers":[{"kind":"tiled","layer_id":"l",
+                    "blocks":[{"block_id":"a"},{"block_id":"b"}],"layout":{"split":{"split_id":"group",
+                    "direction":"horizontal","ratio":0.5,"before":{"block_id":"a"},"after":{"block_id":"b"}}}}]}]}))
+                .unwrap();
+                let (tx, mut pending) = tokio::sync::mpsc::unbounded_channel();
+                let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), view.clone())]));
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                host.is_local = false;
+                hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+                let (send, receive) = tokio::sync::oneshot::channel();
+                let response = hub.workspace_submit("lab", &view, Submission::Arrange(receive), None);
+                assert!(pending.try_recv().is_err());
+                let args = if mode == "split" { json!({"mode":"split","anchor_id":"group","direction":"down"}) } else { json!({"mode":"swap","block_id":"b"}) };
+                let plan = workspace::Arrangement::capture(&view, &args).unwrap();
+                send.send(Edit::Arrange(Box::new(plan))).unwrap();
+                let worker = async {
+                    let HostWindowOp::Workspace(job) = pending.recv().await.unwrap() else { panic!() };
+                    let endpoint = RexEndpoint::Unix(PathBuf::new());
+                    job.run(&hub.inner, "lab", &ctrl, &endpoint).await;
+                };
+                let server = async {
+                    let (call, reply) = wire.recv().await.unwrap();
+                    assert_eq!(call["method"], "session.view");
+                    let mut current = json!(view);
+                    current["revision"] = json!(5);
+                    current["windows"][0]["layers"][0]["layout"]["split"]["direction"] = json!("vertical");
+                    reply.send(current).unwrap();
+                };
+                let (result, (), ()) = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(response, worker, server) }).await.unwrap();
+                assert!(result.unwrap_err().contains("layout changed"));
+                assert!(wire.try_recv().is_err());
+            });
+        }
+    }
+
+    #[test]
+    fn a_rename_rechecks_the_label_and_deadline_before_writing_and_finishes_after_admission() {
+        let hub = RexHub::test_offline(|_| {});
+        for when in ["changed", "before", "after"] {
+            hub.rt.block_on(async {
+                let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                let view = SessionView { session_id: "s".into(), revision: 1, label: "Original".into(), ..Default::default() };
+                let (tx, mut pending) = tokio::sync::mpsc::unbounded_channel();
+                let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), view.clone())]));
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+                let (permit, caller) = Permit::test(Instant::now() + Duration::from_secs(30));
+                let edit = Edit::Rename { target: workspace::Label::Session, before: view.label.clone(), name: "New".into() };
+                let answer = hub.submit_on("lab", &view, Submission::Now(edit), None, Some(&ctrl), Some(permit));
+                let HostWindowOp::Workspace(job) = pending.try_recv().unwrap() else { panic!() };
+                let server = async {
+                    let (call, reply) = wire.recv().await.unwrap();
+                    assert_eq!(call["method"], "session.view");
+                    if when == "changed" {
+                        reply.send(json!({"session_id":"s","label":"Another name","revision":2})).unwrap();
+                        return;
+                    }
+                    if when == "before" {
+                        caller.cancel();
+                    }
+                    reply.send(json!(view)).unwrap();
+                    if when == "after" {
+                        let (call, reply) = wire.recv().await.unwrap();
+                        assert_eq!(call["method"], "session.set_label");
+                        assert_eq!(call["payload"]["session_id"], "s");
+                        assert_eq!(call["payload"]["label"], "New");
+                        caller.cancel();
+                        reply.send(json!({"revision":2})).unwrap();
+                        let (refresh, reply) = wire.recv().await.unwrap();
+                        assert_eq!(refresh["method"], "session.view");
+                        reply.send(json!({"session_id":"s","revision":2,"label":"New"})).unwrap();
+                    }
+                };
+                let endpoint = RexEndpoint::Unix(PathBuf::new());
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    tokio::join!(job.run(&hub.inner, "lab", &ctrl, &endpoint), server);
+                })
+                .await
+                .unwrap();
+                assert_eq!(answer.await.is_ok(), when == "after");
+                assert!(wire.try_recv().is_err());
+            });
+        }
+    }
+}

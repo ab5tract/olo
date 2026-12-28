@@ -1,0 +1,277 @@
+use super::*;
+use crate::settings::PADDING;
+use olo_rex_term::settings::TermChoices;
+use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt};
+
+const SIZE: &str = "client.setting.terminal.typography.size";
+const SCHEME: &str = "client.setting.interface.appearance.scheme";
+const TABS: &str = "client.setting.interface.toolbar.layout";
+const BLOCKED: &str = "client.setting.notifications.activity.status_blocked";
+const IDLE: &str = "client.setting.notifications.activity.idle_in_activity";
+const LIGHT: &str = "client.setting.themes.light.palette";
+
+#[test]
+fn every_setting_has_a_unique_id_and_validates_its_arguments() {
+    let mut ids = HashSet::new();
+    for s in SETTINGS {
+        assert!(s.id.starts_with(PREFIX) && ids.insert(s.id));
+        let schema = spec(s.id).unwrap();
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        let old = s.default_value();
+        assert!(s.proposed(&old, &json!({"unrelated":true})).is_err());
+        assert!(s.proposed(&old, &json!({"value":null})).is_err());
+        assert!(s.proposed(&old, &json!([true])).is_err());
+        match s.kind {
+            Kind::Switch(v) => {
+                assert_eq!(s.proposed(&old, &json!({})).unwrap(), !v);
+                assert_eq!(s.proposed(&old, &json!({"value":v})).unwrap(), v);
+            }
+            Kind::Choice(_, options) => {
+                assert_eq!(schema["properties"]["value"]["enum"], json!(options));
+                for (i, option) in options.iter().enumerate() {
+                    assert_eq!(s.proposed(&json!(option), &json!({})).unwrap(), options[(i + 1) % options.len()]);
+                    assert_eq!(s.proposed(&old, &json!({"value":option})).unwrap(), *option);
+                }
+                assert!(s.proposed(&old, &json!({"value":"unknown"})).is_err());
+            }
+            Kind::Text(_) => {
+                assert_eq!(schema["required"], json!(["value"]));
+                assert!(s.proposed(&old, &json!({})).is_err());
+                assert_eq!(s.proposed(&old, &json!({"value":old})).unwrap(), old);
+                assert!(s.proposed(&old, &json!({"value":"bad\nvalue"})).is_err());
+            }
+            Kind::Number(_, min, max, _) => {
+                assert_eq!(schema["minProperties"], 1);
+                assert!(s.proposed(&old, &json!({})).is_err());
+                assert!(s.proposed(&old, &json!({"increase":1.25})).is_err());
+                assert!(s.proposed(&old, &json!({"reset":1})).is_err());
+                assert_eq!(s.proposed(&old, &json!({"increase":u64::MAX})).unwrap(), max);
+                assert_eq!(s.proposed(&old, &json!({"decrease":u64::MAX})).unwrap(), min);
+                assert_eq!(s.proposed(&json!(max), &json!({"reset":true})).unwrap(), old);
+            }
+            Kind::Status(_) => {
+                let off = s.proposed(&old, &json!({"value":false})).unwrap();
+                let full = s.proposed(&off, &json!({})).unwrap();
+                for name in ["notifications", "sound", "tabs", "dock_badge"] {
+                    assert_eq!(full[name], true);
+                    assert_eq!(off[name], false);
+                }
+                assert_eq!(s.proposed(&full, &json!({})).unwrap(), off);
+                assert!(s.proposed(&old, &json!({"sound_name":"unknown"})).is_err());
+            }
+        }
+    }
+    assert_eq!(ids.len(), 88);
+    assert!(spec("client.setting.unknown").is_none());
+}
+
+#[test]
+fn first_launch_copies_old_choices_without_rewriting_the_native_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let native = root.path().join("rex.json");
+    let profile = root.path().join("other");
+    let copy = profile.join("rex.json");
+    let old = r#"{"toolbar_layout":"RightSidebar","pane_header_behavior":"Hover","font_size":13.5,
+        "carried_to_preferences":true,"carried_look_to_preferences":true,"host_helper":false,"keymap_overrides":[],
+        "saved_hosts":[{"id":"dev","label":"Build","endpoint":"ssh://dev"}],"host_policies":{"dev":{"allow_ui_remote_control":true}}}"#;
+    fs::write(&native, old).unwrap();
+    let mut native_settings = Settings::read_profile(&copy, Some(&native));
+    assert_eq!(fs::read_to_string(&native).unwrap(), old);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), old);
+    let mut model = SettingsModel::load(&profile, &native_settings).unwrap();
+    assert!(model.right_tabs());
+    assert_eq!(model.read("client.setting.interface.panes.headers"), Some(json!("on_hover")));
+    model.apply(SIZE, &json!({"increase":2})).unwrap();
+    model.toggle_tabs().unwrap();
+    model.save(&profile).unwrap();
+    assert_eq!(fs::metadata(profile.join("preferences.json")).unwrap().permissions().mode() & 0o777, 0o600);
+    fs::write(&native, "{}").unwrap();
+    assert_eq!(Settings::read_profile(&copy, Some(&native)).font_size, 13.5);
+    let mut reopened = SettingsModel::load(&profile, &Settings::default()).unwrap();
+    reopened.toggle_tabs().unwrap();
+    assert!(reopened.right_tabs());
+    reopened.apply_to(&mut native_settings);
+    assert_eq!(native_settings.font_size, 15.5);
+    assert!(native_settings.carried_to_preferences && native_settings.carried_look_to_preferences);
+    assert!(!native_settings.host_helper);
+    assert_eq!(native_settings.saved_hosts[0].id, "dev");
+    assert!(native_settings.host_policies.is_empty());
+    assert!(!native_settings.policy_for_host("dev", false).allow_ui_remote_control);
+    assert_eq!(fs::read_to_string(&native).unwrap(), "{}");
+}
+
+#[test]
+fn defaults_and_revert_touch_only_the_requested_section() {
+    let mut native = Settings { font_size: 16., ..Default::default() };
+    native.host_policies.insert("dev".into(), super::super::HostBridgePolicy { allow_open_url: true, ..Default::default() });
+    native.notices.minded_subagents = true;
+    let mut model = SettingsModel::from_native(&native);
+    model.apply(SCHEME, &json!({"value":"dark"})).unwrap();
+    model.apply(SIZE, &json!({"value":25})).unwrap();
+    model.apply(BLOCKED, &json!({"notifications":false,"tabs":true})).unwrap();
+    model.apply(IDLE, &json!({})).unwrap();
+    model.apply_to(&mut native);
+    assert!(native.activity_include_idle && !native.notices.blocked && native.notices.minded_subagents);
+    model.defaults("terminal.typography").unwrap();
+    assert_eq!(model.read(SIZE), Some(json!(TEXT_SIZE)));
+    model.revert(SIZE).unwrap();
+    assert_eq!(model.read(SIZE), Some(json!(16.)));
+    assert_eq!(model.read(SCHEME), Some(json!("dark")));
+    model.revert("Notifications").unwrap();
+    model.apply_to(&mut native);
+    assert!(native.notices.blocked && native.notices.minded_subagents && !native.activity_include_idle);
+    assert!(native.policy_for_host("dev", false).allow_open_url);
+    assert!(!native.policy_for_host("dev", false).allow_ui_remote_control);
+    model.begin_edit();
+    model.defaults("all").unwrap();
+    model.revert("interface").unwrap();
+    assert_eq!(model.read(SCHEME), Some(json!("dark")));
+    assert!(model.defaults("term").is_err());
+}
+
+#[test]
+fn keyboard_and_layout_options_commit_together_or_stay_unchanged() {
+    let mut native = Settings::default();
+    let mut model = SettingsModel::from_native(&native);
+    for (key, value) in [
+        ("terminal.typography.font", json!("Monospace")),
+        ("terminal.typography.line_height", json!(1.2)),
+        ("terminal.advanced_fonts.character_spacing", json!("2")),
+        ("interface.pane_padding.horizontal", json!(12)),
+    ] {
+        model.apply(&format!("{PREFIX}{key}"), &json!({"value":value})).unwrap();
+    }
+    let before = model.choices.clone();
+    assert!(model.apply(TABS, &json!({"value":"below"})).is_err());
+    assert!(model.apply("client.setting.terminal.advanced_fonts.character_spacing", &json!({"value":"NaN"})).is_err());
+    assert!(model.apply("client.setting.terminal.colors.display_p3", &json!({"value":3})).is_err());
+    assert_eq!(before, model.choices);
+    model.apply_to(&mut native);
+    assert_eq!(native.font_family(), Some("Monospace"));
+    assert_eq!(native.line_height(), 1.2);
+    assert_eq!(native.char_spacing(), 2.);
+    assert_eq!(native.padding(), (12., PADDING.1));
+    assert_eq!(model.workspace(), WorkspaceSettings::default());
+    model.apply("client.setting.interface.undo_close.confirm", &json!({"value":"always"})).unwrap();
+    assert_eq!(model.workspace().confirm, Confirm::Always);
+}
+
+#[test]
+fn cursor_effects_respect_motion_and_stay_scoped_to_the_client_profile() {
+    use olo_rex_term::settings::CursorEffect;
+    let native = Settings::default();
+    let mut model = SettingsModel::from_native(&native);
+    let shader = "client.setting.terminal.cursor.shader";
+    model.apply("client.setting.terminal.cursor.shaders", &json!({"value":true})).unwrap();
+    assert!(model.cursor_effect().is_none());
+    model.apply("client.setting.interface.animation.style", &json!({"value":"natural"})).unwrap();
+    for name in setting(shader).unwrap().choices() {
+        model.apply(shader, &json!({"value":name})).unwrap();
+        assert!(model.cursor_effect().is_some(), "{name}");
+    }
+    assert!(model.apply(shader, &json!({"value":"custom"})).is_err());
+    model.apply(shader, &json!({"value":"blaze_no_trail"})).unwrap();
+    model.apply("client.setting.terminal.colors.display_p3", &json!({"value":true})).unwrap();
+    model.apply("client.setting.terminal.resizing.smooth", &json!({"value":true})).unwrap();
+    let mut active = native.clone();
+    model.apply_to(&mut active);
+    let style = active.pane_style();
+    assert_eq!(style.cursor_effect, Some((CursorEffect::BlazeNoTrail, std::time::Duration::from_millis(200))));
+    assert!(style.display_p3 && style.smooth_resize);
+    assert!(!native.pane_style().display_p3 && !native.pane_style().smooth_resize);
+    model.defaults("terminal").unwrap();
+    model.apply_to(&mut active);
+    assert_eq!(active.pane_style().cursor_effect, None);
+}
+
+#[test]
+fn restoring_a_palette_with_the_same_name_still_refreshes_open_panes() {
+    let mut model = SettingsModel::from_native(&Settings::default());
+    let setting = setting(LIGHT).unwrap();
+    let mut colors = olo_rex_vt::TerminalTheme::default();
+    colors.name = model.text(LIGHT).into();
+    model.choices.palettes.insert(LIGHT.into(), colors.clone());
+    model.begin_edit();
+    assert!(!model.at_default(setting));
+    assert_eq!(model.defaults(LIGHT).unwrap(), vec![Effect::Palette]);
+    assert!(model.at_default(setting));
+    assert_eq!(model.revert(LIGHT).unwrap(), vec![Effect::Palette]);
+    assert_eq!(model.choices.palettes[LIGHT], colors);
+    assert!(!model.changed(LIGHT));
+}
+
+#[test]
+fn platform_choices_are_a_subset_of_the_reference_contract() {
+    let id = "client.setting.remote_hosts.ssh.agent";
+    let setting = setting(id).unwrap();
+    assert_eq!(setting.choices(), &["system", "custom"]);
+    let mut model = SettingsModel::from_native(&Settings::default());
+    let socket = "client.setting.remote_hosts.ssh.custom_path";
+    assert!(model.apply(id, &json!({"value":"custom"})).is_err());
+    assert!(model.apply(socket, &json!({"value":"relative.sock"})).is_err());
+    model.apply(socket, &json!({"value":"/example/agent.sock"})).unwrap();
+    for value in setting.choices() {
+        model.apply(id, &json!({"value":value})).unwrap();
+        assert_eq!(model.ssh_agent().0, *value);
+    }
+    assert!(model.apply(id, &json!({"value":"secretive"})).is_err());
+    assert_eq!(model.ssh_agent().0, "custom");
+    assert!(model.apply(socket, &json!({"value":""})).is_err());
+    assert!(model.defaults(socket).is_err());
+    assert_eq!(model.ssh_agent().1, Some(std::path::Path::new("/example/agent.sock")));
+    model.defaults("remote_hosts.ssh").unwrap();
+    assert_eq!(model.ssh_agent(), ("system", None));
+}
+
+#[test]
+fn smoothing_and_synthesis_are_scoped_to_the_alternate_profile() {
+    let native = Settings::default();
+    let mut alternate = native.clone();
+    let mut model = SettingsModel::from_native(&native);
+    model.apply("client.setting.terminal.advanced_fonts.synthesize", &json!({"value":true})).unwrap();
+    model.apply("client.setting.terminal.advanced_fonts.smoothing", &json!({"value":false})).unwrap();
+    model.apply_to(&mut alternate);
+    assert!(alternate.pane_style().synthesize && !alternate.pane_style().smoothing);
+    assert!(!native.pane_style().synthesize && native.pane_style().smoothing);
+    model.revert("terminal.advanced_fonts").unwrap();
+    model.apply_to(&mut alternate);
+    assert!(alternate.pane_style().smoothing);
+}
+
+#[test]
+fn invalid_or_newer_profiles_are_never_replaced() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("preferences.json");
+    for bytes in ["{", r#"{"version":99,"choices":{"values":{}}}"#, r#"{"version":1,"choices":{"values":{"client.setting.terminal.typography.size":"large"}}}"#] {
+        fs::write(&path, bytes).unwrap();
+        assert!(SettingsModel::load(root.path(), &Settings::default()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn theme_edits_preview_revert_and_survive_without_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    let native = Settings::default();
+    let mut model = SettingsModel::from_native(&native);
+    let path = root.path().join("Day");
+    fs::write(&path, "background = #ffffff\nforeground = #111111\npalette = 41=#ff0011").unwrap();
+    model.import_theme(&path).unwrap();
+    let light = olo_theme::Palette::light();
+    let original = model.preview(&native, &light);
+    assert_eq!(original.palette[41], olo_rex_vt::Rgb::new(255, 0, 17));
+    assert!(original.extended_palette);
+    model.begin_edit();
+    model.apply(LIGHT, &json!({"value":"1=#aabbcc"})).unwrap();
+    assert_eq!(model.preview(&native, &light).palette[1], olo_rex_vt::Rgb::new(170, 187, 204));
+    model.revert("themes.light").unwrap();
+    assert_eq!(model.preview(&native, &light), original);
+    fs::write(&path, "not a theme").unwrap();
+    assert!(model.import_theme(&path).is_err());
+    assert_eq!(model.preview(&native, &light), original);
+    model.save(root.path()).unwrap();
+    fs::remove_file(path).unwrap();
+    let restored = SettingsModel::load(root.path(), &native).unwrap();
+    assert_eq!(restored.preview(&native, &light), original);
+}

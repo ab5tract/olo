@@ -5358,7 +5358,7 @@ pub fn conn_state_to_rex(s: &HostConnState) -> (RexHostConn, Option<String>) {
 
 /// Default socket and state file paths (from `olo_screen_pane::paths`).
 pub fn default_paths() -> (PathBuf, PathBuf) {
-    (screen_paths::rex_screens_socket(), screen_paths::rex_screens_state_path())
+    (crate::alternate::endpoint(screen_paths::rex_screens_socket()), crate::alternate::endpoint(screen_paths::rex_screens_state_path()))
 }
 
 /// Isolated paths for demo mode (`OLO_REX_DEMO=1`): requires a non-empty

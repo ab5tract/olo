@@ -1,0 +1,446 @@
+//! File providers exchange one tar stream. Only plain files and directories
+//! cross the boundary. Rebuild headers before relaying a remote archive.
+use super::*;
+use super::{preview::Stamp, upload};
+use olo_rex_client::{BytesDataStream, RexStream};
+use std::os::unix::fs::MetadataExt as _;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+pub(super) type Stream = BytesDataStream<RexStream>;
+const MAX_ENTRIES: usize = 100_000;
+const MAX_NAMES: usize = 16 << 20;
+const BLOCK: usize = 512;
+const END: [u8; BLOCK * 2] = [0; BLOCK * 2];
+const INVALID: &str = "The file archive is incomplete or invalid.";
+const CHANGED_FILE: &str = "A selected file or folder changed during the transfer.";
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Count {
+    pub entries: usize,
+    pub size: u64,
+}
+
+impl Count {
+    fn include(&mut self, bytes: u64) -> Result<(), String> {
+        self.entries += 1;
+        self.size = self.size.checked_add(bytes).ok_or(INVALID)?;
+        if self.entries > MAX_ENTRIES {
+            return Err("This folder contains too many entries to transfer.".into());
+        }
+        Ok(())
+    }
+}
+
+fn safe_name(name: &str) -> bool {
+    name.len() <= 4096 && !name.contains('\\') && name.split('/').all(leaf)
+}
+
+fn header(name: &str, dir: bool, size: u64) -> Result<tar::Header, String> {
+    if !safe_name(name) {
+        return Err(INVALID.into());
+    }
+    let mut h = tar::Header::new_ustar();
+    h.set_entry_type(if dir { tar::EntryType::Directory } else { tar::EntryType::Regular });
+    h.set_size(size);
+    h.set_mode(if dir { 0o700 } else { 0o600 });
+    h.set_path(name).map_err(message)?;
+    h.set_cksum();
+    Ok(h)
+}
+
+// Long and non-ASCII paths need a POSIX extended header. Ignore timestamps
+// when receiving a file, and never restore ownership or extended attributes.
+fn wire_header(name: &str, directory: bool, size: u64) -> Result<Vec<u8>, String> {
+    if !safe_name(name) {
+        return Err(INVALID.into());
+    }
+    if name.is_ascii()
+        && let Ok(h) = header(name, directory, size)
+    {
+        return Ok(h.as_bytes().to_vec());
+    }
+    let body = format!(" path={name}\n");
+    let mut length = body.len() + 1;
+    while length != body.len() + length.to_string().len() {
+        length = body.len() + length.to_string().len();
+    }
+    let record = format!("{length}{body}");
+    let mut ext = header("PaxHeaders/path", false, length as u64)?;
+    ext.set_entry_type(tar::EntryType::XHeader);
+    ext.set_cksum();
+    let mut bytes = ext.as_bytes().to_vec();
+    bytes.extend_from_slice(record.as_bytes());
+    bytes.extend_from_slice(&END[..padding(length as u64)]);
+    bytes.extend_from_slice(header("entry", directory, size)?.as_bytes());
+    Ok(bytes)
+}
+
+fn extended_path(mut records: &[u8]) -> Result<Option<String>, String> {
+    let mut name = None;
+    while !records.is_empty() {
+        let boundary = records.iter().position(|&b| b == b' ').ok_or(INVALID)?;
+        let n = std::str::from_utf8(&records[..boundary]).map_err(message)?.parse::<usize>().map_err(message)?;
+        let field = records.get(boundary + 1..n).and_then(|s| s.strip_suffix(b"\n")).ok_or(INVALID)?;
+        let (key, value) = std::str::from_utf8(field).map_err(message)?.split_once('=').ok_or(INVALID)?;
+        match key {
+            "path" if name.is_none() && safe_name(value.trim_end_matches('/')) => name = Some(value.to_owned()),
+            "mtime" | "atime" | "ctime" | "uid" | "gid" | "uname" | "gname" => {}
+            _ => return Err(INVALID.into()),
+        }
+        records = &records[n..];
+    }
+    Ok(name)
+}
+
+fn padding(size: u64) -> usize {
+    ((BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64) as usize
+}
+
+struct Member {
+    path: PathBuf,
+    name: String,
+    file: Option<Stamp>,
+    identity: (u64, u64, i64, i64),
+}
+
+fn identity(m: &std::fs::Metadata) -> (u64, u64, i64, i64) {
+    (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+}
+
+pub(super) struct Tree {
+    members: Vec<Member>,
+    pub count: Count,
+}
+
+impl Tree {
+    pub async fn collect(path: PathBuf) -> Result<Self, String> {
+        let name = path.file_name().and_then(|s| s.to_str()).filter(|s| leaf(s)).ok_or(INVALID)?.to_owned();
+        let mut names = name.len();
+        let mut work = vec![(path, name)];
+        let mut tree = Self { members: vec![], count: Count::default() };
+        while let Some((path, name)) = work.pop() {
+            let m = tokio::fs::symlink_metadata(&path).await.map_err(message)?;
+            let stamp = Stamp::of(&m);
+            if !m.is_dir() && stamp.is_none() {
+                return Err("Folders can contain only regular files and folders.".into());
+            }
+            let size = stamp.map_or(0, |s| s.size);
+            if !safe_name(&name) {
+                return Err(INVALID.into());
+            }
+            tree.count.include(size)?;
+            if m.is_dir() {
+                let mut dir = tokio::fs::read_dir(&path).await.map_err(message)?;
+                while let Some(child) = dir.next_entry().await.map_err(message)? {
+                    let next = child.file_name().into_string().map_err(|_| INVALID)?;
+                    let relative = format!("{name}/{next}");
+                    names = names.saturating_add(relative.len());
+                    if names > MAX_NAMES || work.len() + tree.members.len() >= MAX_ENTRIES || !leaf(&next) {
+                        return Err("This folder is too large or has unsupported file names.".into());
+                    }
+                    work.push((child.path(), relative));
+                }
+            }
+            tree.members.push(Member { path, name, file: stamp, identity: identity(&m) });
+        }
+        Ok(tree)
+    }
+
+    pub async fn send(&self, pane: &Pane, stream: &mut Stream) -> Result<(), String> {
+        let said = olo_kit::tr!("Uploading {}…", self.members[0].name);
+        let mut done = 0;
+        let mut last = Instant::now();
+        let mut buf = vec![0u8; 65536];
+        pane.progress(said.clone(), 0, self.count.size);
+        for member in &self.members {
+            let size = member.file.map_or(0, |s| s.size);
+            let h = wire_header(&member.name, member.file.is_none(), size)?;
+            stream.write_all(&h).await.map_err(message)?;
+            let Some(stamp) = member.file else { continue };
+            let mut file = upload::open(&member.path, stamp).await?;
+            let mut remaining = size;
+            while remaining > 0 {
+                let n = remaining.min(buf.len() as u64) as usize;
+                file.read_exact(&mut buf[..n]).await.map_err(message)?;
+                stream.write_all(&buf[..n]).await.map_err(message)?;
+                remaining -= n as u64;
+                done += n as u64;
+                if last.elapsed() >= Duration::from_millis(100) {
+                    pane.check()?;
+                    pane.progress(said.clone(), done, self.count.size);
+                    last = Instant::now();
+                }
+            }
+            if upload::inspect(&member.path).await? != stamp {
+                return Err(CHANGED_FILE.into());
+            }
+            stream.write_all(&END[..padding(size)]).await.map_err(message)?;
+        }
+        for member in &self.members {
+            if identity(&tokio::fs::symlink_metadata(&member.path).await.map_err(message)?) != member.identity {
+                return Err(CHANGED_FILE.into());
+            }
+        }
+        pane.check()?;
+        stream.write_all(&END).await.map_err(message)
+    }
+}
+
+pub(super) async fn send_data(stream: &mut Stream, name: &str, data: &[u8]) -> Result<(), String> {
+    let size = data.len() as u64;
+    let h = wire_header(name, false, size)?;
+    stream.write_all(&h).await.map_err(message)?;
+    stream.write_all(data).await.map_err(message)?;
+    stream.write_all(&END[..padding(size)]).await.map_err(message)?;
+    stream.write_all(&END).await.map_err(message)
+}
+
+pub(super) struct Expected<'a> {
+    pub name: &'a str,
+    pub directory: bool,
+    pub entries: Option<usize>,
+    pub size: Option<u64>,
+}
+
+pub(super) async fn receive(pane: &Pane, source: &Pane, stream: &mut Stream, want: Expected<'_>, stage: Option<&Path>, target: Option<&mut Stream>) -> Result<(), String> {
+    let (mut tx, mut rx) = tokio::io::duplex(65536);
+    let said = olo_kit::tr!("Downloading {} from {}…", want.name, source.label);
+    let announced = want.size.unwrap_or(0);
+    pane.progress(said.clone(), 0, announced);
+    let read = async {
+        while let Some(chunk) = stream.read_chunk_until_eof().await.map_err(message)? {
+            tx.write_all(&chunk).await.map_err(message)?;
+        }
+        stream.finish_transfer().await.map_err(message)?;
+        tx.shutdown().await.map_err(message)
+    };
+    let mut last = Instant::now();
+    let consume = unpack(&mut rx, want, stage, target, |count| {
+        if last.elapsed() >= Duration::from_millis(100) {
+            source.check()?;
+            pane.check()?;
+            pane.progress(said.clone(), count, announced);
+            last = Instant::now();
+        }
+        Ok(())
+    });
+    tokio::try_join!(read, consume)?;
+    source.check()?;
+    pane.check()
+}
+
+async fn unpack(
+    input: &mut (impl AsyncRead + Unpin),
+    want: Expected<'_>,
+    stage: Option<&Path>,
+    mut relay: Option<&mut Stream>,
+    mut check: impl FnMut(u64) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut seen = HashMap::new();
+    let mut count = Count::default();
+    let mut names = 0usize;
+    let mut buf = vec![0u8; 65536];
+    let mut raw = [0u8; BLOCK];
+    loop {
+        input.read_exact(&mut raw).await.map_err(message)?;
+        if raw == [0; BLOCK] {
+            input.read_exact(&mut raw).await.map_err(message)?;
+            if raw != [0; BLOCK] {
+                return Err(INVALID.into());
+            }
+            break;
+        }
+        let mut path = None;
+        if raw[156] == b'x' {
+            let ext = checked_header(&raw)?;
+            let len = usize::try_from(ext.size().map_err(message)?).map_err(message)?;
+            if len == 0 || len > buf.len() {
+                return Err(INVALID.into());
+            }
+            let padded = len + padding(len as u64);
+            input.read_exact(&mut buf[..padded]).await.map_err(message)?;
+            if buf[len..padded].iter().any(|&b| b != 0) {
+                return Err(INVALID.into());
+            }
+            path = extended_path(&buf[..len])?;
+            input.read_exact(&mut raw).await.map_err(message)?;
+        }
+        let (name, directory, bytes) = decode(&raw, path.as_deref())?;
+        names = names.saturating_add(name.len());
+        count.include(bytes)?;
+        let valid_parent = match name.rsplit_once('/') {
+            Some((parent, _)) => seen.get(parent) == Some(&true),
+            None => name == want.name && directory == want.directory,
+        };
+        if !valid_parent || names > MAX_NAMES || seen.insert(name.clone(), directory).is_some() || want.entries.is_some_and(|n| count.entries > n) || want.size.is_some_and(|n| count.size > n) {
+            return Err(INVALID.into());
+        }
+        let mut file = None;
+        if let Some(stage) = stage {
+            let path = stage.join(&name);
+            if directory {
+                let mut dir = tokio::fs::DirBuilder::new();
+                dir.mode(0o700).create(path).await.map_err(message)?;
+            } else {
+                file = Some(tokio::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).await.map_err(message)?);
+            }
+        }
+        if let Some(t) = &mut relay {
+            let h = wire_header(&name, directory, bytes)?;
+            t.write_all(&h).await.map_err(message)?;
+        }
+        let mut remaining = bytes;
+        while remaining > 0 {
+            let n = remaining.min(buf.len() as u64) as usize;
+            input.read_exact(&mut buf[..n]).await.map_err(message)?;
+            if let Some(file) = &mut file {
+                file.write_all(&buf[..n]).await.map_err(message)?;
+            }
+            if let Some(t) = &mut relay {
+                t.write_all(&buf[..n]).await.map_err(message)?;
+            }
+            remaining -= n as u64;
+            check(count.size - remaining)?;
+        }
+        if let Some(mut file) = file {
+            file.flush().await.map_err(message)?;
+        }
+        let pad = &mut buf[..padding(bytes)];
+        input.read_exact(pad).await.map_err(message)?;
+        if pad.iter().any(|&b| b != 0) {
+            return Err(INVALID.into());
+        }
+        if let Some(t) = &mut relay {
+            t.write_all(pad).await.map_err(message)?;
+        }
+        check(count.size)?;
+    }
+    let mut trailing = 0;
+    loop {
+        let n = input.read(&mut buf).await.map_err(message)?;
+        if n == 0 {
+            break;
+        }
+        trailing += n;
+        if trailing > 1 << 20 || buf[..n].iter().any(|&b| b != 0) {
+            return Err(INVALID.into());
+        }
+    }
+    if seen.is_empty() || !trailing.is_multiple_of(BLOCK) || want.entries.is_some_and(|n| count.entries != n) || want.size.is_some_and(|n| count.size != n) {
+        return Err(INVALID.into());
+    }
+    if let Some(t) = &mut relay {
+        t.write_all(&END).await.map_err(message)?;
+    }
+    Ok(())
+}
+
+fn checked_header(raw: &[u8; BLOCK]) -> Result<&tar::Header, String> {
+    let h = tar::Header::from_byte_slice(raw);
+    let sum = raw[..148].iter().chain(&raw[156..]).map(|&b| b as u32).sum::<u32>() + 8 * u32::from(b' ');
+    if h.cksum().map_err(message)? != sum {
+        return Err(INVALID.into());
+    }
+    Ok(h)
+}
+
+fn decode(raw: &[u8; BLOCK], path: Option<&str>) -> Result<(String, bool, u64), String> {
+    let h = checked_header(raw)?;
+    let bytes = h.size().map_err(message)?;
+    let ty = h.entry_type();
+    if !(ty.is_file() || ty.is_dir() && bytes == 0) {
+        return Err(INVALID.into());
+    }
+    let original = h.path_bytes();
+    let raw_name = match path {
+        Some(path) => path,
+        None => std::str::from_utf8(&original).map_err(message)?,
+    };
+    let name = if ty.is_dir() { raw_name.strip_suffix('/').unwrap_or(raw_name) } else { raw_name };
+    if !safe_name(name) {
+        return Err(INVALID.into());
+    }
+    Ok((name.to_owned(), ty.is_dir(), bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file() -> Vec<u8> {
+        let mut data = header("two words", false, 4).unwrap().as_bytes().to_vec();
+        data.extend_from_slice(b"data");
+        data.extend_from_slice(&END[..padding(4)]);
+        data.extend_from_slice(&END);
+        data
+    }
+
+    async fn read(data: &[u8], name: &str, root: Option<&Path>) -> Result<(), String> {
+        let expected = Expected { name, directory: false, entries: Some(1), size: Some(4) };
+        unpack(&mut &data[..], expected, root, None, |_| Ok(())).await
+    }
+
+    #[tokio::test]
+    async fn only_a_complete_named_root_can_be_published() {
+        let data = file();
+        let temp = tempfile::tempdir().unwrap();
+        read(&data, "two words", Some(temp.path())).await.unwrap();
+        let output = temp.path().join("two words");
+        assert_eq!(std::fs::read(&output).unwrap(), b"data");
+        assert_eq!(std::fs::metadata(&output).unwrap().mode() & 0o111, 0);
+        assert!(read(&data, "two words", Some(temp.path())).await.is_err(), "must not overwrite");
+        for n in [0, 511, 513, 1024, 1536, data.len() - 1] {
+            assert!(read(&data[..n], "two words", None).await.is_err(), "length {n}");
+        }
+        let mut bad = data.clone();
+        bad[0] ^= 1;
+        assert!(read(&bad, "two words", None).await.is_err());
+        bad = data.clone();
+        bad[516] = 1;
+        assert!(read(&bad, "two words", None).await.is_err());
+        assert!(read(&data, "another name", None).await.is_err());
+        assert!(read(&[&data[..1024], &data].concat(), "two words", None).await.is_err());
+        let expected = Expected { name: "two words", directory: false, entries: Some(1), size: Some(5) };
+        assert!(unpack(&mut &data[..], expected, None, None, |_| Ok(())).await.is_err());
+        let expected = Expected { name: "two words", directory: false, entries: Some(1), size: Some(4) };
+        assert!(unpack(&mut &data[..], expected, None, None, |_| Err(CHANGED.into())).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn names_in_extended_headers_preserve_unicode_and_stay_below_the_destination() {
+        let name = "站点照片🌲".repeat(12);
+        let mut bytes = wire_header(&name, false, 4).unwrap();
+        bytes.extend_from_slice(&file()[BLOCK..]);
+        read(&bytes, &name, None).await.unwrap();
+        assert!(extended_path(b"18 path=../escape\n").is_err());
+        assert!(extended_path(b"0 path=empty\n").is_err());
+        assert!(extended_path(b"13 path=name\n13 path=next\n").is_err());
+    }
+
+    #[tokio::test]
+    async fn duplicate_members_and_special_files_are_rejected() {
+        let mut wire = header("root", true, 0).unwrap().as_bytes().to_vec();
+        let child = header("root/child", false, 0).unwrap();
+        wire.extend_from_slice(child.as_bytes());
+        wire.extend_from_slice(child.as_bytes());
+        wire.extend_from_slice(&END);
+        let expected = Expected { name: "root", directory: true, entries: None, size: None };
+        assert!(unpack(&mut &wire[..], expected, None, None, |_| Ok(())).await.is_err());
+        for kind in [tar::EntryType::Symlink, tar::EntryType::Link, tar::EntryType::Fifo] {
+            let mut h = header("root", false, 0).unwrap();
+            h.set_entry_type(kind);
+            h.set_cksum();
+            assert!(decode(h.as_bytes(), None).is_err());
+        }
+        for name in ["../file", "/etc/file", "root/../file", "root/./file", "root//file", "root\\child", "root/a\nb"] {
+            assert!(!safe_name(name));
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("folder");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join("notes"), b"a").unwrap();
+        assert_eq!(Tree::collect(base.clone()).await.unwrap().count, Count { entries: 2, size: 1 });
+        std::os::unix::fs::symlink(base.join("notes"), base.join("alias")).unwrap();
+        assert!(Tree::collect(base).await.is_err());
+    }
+}

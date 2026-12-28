@@ -1,0 +1,36 @@
+// The first section opens with the editor. A section can combine command
+// groups and individual command IDs without copying the bindings.
+record CommandSection { heading: Text, include: List<Text> }
+
+// @id command-sections
+fn commandSections() -> List<CommandSection> for line rex.commands {
+    [
+        CommandSection(heading: "All Commands", include: ["all"]),
+        CommandSection(heading: "My Changes", include: ["custom"]),
+        CommandSection(heading: "With Shortcuts", include: ["bound"]),
+        CommandSection(heading: "Without Shortcuts", include: ["unbound"]),
+        CommandSection(heading: "Sessions and Tabs", include: ["Session", "Tab", "Window"]),
+        CommandSection(heading: "Panes and Layers", include: ["Pane", "Layers"]),
+        CommandSection(heading: "Terminal", include: ["Terminal", "Edit", "Keys", "Keymap"]),
+        CommandSection(heading: "Hosts", include: ["Host", "Network", "client.permissions"]),
+        CommandSection(heading: "Server Commands", include: ["server"])
+    ]
+}
+// @end
+
+// @id command-browser
+view workspaceCommands() for line rex.commands {
+    CommandBrowser(title: "Olo Rex Client Commands and Shortcuts", palette: "Olo Rex Client Command Palette",
+        hint: "Find a command, shortcut or source…",
+        command: "Command", shortcut: "Shortcut", source: "Source", arguments: "Arguments", empty: "No matching commands") {
+        for section in commandSections() {
+            CommandCategory(section.heading, filter: section.include.join(with: "|"))
+        }
+        CommandTool("Reload", action: "reload")
+        CommandTool("Reset", action: "reset")
+        CommandTool("Remove", action: "remove")
+        CommandTool("Run", action: "run")
+        CommandTool("Save", action: "save")
+    }
+}
+// @end

@@ -33,6 +33,7 @@ async fn over_what(endpoint: &olo_rex_client::RexEndpoint, pool: &SshSessionPool
         }
         RexEndpoint::Unix(_) | RexEndpoint::Local { .. } => "over Unix socket",
         RexEndpoint::Http { .. } | RexEndpoint::Https { .. } => "over HTTP",
+        RexEndpoint::Via(_) => "over the local relay",
     }
 }
 

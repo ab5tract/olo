@@ -1,0 +1,164 @@
+use super::*;
+
+#[test]
+fn names_in_the_same_folder_keep_their_spaces() {
+    assert_eq!(preview::resolve("two words ", "/work tree", None).unwrap(), "/work tree/two words ");
+    assert_eq!(preview::resolve("~/a/./b", "/other", Some("/home/me")).unwrap(), "/home/me/a/b");
+    assert!(preview::resolve("relative", "", None).is_err());
+    assert!(preview::resolve("/a\u{85}b", "", None).is_err());
+}
+
+#[test]
+fn a_provider_is_not_a_shell_and_a_relay_is_not_local() {
+    let b = BlockInfo { creator_name: "com.superlogical.fs".into(), ui: vec!["terminal".into()], ..Default::default() };
+    assert!(!terminal(&b));
+    assert!(!attaches(&b, None));
+    assert!(!serves(Some("one"), "two"));
+    assert!(!serves(None, "two"));
+    assert!(serves(Some("one"), "one"));
+    assert!(serves(None, ""));
+}
+
+pub(crate) fn install(hub: &RexHub, ctrl: ControlClient) -> BlockKey {
+    let key = BlockKey { host_key: "work".into(), session_id: "S".into(), block_id: "B".into() };
+    let info = BlockInfo { block_id: "B".into(), creator_name: TERMINAL.into(), flavor: format!("{TERMINAL}.shell"), ..Default::default() };
+    let layer = olo_rex_client::LayerView { layer_id: "L".into(), kind: "tiled".into(), blocks: vec![info], ..Default::default() };
+    let view = SessionView { session_id: "S".into(), windows: vec![olo_rex_client::WindowView { window_id: "W".into(), layers: vec![layer], ..Default::default() }], ..Default::default() };
+    let mut h = HostRuntime::test_connected("work", HashMap::from([("S".into(), view)]));
+    h.control = Some(ctrl);
+    h.endpoint = Some(RexEndpoint::Unix(PathBuf::new()));
+    let mut st = hub.state.lock().unwrap();
+    let block = BlockRuntime::new(80, 24, &st.active_theme());
+    st.hosts.insert("work".into(), h);
+    st.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
+    key
+}
+
+#[test]
+fn directory_listings_use_the_original_pane_and_reject_a_late_answer() {
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (control, mut peer) = hub.test_requests().await;
+        let key = install(&hub, control);
+        let pane = hub.file_pane(&key).unwrap();
+        let query = pane.directory("/my files".into(), "rep".into(), PathAction::Insert);
+        let response = async {
+            let (request, reply) = peer.recv().await.unwrap();
+            assert_eq!(request["method"], "com.superlogical.terminal.list_dir");
+            assert_eq!(request["payload"]["block_id"], "B");
+            assert_eq!(request["payload"]["session_id"], "S");
+            assert_eq!(request["payload"]["args"], json!({"path":"/my files","prefix":"rep","files":true}));
+            reply
+                .send(json!({"status":"ok","path":"/my files","entries":[
+                    {"name":"Report.txt","file":true}, {"name":"repo","symlink":true}, {"name":"rep/escape"}
+                ]}))
+                .unwrap();
+        };
+        let (got, _) = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(query, response) }).await.unwrap();
+        let got = got.unwrap();
+        assert_eq!(got.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["repo", "Report.txt"]);
+        let query = pane.directory(String::new(), String::new(), PathAction::Change);
+        let response = async {
+            let (request, reply) = peer.recv().await.unwrap();
+            assert_eq!(request["payload"]["args"]["files"], false);
+            let (replacement, _new) = hub.test_requests().await;
+            hub.state.lock().unwrap().hosts.get_mut("work").unwrap().control = Some(replacement);
+            reply.send(json!({"status":"ok","path":"/wrong host"})).unwrap();
+        };
+        let (got, _) = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(query, response) }).await.unwrap();
+        assert_eq!(got.err().unwrap(), CHANGED);
+    });
+}
+
+#[test]
+fn stop_is_specific_to_a_transfer_and_removing_a_pane_cancels_a_blocked_read() {
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (control, _peer) = hub.test_requests().await;
+        let key = install(&hub, control);
+        let pane = hub.file_pane(&key).unwrap();
+        let wait = || {
+            pane.transfer(async {
+                pane.progress("Reading…".into(), 1, 2);
+                std::future::pending::<Result<(), String>>().await
+            })
+        };
+        let mut pending = Box::pin(wait());
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("read ended early"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let id = pane.block.lock().unwrap().upload_progress.as_ref().unwrap().id;
+        hub.stop_transfer(&key, id);
+        assert!(pending.await.is_err());
+        assert!(pane.block.lock().unwrap().upload_progress.is_none());
+        let mut pending = Box::pin(wait());
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("read ended early"),
+            _ = tokio::task::yield_now() => {}
+        }
+        hub.stop_transfer(&key, id);
+        assert!(pane.block.lock().unwrap().file_stop.is_some());
+        hub.state.lock().unwrap().retain_blocks(|_| false);
+        assert!(tokio::time::timeout(Duration::from_secs(1), pending).await.unwrap().is_err());
+        assert!(pane.check().is_err());
+    });
+}
+
+#[test]
+fn revoking_either_grant_before_confirmation_prevents_the_download() {
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (ctrl, mut peer) = hub.test_requests().await;
+        let key = install(&hub, ctrl);
+        let grant = |ui, links| {
+            let mut state = hub.state.lock().unwrap();
+            let mut policy = state.settings.policy_for_host("work", false);
+            policy.allow_ui_remote_control = ui;
+            policy.allow_open_url = links;
+            state.settings.host_policies.insert("work".into(), policy);
+        };
+        for (ui, links) in [(true, false), (false, true)] {
+            grant(true, true);
+            let pane = hub.file_pane(&key).unwrap().for_command(true).unwrap();
+            let request = pane.url("file:///tmp/a%20file").unwrap();
+            assert!(request.question().unwrap().contains("a file"));
+            grant(ui, links);
+            assert!(request.open().await.is_err());
+        }
+        assert!(peer.try_recv().is_err());
+    });
+}
+
+#[test]
+fn cancelling_while_checking_the_program_does_not_reserve_an_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first file");
+    let second = dir.path().join("second file");
+    std::fs::write(&first, b"one").unwrap();
+    std::fs::write(&second, b"two").unwrap();
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (ctrl, mut peer) = hub.test_requests().await;
+        let key = install(&hub, ctrl);
+        let mut pane = hub.file_pane(&key).unwrap();
+        pane.block.lock().unwrap().input_ready = true;
+        let (permit, submission) = crate::ui::automation::Permit::test(Instant::now() + Duration::from_secs(30));
+        permit.waiting().unwrap();
+        pane.permit = permit;
+        let user = pane.insert_files(vec![first, second]);
+        let server = async {
+            let (req, reply) = peer.recv().await.unwrap();
+            assert_eq!(req["method"], "com.superlogical.terminal.process");
+            submission.cancel();
+            reply.send(json!({})).unwrap();
+        };
+        let (result, _) = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(user, server) }).await.unwrap();
+        assert_eq!(result.unwrap_err(), "The caller disconnected.");
+        assert!(peer.try_recv().is_err());
+        let block = pane.block.lock().unwrap();
+        assert!(block.file_stop.is_none() && block.upload_progress.is_none());
+    });
+}

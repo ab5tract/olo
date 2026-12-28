@@ -128,6 +128,7 @@ fn item_lines(row: &Node) -> Option<ItemLines> {
 pub(super) struct Flow<'a> {
     pub(super) width: f32,
     viewport: (f32, f32),
+    window_panel: bool,
     density: Density,
     labels: Option<Labels>,
     columns: Option<&'a Columns>,
@@ -177,8 +178,8 @@ impl Flow<'_> {
         self.viewport.1 >= 180.
     }
 
-    pub(super) fn root(viewport: (f32, f32)) -> Self {
-        Self { width: viewport.0, viewport, ..Default::default() }
+    pub(super) fn root(viewport: (f32, f32), single: bool) -> Self {
+        Self { width: viewport.0, viewport, window_panel: single, ..Default::default() }
     }
 
     pub(super) fn unstyled(self) -> Self {
@@ -221,6 +222,7 @@ pub(super) fn fits_subject(n: &Node, width: f32, icon: f32, size: f32) -> bool {
 fn natural(n: &Node) -> f32 {
     n.number("width").unwrap_or_else(|| match n.kind.as_str() {
         "CommandMenu" => button_width_of(n.string("label").to_owned(), false) + m::CONTROL_PAD,
+        "TerminalTool" => button_width_of(olo_rex::TerminalSheet::named(n.string("sheet")).map_or("Unavailable", |s| s.title()).to_owned(), false),
         "Button" => button_width_of(if n.string("label").is_empty() { n.label() } else { n.string("label") }.to_owned(), false),
         "Check" | "Switch" => check_box_width(n.string("label")),
         "Stepper" => stepper::width(n),
@@ -453,6 +455,7 @@ fn fills(n: &Node) -> bool {
             | "UsageMap"
             | "FolderView"
             | "ActivityBrowser"
+            | "TerminalLayout"
             | "CapturePreview"
             | "Editor"
             | "ItemList"
@@ -464,9 +467,9 @@ fn fills(n: &Node) -> bool {
             | "Rows"
             | "Table"
             | "DataTable"
-            | "Panel"
             | "Workspace"
     ) || n.flag("many_lines")
+        || (n.kind == "Panel" && children(n).any(|c| c.kind == "Space" || c.number("grow").is_some_and(|g| g > 0.) || automatic(c) && fills(c)))
         || ((matches!(n.kind.as_str(), "Pane" | "Form" | "Section") || (matches!(n.kind.as_str(), "Row" | "Column") && !scrolls(n))) && children(n).any(|c| automatic(c) && fills(c)))
 }
 
@@ -792,8 +795,12 @@ impl Controls {
                         root = root.p(px(inset));
                     }
                     inside.width = (width - 2. * n.number("pad").unwrap_or(inset)).max(1.);
-                    if automatic(n) {
+                    // A panel above a list or editor needs only the height
+                    // of its controls. Let the sibling take the spare room.
+                    if automatic(n) && (flow.window_panel || fills(n)) {
                         root = stretch(root, 1.);
+                    } else if automatic(n) {
+                        root = root.flex_shrink_0();
                     }
                 } else if kind == "Form" {
                     inside.labels = Some(label_plan(n, width, short || flow.stacked || flow.form_slot));

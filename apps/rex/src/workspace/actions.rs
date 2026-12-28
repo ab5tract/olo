@@ -1,0 +1,378 @@
+//! Workspace command targets are captured on the window looper. The
+//! per-host worker returns the result after the server has answered.
+
+use super::*;
+use crate::workspace::{self, Edit, Submission};
+#[path = "arrange_ui.rs"]
+mod arrange_ui;
+#[path = "navigation.rs"]
+mod navigation;
+#[path = "picker.rs"]
+mod picker;
+pub(crate) use navigation::Groups;
+#[path = "last.rs"]
+mod last;
+pub(crate) use last::{LastTab, exited};
+use olo_rex_client::SessionView;
+
+impl RexWindow {
+    pub(super) fn workspace_action(
+        &mut self,
+        provider: &str,
+        args: Option<&Value>,
+        origin: Option<&str>,
+        source: Option<&BlockKey>,
+        remote: Option<&crate::hub::client::Call>,
+        cx: &mut olo_kit::Cx<Self>,
+    ) -> Option<ProviderRun> {
+        let arg = |name: &str| args.and_then(|a| a.get(name));
+        let direction = || arg("direction").and_then(Value::as_str).unwrap_or_default();
+        let wrap = arg("wrap").and_then(Value::as_bool).unwrap_or(true);
+        let hub = the_hub();
+        if let Some(call) = remote
+            && (!call.allowed(hub) || call.source.host != self.active_host || source != self.focused_block_key().as_ref())
+        {
+            return Some(ProviderRun::refused("The target or its permissions changed."));
+        }
+        if self.presentation.ghost && (provider.starts_with("pane.") || provider.starts_with("layer.")) {
+            return Some(ProviderRun::refused("Show the tab’s window to change its panes."));
+        }
+        let edit = match provider {
+            "session.collapse" | "session.expand" | "session.collapse_others" if remote.is_none() => {
+                return Some(self.group_action(provider, arg("session_id").and_then(Value::as_str), cx));
+            }
+            "session.switch" | "session.new.on_host" | "pane.go_to" if remote.is_none() => {
+                return Some(self.choose_workspace(provider, cx));
+            }
+            "session.new" | "client.tab.new" | "window.new" if remote.is_none() && crate::alternate::profile().is_some() => {
+                return Some(self.create_workspace(provider != "session.new", cx));
+            }
+            "client.quick_terminal.toggle" | "client.tab.move_to_new_window" if remote.is_some() => {
+                return Some(ProviderRun::refused("Only this desktop can open or hide a Rex window."));
+            }
+            "client.quick_terminal.toggle" => return Some(quick_terminal::toggle(Some(self.id))),
+            "client.tab.move_to_new_window" => {
+                let Some((host, session)) = self.resolve_active_session() else { return Some(ProviderRun::refused("Choose a session.")) };
+                let Some(tab) = session.active_window().or_else(|| session.windows.first()) else { return Some(ProviderRun::refused("Choose a tab.")) };
+                if self.presentation.pinned.is_some() {
+                    let address = quick_terminal::Address::new(&host, &session.session_id, &tab.window_id);
+                    quick_terminal::return_tab(&address, Some(self.id));
+                    return Some(ProviderRun::done(Value::Null));
+                }
+                return Some(quick_terminal::detach(self.id, &host, &session.session_id, &tab.window_id, false));
+            }
+            "session.next" | "session.previous" | "session.select" | "client.tab.goto" | "client.tab.next" | "client.tab.previous" | "window.next" | "window.previous"
+                if self.presentation.pinned.is_some() =>
+            {
+                return Some(ProviderRun::refused("Return the tab to its workspace to switch tabs or sessions."));
+            }
+            "session.rename" | "client.tab.rename" | "window.rename" if remote.is_none() && crate::alternate::profile().is_some() => {
+                let Some((host, view)) = self.resolve_active_session() else { return Some(ProviderRun::refused("Choose a session.")) };
+                let target = if provider == "session.rename" {
+                    workspace::Label::Session
+                } else {
+                    let Some(tab) = view.active_window().or_else(|| view.windows.first()) else { return Some(ProviderRun::refused("Choose a tab.")) };
+                    workspace::Label::Tab(tab.window_id.clone())
+                };
+                return Some(picker::rename(&host, &view, target, None));
+            }
+            "pane.arrange" if remote.is_none() && crate::alternate::profile().is_some() => {
+                let Some((host, view)) = self.resolve_active_session() else { return Some(ProviderRun::refused("Choose a session.")) };
+                return Some(arrange_ui::open(&host, &view, args));
+            }
+            "pane.rename" | "pane.move_to_tab" => {
+                let Some((host, view)) = self.resolve_active_session() else { return Some(ProviderRun::refused("Choose a session.")) };
+                return Some(picker::pane(&host, &view, provider == "pane.rename", remote));
+            }
+            "session.close" | "client.tab.close" | "window.close" | "client.tab.close_others" | "pane.close" | "pane.close_others" => {
+                let Some((host, session)) = self.resolve_active_session() else { return Some(ProviderRun::refused("Choose a session.")) };
+                let scope = match provider {
+                    "session.close" => workspace::Close::Session,
+                    "pane.close" => workspace::Close::Pane,
+                    "pane.close_others" => workspace::Close::OtherPanes,
+                    "client.tab.close_others" => workspace::Close::OtherTabs,
+                    _ => workspace::Close::Tab,
+                };
+                return Some(close(&host, &session, scope, remote, origin.is_some() || olo_kit::agent::invoking()));
+            }
+            "session.undo_close" => {
+                let host = self.active_host.clone();
+                let answer = hub.workspace_edit(&host, &SessionView::default(), Edit::Undo, remote);
+                let window = cx.messenger();
+                return Some(ProviderRun::pending(async move {
+                    let value = answer.await?;
+                    if let Some(sid) = value["session_id"].as_str() {
+                        window.send(WinMsg::SelectSession(host, sid.to_owned()));
+                    }
+                    Ok(value)
+                }));
+            }
+            "session.next" | "session.previous" | "session.select" => {
+                let host = self.active_host.clone();
+                let selected = {
+                    let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(h) = st.hosts.get(&host).filter(|h| h.conn_state == HostConnState::Connected) else {
+                        return Some(ProviderRun::refused("The host is disconnected."));
+                    };
+                    let rows = &h.session_summaries;
+                    let id = if provider == "session.select" {
+                        arg("session_id").and_then(Value::as_str)
+                    } else {
+                        selected_session_index(rows, self.active_session.as_deref(), self.session_index).map(|i| {
+                            let next = if provider == "session.next" { i + 1 } else { i + rows.len() - 1 };
+                            rows[next % rows.len()].session_id.as_str()
+                        })
+                    };
+                    id.and_then(|id| h.sessions.get(id)).cloned()
+                };
+                let Some(session) = selected else { return Some(ProviderRun::refused("The requested session is not attached.")) };
+                if let Some(id) = arg("window_id").and_then(Value::as_str) {
+                    if !session.windows.iter().any(|w| w.window_id == id) {
+                        return Some(ProviderRun::refused("The requested tab is no longer in that session."));
+                    }
+                    let answer = hub.workspace_edit(&host, &session, Edit::Select(id.to_owned()), remote);
+                    let window = cx.messenger();
+                    return Some(ProviderRun::pending(async move {
+                        let value = answer.await?;
+                        window.send(WinMsg::SelectSession(host, session.session_id));
+                        Ok(value)
+                    }));
+                }
+                let result = json!({ "session_id": session.session_id });
+                self.message(WinMsg::SelectSession(host, session.session_id), cx);
+                return Some(ProviderRun::done(result));
+            }
+            "pane.split" | "pane.split_right" | "pane.split_down" | "pane.split_best_fit" => {
+                let dir = match provider {
+                    "pane.split_right" => "right",
+                    "pane.split_down" => "down",
+                    "pane.split_best_fit" => "auto",
+                    _ => direction(),
+                };
+                let dir = if dir == "auto" {
+                    let Some(key) = self.focused_block_key() else { return Some(ProviderRun::refused("Choose a pane to split.")) };
+                    let bounds = cx.window_state::<PaneVisuals>().0.get(&key).map(|p| p.bounds.get());
+                    if bounds.is_some_and(|b| b.size.width >= b.size.height) { "right" } else { "down" }
+                } else {
+                    dir
+                };
+                Edit::Split(dir.to_owned())
+            }
+            "pane.focus" => Edit::Focus { direction: direction().to_owned(), wrap },
+            "pane.focus_left" | "pane.focus_right" | "pane.focus_up" | "pane.focus_down" => Edit::Focus { direction: provider["pane.focus_".len()..].to_owned(), wrap },
+            "pane.focus_next" | "pane.focus_previous" => Edit::Cycle { forward: provider == "pane.focus_next", wrap },
+            "pane.move" => Edit::Move(direction().to_owned()),
+            "pane.move_to_new_tab" if remote.is_none() => Edit::MoveToNewTab,
+            "session.refresh" => Edit::Refresh,
+            "pane.resize" => Edit::Resize { direction: direction().to_owned(), percent: arg("amount").and_then(Value::as_f64).unwrap_or(5.) },
+            "pane.balance" => Edit::Balance,
+            "pane.float" => Edit::Float,
+            "pane.new_floating" | "layer.new_floating" => Edit::NewFloat,
+            "pane.minimize_floating" | "pane.minimize_all_floating" => Edit::Minimize { all: provider == "pane.minimize_all_floating" },
+            "pane.zoom" | "pane.zoom_toggle" => Edit::Zoom,
+            "client.tab.goto" | "client.tab.next" | "client.tab.previous" | "window.next" | "window.previous" | "client.tab.move" | "window.move_left" | "window.move_right" => {
+                let Some((host, view)) = self.resolve_active_session() else { return Some(ProviderRun::refused("Choose a session.")) };
+                let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                let (live, top) = top_level_window_indices(&st.subagents, &host, &view);
+                let Some(active) = view.active_window() else { return Some(ProviderRun::refused("Choose a tab.")) };
+                let root = st.subagents.root_ancestor(&host, &view.session_id, &active.window_id, &live);
+                let Some(i) = top.iter().position(|&n| view.windows[n].window_id == root) else { return Some(ProviderRun::refused("The tab closed.")) };
+                let count = top.len();
+                let edit = if matches!(provider, "client.tab.move" | "window.move_left" | "window.move_right") {
+                    let forward = provider == "window.move_right" || direction() == "forward";
+                    let to = if forward { i + 1 } else { i.saturating_sub(1) };
+                    let ids: Vec<_> = top.iter().map(|&n| view.windows[n].window_id.clone()).collect();
+                    let Some(before) = crate::hub::moved_before(&ids, i, to) else { return Some(ProviderRun::refused("The tab is already at that end.")) };
+                    Edit::Reorder { window: root, before }
+                } else {
+                    let to = match provider {
+                        "client.tab.goto" => arg("index").and_then(Value::as_i64).and_then(|n| workspace::tab_index(n, count)),
+                        "client.tab.next" | "window.next" => Some((i + 1) % count),
+                        _ => Some((i + count - 1) % count),
+                    };
+                    let Some(to) = to else { return Some(ProviderRun::refused("There is no tab at that position.")) };
+                    Edit::Select(self.tab_to_show(&st, &host, &view, &view.windows[top[to]].window_id, &live))
+                };
+                drop(st);
+                self.exit_screen_for_navigation(cx);
+                return Some(ProviderRun::pending(hub.workspace_edit(&host, &view, edit, remote)));
+            }
+            "client.tab.move_to_previous_session" | "client.tab.move_to_next_session" => {
+                let Some((host, view)) = self.resolve_active_session() else { return Some(ProviderRun::refused("Choose a session.")) };
+                let to = hub.state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(&host).and_then(|h| {
+                    let i = h.session_summaries.iter().position(|s| s.session_id == view.session_id)?;
+                    let to = if provider == "client.tab.move_to_next_session" { i + 1 } else { i.checked_sub(1)? };
+                    h.session_summaries.get(to).map(|s| s.session_id.clone())
+                });
+                let Some(to) = to else { return Some(ProviderRun::refused("There is no adjacent session.")) };
+                let answer = hub.workspace_edit(&host, &view, Edit::Transfer { to: to.clone() }, remote);
+                let window = cx.messenger();
+                return Some(ProviderRun::pending(async move {
+                    let value = answer.await?;
+                    window.send(WinMsg::SelectSession(host, to));
+                    Ok(value)
+                }));
+            }
+            _ => return None,
+        };
+        let Some((host, view)) = self.resolve_active_session() else { return Some(ProviderRun::refused("Choose a session.")) };
+        Some(ProviderRun::pending(hub.workspace_edit(&host, &view, edit, remote)))
+    }
+}
+
+pub(super) fn rename_target(window: WinId, host: &str, session: &str, target: workspace::Label) {
+    let view = the_hub().state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(host).and_then(|h| h.sessions.get(session)).cloned();
+    match view {
+        Some(view) => picker::rename(host, &view, target, None),
+        None => ProviderRun::refused("The session is no longer available."),
+    }
+    .local(window);
+}
+
+pub(crate) fn transferred(moved: workspace::Transfer) {
+    {
+        let mut state = app();
+        moved.move_broadcast(&mut state.broadcast_windows);
+        state.attention.transferred(&moved);
+    }
+    crate::ui::preferences::transferred(&moved);
+    quick_terminal::transferred(&moved);
+    let windows: Vec<_> = wins().map.values().filter(|s| s.role == WinRole::Workspace).map(|s| s.handle.clone()).collect();
+    for handle in windows {
+        let moved = moved.clone();
+        handle.update(move |window, cx| {
+            window.went.transferred(&moved);
+            window.moved_presentation(&moved);
+            cx.invalidate();
+        });
+    }
+}
+
+/// Capture the affected IDs before showing the alert. The worker checks
+/// them again against the server's view before sending a close.
+fn close(host: &str, session: &SessionView, scope: workspace::Close, remote: Option<&crate::hub::client::Call>, requested: bool) -> ProviderRun {
+    let end_last = workspace::preferences().last_tab == crate::settings::otalk::LastTab::CloseSession;
+    match workspace::Closing::capture(session, scope, end_last) {
+        Ok(plan) => confirm(host, session, plan, remote, requested),
+        Err(why) => ProviderRun::refused(why),
+    }
+}
+
+pub(super) fn close_target(window: WinId, host: &str, sid: &str, tab: Option<&str>, pane: Option<&str>) {
+    close_direct(window, host, sid, |view, end_last| workspace::Closing::at(view, tab, pane, end_last));
+}
+
+pub(super) fn close_float(window: WinId, host: &str, sid: &str, layer: &str) {
+    close_direct(window, host, sid, |view, end_last| workspace::Closing::floating(view, layer, end_last));
+}
+
+fn close_direct(window: WinId, host: &str, sid: &str, capture: impl FnOnce(&SessionView, bool) -> Result<workspace::Closing, String>) {
+    let view = the_hub().state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(host).and_then(|h| h.sessions.get(sid).cloned());
+    let Some(view) = view else {
+        Feedback::start(window).problem("Couldn’t close the session.", "The session is no longer available.");
+        return;
+    };
+    let end_last = workspace::preferences().last_tab == crate::settings::otalk::LastTab::CloseSession;
+    match capture(&view, end_last) {
+        Ok(plan) => confirm(host, &view, plan, None, olo_kit::agent::invoking()),
+        Err(why) => ProviderRun::refused(why),
+    }
+    .local(window);
+}
+
+fn confirm_close(policy: crate::settings::otalk::Confirm, scope: workspace::Close, running: bool, requested: bool) -> bool {
+    use crate::settings::otalk::Confirm;
+    use workspace::Close;
+    requested || matches!(scope, Close::OtherPanes | Close::OtherTabs) || policy == Confirm::Always || (policy == Confirm::Automatic && (running || scope == Close::Session))
+}
+
+#[test]
+fn close_policy_distinguishes_running_work_from_explicit_and_bulk_requests() {
+    use crate::settings::otalk::Confirm::{Always, Automatic, Never};
+    use workspace::Close::{Layer, OtherPanes, OtherTabs, Pane, Session, Tab};
+
+    for scope in [Pane, Tab, Layer, Session] {
+        assert_eq!(confirm_close(Automatic, scope, false, false), scope == Session);
+        assert!(confirm_close(Automatic, scope, true, false));
+        for running in [false, true] {
+            assert!(confirm_close(Always, scope, running, false));
+            assert!(!confirm_close(Never, scope, running, false));
+        }
+    }
+    for policy in [Always, Automatic, Never] {
+        for scope in [Pane, Tab, Layer, Session, OtherPanes, OtherTabs] {
+            assert!(confirm_close(policy, scope, false, true));
+            assert!(confirm_close(policy, scope, true, true));
+        }
+        for scope in [OtherPanes, OtherTabs] {
+            assert!(confirm_close(policy, scope, false, false));
+            assert!(confirm_close(policy, scope, true, false));
+        }
+    }
+}
+
+fn confirm(host: &str, session: &SessionView, plan: workspace::Closing, remote: Option<&crate::hub::client::Call>, requested: bool) -> ProviderRun {
+    use workspace::Close;
+    let prefs = workspace::preferences();
+    let hub = the_hub();
+    let (host_name, running, hold) = {
+        let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(server) = state.hosts.get(host) else { return ProviderRun::refused("The host is disconnected.") };
+        let mut running = Vec::new();
+        for id in &plan.panes {
+            let key = BlockKey { host_key: host.to_owned(), session_id: session.session_id.clone(), block_id: id.clone() };
+            if let Some(block) = state.blocks.get(&key) {
+                let block = block.lock().unwrap_or_else(|e| e.into_inner());
+                if !block.has_ended() {
+                    running.push(block.program_title().unwrap_or_else(|| block.label.clone()));
+                }
+            } else {
+                running.push("Unknown program".into());
+            }
+        }
+        (server.label.clone(), running, server.control.as_ref().is_some_and(|c| c.supports("client.undo_close")))
+    };
+    let ask = confirm_close(prefs.confirm, plan.scope, !running.is_empty(), requested);
+    let submission = if ask {
+        let title = match plan.scope {
+            Close::Session => "Close Session",
+            Close::Tab => "Close Tab",
+            Close::OtherTabs => "Close Other Tabs",
+            Close::Pane => "Close Pane",
+            Close::OtherPanes => "Close Other Panes",
+            Close::Layer => "Close Floating Panes",
+        };
+        let short = |name: &str| style::one_line(name).chars().take(64).collect::<String>();
+        let label = if session.label.is_empty() { &session.session_id } else { &session.label };
+        let mut message = format!("{title} in “{}” on “{}”?", short(label), short(&host_name));
+        if !running.is_empty() {
+            let names = running.iter().take(4).map(|p| short(p)).collect::<Vec<_>>().join(", ");
+            message.push_str(&format!("\nRunning programs ({})  {names}", running.len()));
+            if running.len() > 4 {
+                message.push('…');
+            }
+            if !hold {
+                message.push_str("\nThis server cannot undo the close.");
+            }
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let answer = std::sync::Mutex::new(Some((tx, plan)));
+        let permit = crate::ui::automation::Permit::current();
+        let window = olo_kit::widgets::alert::open_protected_alert(title, "warning", &message, &[title, "Cancel"], move |choice| {
+            if let Some((tx, plan)) = answer.lock().unwrap_or_else(|e| e.into_inner()).take()
+                && choice == Some(0)
+            {
+                let _ = tx.send(Edit::Close(plan));
+            }
+        });
+        if let Some(permit) = permit
+            && let Err(why) = permit.prompt(&window)
+        {
+            return ProviderRun::refused(why);
+        }
+        Submission::Ask(rx)
+    } else {
+        Submission::Now(Edit::Close(plan))
+    };
+    ProviderRun::pending(hub.workspace_submit(host, session, submission, remote))
+}

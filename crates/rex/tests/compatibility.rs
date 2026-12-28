@@ -1,0 +1,316 @@
+//! Control protocol boundaries on a private, in-memory WebSocket.
+
+use futures_util::{SinkExt, StreamExt};
+use olo_rex_client::{ApiRange, BlockInfo, CONTROL_SUBPROTOCOL, CaptureArea, ClientIdentity, ControlClient, RexError, RpcResult};
+use serde_json::{Value, json};
+use tokio::io::{DuplexStream, duplex};
+use tokio_tungstenite::{
+    WebSocketStream, accept_hdr_async,
+    tungstenite::{
+        Message,
+        handshake::server::{Request, Response},
+    },
+};
+
+type Peer = WebSocketStream<DuplexStream>;
+
+async fn read(ws: &mut Peer) -> Value {
+    let message = ws.next().await.unwrap().unwrap();
+    serde_json::from_str(message.to_text().unwrap()).unwrap()
+}
+
+async fn answer(ws: &mut Peer, request: &Value, payload: Value) {
+    let reply = json!({"type": "response", "id": request["id"], "seq": 10, "payload": payload});
+    ws.send(Message::Text(reply.to_string().into())).await.unwrap();
+}
+
+async fn welcome(stream: DuplexStream, chosen: u32, maximum: u32) -> Peer {
+    let mut ws = accept_hdr_async(stream, |_: &Request, mut response: Response| {
+        response.headers_mut().insert("Sec-WebSocket-Protocol", CONTROL_SUBPROTOCOL.parse().unwrap());
+        Ok(response)
+    })
+    .await
+    .unwrap();
+    let hello = read(&mut ws).await;
+    assert_eq!(hello["type"], "hello");
+    let reply = json!({
+        "type": "welcome", "protocol": CONTROL_SUBPROTOCOL, "limits": {"max_message_bytes": 1048576},
+        "api_min_revision": 1, "api_revision": chosen, "api_server_revision": maximum,
+        "features": ["client.undo_close", "session.transfer_window"]
+    });
+    ws.send(Message::Text(reply.to_string().into())).await.unwrap();
+    ws
+}
+
+#[tokio::test]
+async fn a_listed_method_above_the_selected_revision_never_reaches_the_server() {
+    let (client, server) = duplex(8192);
+    let peer = tokio::spawn(async move {
+        let mut ws = welcome(server, 19, 75).await;
+        let mut received = Vec::new();
+        loop {
+            let request = read(&mut ws).await;
+            let method = request["method"].as_str().unwrap();
+            received.push(method.to_owned());
+            let payload = match method {
+                "server.version" => json!({"rex_version":"fixture","api_revision":75}),
+                "help.all" => json!({"api_revision":75,"methods":{"client.undo_close":{},"session.transfer_window":{},"session.list":{},"session.new_block":{}}}),
+                "session.list" => json!({"sessions":[]}),
+                _ => json!({}),
+            };
+            answer(&mut ws, &request, payload).await;
+            if method == "session.list" {
+                return received;
+            }
+        }
+    });
+    let (client, _events) = ControlClient::connect(client, "localhost", ClientIdentity::a_test(), None).await.unwrap();
+    assert_eq!(client.api_revision(), 19);
+    assert_eq!(client.server_version().await.unwrap().payload.api_revision, 75);
+    client.call_raw("help.all", None).await.unwrap();
+    let undo = client.call_raw("client.undo_close", None).await;
+    let transfer = client.send_raw("session.transfer_window", Some(json!({"session_id":"s","window_id":"w","to_session_id":"t"})));
+    // An older server can silently ignore host and run this shell locally.
+    let routed = client.call_raw("session.new_block", Some(json!({"session_id":"s","flavor":"com.superlogical.terminal.shell","host":"remote"}))).await;
+    client.session_list().await.unwrap();
+    assert_eq!(peer.await.unwrap(), ["server.version", "help.all", "session.list"]);
+    assert!(undo.is_err() && transfer.is_err() && routed.is_err());
+}
+
+async fn connected(revision: u32) -> (ControlClient, Peer) {
+    let (client, server) = duplex(8192);
+    let establish = ControlClient::connect_with_range(client, "localhost", ClientIdentity::a_test(), None, ApiRange::pinned(revision));
+    let (connection, ws) = tokio::join!(establish, welcome(server, revision, 75));
+    (connection.unwrap().0, ws)
+}
+
+async fn exchange<T>(ws: &mut Peer, call: impl Future<Output = Result<RpcResult<T>, RexError>>, payload: Value) -> (Result<RpcResult<T>, RexError>, Value) {
+    let serve = async {
+        let request = read(ws).await;
+        answer(ws, &request, payload).await;
+        request
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), async { tokio::join!(call, serve) }).await.expect("client did not send a request")
+}
+
+#[tokio::test]
+async fn welcome_must_be_in_both_ranges() {
+    for (range, selected, maximum) in [(ApiRange::pinned(19), 20, 75), (ApiRange::pinned(31), 19, 75), (ApiRange::default(), 69, 64), (ApiRange::default(), 76, 76)] {
+        let (client, server) = duplex(8192);
+        let request = ControlClient::connect_with_range(client, "localhost", ClientIdentity::a_test(), None, range);
+        let (connection, _) = tokio::join!(request, welcome(server, selected, maximum));
+        assert!(matches!(connection, Err(RexError::Protocol(_))));
+    }
+}
+
+#[tokio::test]
+async fn close_intent_and_tiled_zoom_are_connection_local() {
+    let ((old, mut old_peer), (new, mut new_peer)) = tokio::join!(connected(19), connected(75));
+    assert!(!old.supports("client.undo_close"));
+    assert!(new.supports("client.undo_close"));
+    assert!(old.block_close_with_undo("s", "b", 30).await.is_err());
+    let ((closed, before), (held, now)) =
+        tokio::join!(exchange(&mut old_peer, old.block_close_with_undo("s", "b", 0), json!({})), exchange(&mut new_peer, new.block_close_with_undo("s", "b", 1000), json!({})),);
+    closed.unwrap();
+    held.unwrap();
+    assert_eq!(before["payload"], json!({"session_id":"s","block_id":"b"}));
+    assert_eq!(now["payload"], json!({"session_id":"s","block_id":"b","undoable_for_secs":600}));
+    for rev in [20, 21, 31, 32, 33, 64, 69, 75] {
+        let (client, mut ws) = connected(rev).await;
+        let (closed, wire) = exchange(&mut ws, client.session_close_window_with_undo("s", None, 17), json!({"revision":7})).await;
+        closed.unwrap();
+        if rev < 33 {
+            assert_eq!(wire["payload"], json!({"session_id":"s","undoable":true}));
+        } else {
+            assert_eq!(wire["payload"], json!({"session_id":"s","undoable_for_secs":17}));
+        }
+        let mut window = json!({"window_id":"w","zoomed_block_id":"float"});
+        if rev >= 21 {
+            window["tiled_zoomed_block_id"] = json!("tiled");
+        }
+        let view = exchange(&mut ws, client.session_view("s"), json!({"session_id":"s","revision":7,"windows":[window]})).await.0.unwrap();
+        assert_eq!(view.payload.windows[0].zoomed_block_id.as_deref(), Some("float"));
+        assert_eq!(view.payload.windows[0].tiled_zoomed_block_id.as_deref(), (rev >= 21).then_some("tiled"));
+    }
+}
+
+#[tokio::test]
+async fn creation_keys_and_destinations_are_never_ignored() {
+    let (client, _peer) = connected(25).await;
+    assert!(client.creation_intent("session.create", json!({})).is_err());
+    let (client, mut peer) = connected(26).await;
+    let intent = client.creation_intent("session.create", json!({"label":"letters"})).unwrap();
+    let (r1, first) = exchange(&mut peer, client.create(&intent), json!({"session_id":"s"})).await;
+    let (r2, second) = exchange(&mut peer, client.create(&intent), json!({"session_id":"s"})).await;
+    assert_eq!(r1.unwrap().payload, r2.unwrap().payload);
+    assert_eq!(first["payload"], second["payload"]);
+    assert!(!first["payload"]["idempotency_key"].as_str().unwrap().is_empty());
+    let (other, _peer) = connected(26).await;
+    assert!(other.create(&intent).await.is_err());
+    let payload = json!({"initial_windows":[{"layout":{"split":{"before":{"block":{"flavor":"com.superlogical.terminal.shell","host":"far"}}}}}]});
+    let (client, _peer) = connected(44).await;
+    assert!(matches!(client.call_raw("session.create", Some(payload.clone())).await, Err(RexError::UnsupportedRevision { required: 45, .. })));
+    let (client, mut peer) = connected(45).await;
+    let (created, wire) = exchange(&mut peer, client.call_raw("session.create", Some(payload.clone())), json!({"session_id":"s"})).await;
+    created.unwrap();
+    assert_eq!(wire["payload"], payload);
+}
+
+#[tokio::test]
+async fn catalogs_and_keymaps_only_offer_the_selected_protocol() {
+    for revision in [19, 22, 23, 24, 30, 31, 34, 35, 46, 47, 64, 69, 75] {
+        let (client, mut peer) = connected(revision).await;
+        let catalog = json!({"creators":[
+            {"name":"com.superlogical.terminal", "flavors":[{"flavor":"com.superlogical.terminal.shell","ui":["future","terminal"]}],
+             "api":{"methods":{"input":{}, "program_resume_records":{}, "write":{}}}},
+            {"name":"com.superlogical.fs", "flavors":[{"flavor":"com.superlogical.fs.fs"},{"flavor":"com.superlogical.fs.browser","ui":["terminal"]}],
+             "api":{"methods":{"menu":{},"download_begin":{}}}}
+        ]});
+        let (catalog, _) = exchange(&mut peer, client.block_creator_list(), catalog).await;
+        let catalog = catalog.unwrap().payload;
+        assert_eq!(catalog.creators.len(), if revision < 23 { 1 } else { 2 });
+        assert!(client.supports("com.superlogical.terminal.write"));
+        assert_eq!(client.supports("com.superlogical.terminal.input"), revision >= 35);
+        assert_eq!(client.supports("com.superlogical.terminal.program_resume_records"), revision >= 24);
+        assert_eq!(client.supports("com.superlogical.fs.menu"), revision >= 75);
+        assert_eq!(client.supports("session.transfer_window"), revision >= 22);
+        assert_eq!(client.supports("server.pairing.open"), revision >= 30);
+        let fs = BlockInfo { block_id: "b".into(), creator_name: "com.superlogical.fs".into(), flavor: "com.superlogical.fs.browser".into(), ..Default::default() };
+        assert_eq!(client.capabilities().preferred_ui(&fs, &["terminal"]).is_some(), revision >= 47);
+        let keys = json!({
+            "actions":[{"name":"com.superlogical.terminal.input","kind":"block"}, {"name":"com.superlogical.fs.menu","kind":"block"},
+                       {"name":"my.action","no_palette":true,"keys":[{"key":"g","title":"Top","args":{"row":0}}]}],
+            "bindings":[{"action":"my.action","block_type":"com.superlogical.fs","keys":["g"]}],
+            "config":{"path":"fixture"}
+        });
+        let (result, _) = exchange(&mut peer, client.client_keymap(&[], &[], &[]), keys).await;
+        let result = result.unwrap().payload;
+        let actions = result.actions.unwrap();
+        assert_eq!(actions.len(), 1 + usize::from(revision >= 35) + usize::from(revision >= 75));
+        assert_eq!(result.bindings.len(), usize::from(revision >= 69));
+        let action = actions.last().unwrap();
+        assert_eq!(action.no_palette, revision >= 75);
+        assert_eq!(action.keys.len(), usize::from(revision >= 69));
+        if let Some(key) = action.keys.first() {
+            assert_eq!(key.title.is_some(), revision < 75);
+            assert_eq!(key.args.is_some(), revision >= 75);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_client_reply_can_pass_an_action_that_is_waiting_for_earlier_input() {
+    let (client, mut peer) = connected(75).await;
+    let earlier = client.send_raw("client.key", Some(json!({"session_id":"s"}))).unwrap();
+    let action = client.send_raw("client.action", Some(json!({"action":"example"}))).unwrap();
+    tokio::pin!(action);
+    let first = read(&mut peer).await;
+    let second = read(&mut peer).await;
+    answer(&mut peer, &second, json!({"ordered_after":first["id"]})).await;
+    exchange(&mut peer, client.client_reply_ok("prompt", json!({"text":"yes"})), json!({})).await.0.unwrap();
+    assert!(futures_util::poll!(&mut action).is_pending());
+    answer(&mut peer, &first, json!({"handled":true})).await;
+    earlier.await.unwrap();
+    action.await.unwrap();
+}
+
+#[tokio::test]
+async fn area_capture_checks_the_first_and_last_byte_counts() {
+    let (client, _peer) = connected(36).await;
+    let area = CaptureArea::default();
+    assert!(client.terminal_format_area("s", "b", "text", Some(&area)).await.is_err());
+    let (client, mut peer) = connected(37).await;
+    let (result, _) = exchange(&mut peer, client.terminal_format("s", "b", "text"), json!({"content":"one","total":7,"eof":true})).await;
+    assert!(result.is_err());
+    let answer_pages = async {
+        let request = read(&mut peer).await;
+        answer(&mut peer, &request, json!({"content":"ü","total":3,"id":9,"eof":false})).await;
+        let request = read(&mut peer).await;
+        assert_eq!(request["payload"]["args"]["offset"], 2);
+        answer(&mut peer, &request, json!({"data":"a","id":9,"total":4,"eof":true})).await;
+    };
+    let (result, _) = tokio::join!(client.terminal_format("s", "b", "text"), answer_pages);
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn first_flight_subscribes_before_queries_and_registers_only_after_welcome() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (stream, mut peer) = duplex(8192);
+    let server = async move {
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(peer.read_u8().await.unwrap());
+        }
+        let text = std::str::from_utf8(&request).unwrap();
+        let key = text.lines().find_map(|line| line.strip_prefix("Sec-WebSocket-Key: ")).unwrap();
+        let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+        let reply = format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {CONTROL_SUBPROTOCOL}\r\n\r\n");
+        peer.write_all(reply.as_bytes()).await.unwrap();
+        let mut ws = WebSocketStream::from_raw_socket(peer, tungstenite::protocol::Role::Server, None).await;
+        let hello = read(&mut ws).await;
+        assert_eq!(hello["api_revision"], 19);
+        assert_eq!(hello["api_min_revision"], 19);
+        let boot = read(&mut ws).await;
+        let version = read(&mut ws).await;
+        assert_eq!(boot["method"], "session.bootstrap");
+        assert_eq!(version["method"], "server.version");
+        assert!(futures_util::poll!(ws.next()).is_pending());
+        let reply = json!({
+            "type":"welcome","api_revision":19,"api_server_revision":75,
+            "protocol":CONTROL_SUBPROTOCOL,"limits":{"max_message_bytes":4096}
+        });
+        ws.send(Message::Text(reply.to_string().into())).await.unwrap();
+        let registration = read(&mut ws).await;
+        assert_eq!(registration["method"], "client.keymap");
+        assert_eq!(registration["payload"]["actions"], json!([{"name":"save"}]));
+        answer(&mut ws, &version, json!({"api_revision":75})).await;
+        answer(&mut ws, &registration, json!({"config":{"path":"fixture"}})).await;
+        answer(&mut ws, &boot, json!({"client_id":"active"})).await;
+    };
+    let client = async {
+        let asks = vec![
+            ("client.keymap", Some(json!({"actions":[{"name":"save","no_palette":true},{"name":"client.undo_close"}]}))),
+            ("server.version", None),
+            ("session.transfer_window", Some(json!({}))),
+            ("session.bootstrap", Some(json!({"event_scope":"all"}))),
+        ];
+        let (_client, _events, results) = ControlClient::connect_asking_with_range(stream, "localhost", ClientIdentity::a_test(), None, asks, ApiRange::pinned(19)).await.unwrap();
+        let mut results = results.into_iter();
+        assert!(results.next().unwrap().await.unwrap().payload["config"].is_object());
+        assert_eq!(results.next().unwrap().await.unwrap().payload["api_revision"], 75);
+        assert!(matches!(results.next().unwrap().await, Err(RexError::UnsupportedRevision { required: 22, .. })));
+        assert_eq!(results.next().unwrap().await.unwrap().payload["client_id"], "active");
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(3), async { tokio::join!(server, client) }).await.unwrap();
+}
+
+#[tokio::test]
+async fn audio_needs_the_named_flavor_and_its_negotiated_sample_format() {
+    use olo_rex_client::data::{MICROPHONE, SPEAKER, SPEAKER_40};
+    const MIC: &str = "com.superlogical.audio.microphone";
+    const OUTPUT: &str = "com.superlogical.audio.speaker";
+
+    for (revision, expected) in [(39, None), (40, Some(SPEAKER_40)), (41, Some(SPEAKER)), (75, Some(SPEAKER))] {
+        let (client, mut peer) = connected(revision).await;
+        let ticket = |protocol: &str| Some(json!({"session_id":"s","block_id":"b","data_ref_id":"audio","subprotocol":protocol}));
+        assert!(client.send_raw("data.connect", ticket(SPEAKER)).is_err());
+        let advertised = json!({"creators":[{"name":"com.superlogical.audio","flavors":[{"flavor":OUTPUT}],"api":{"methods":{"status":{}}}}]});
+        exchange(&mut peer, client.block_creator_list(), advertised).await.0.unwrap();
+        assert_eq!(client.audio_protocol(OUTPUT), expected);
+        assert_eq!(client.audio_protocol(MIC), None);
+        assert!(client.send_raw("data.connect", ticket(MICROPHONE)).is_err());
+        assert!(client.send_raw("session.new_block", Some(json!({"session_id":"s","flavor":MIC}))).is_err());
+        for format in [SPEAKER, SPEAKER_40] {
+            if Some(format) == expected {
+                assert!(client.send_raw("data.connect", Some(json!({"session_id":"s","block_id":"b","data_ref_id":"different","subprotocol":format}))).is_err());
+                let (answer, request) = exchange(&mut peer, client.data_connect("s", "b", "audio", format), json!({"ticket":"fixture","expires_in_ms":3000})).await;
+                answer.unwrap();
+                assert_eq!(request["payload"]["subprotocol"], format);
+            } else {
+                assert!(client.send_raw("data.connect", ticket(format)).is_err());
+            }
+        }
+    }
+}

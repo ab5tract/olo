@@ -3515,7 +3515,7 @@ pub struct RexHost {
 /// What the sessions of a host may do on this computer: each is asked
 /// by a program on that host (through Olo's bridge there), and done
 /// here only if granted. Nothing is granted to a host until the person
-/// grants it; this computer's own sessions have all of it.
+/// grants it. This computer's sessions have a separate set of defaults.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct RexGrants {
@@ -3531,6 +3531,9 @@ pub struct RexGrants {
     pub passwords: bool,
     /// Read and set this computer's clipboard.
     pub clipboard: bool,
+    /// Allow a program on this host to operate the Rex client UI.
+    /// Even local sessions need an explicit grant.
+    pub ui_remote_control: bool,
     /// Sign in from that host with the SSH keys in Passwords (its agent,
     /// forwarded to the host's terminals), each host with the person's
     /// leave as Passwords asks it. Not this computer's own sessions':
@@ -3545,16 +3548,16 @@ pub struct RexGrants {
 }
 
 impl RexGrants {
-    /// Everything: what this computer's own sessions have.
+    /// The initial permissions for sessions on this computer.
     pub const fn all() -> Self {
         // (Not `ssh_keys`: it is a host's alone, and counted here it made
         // this computer's own permissions differ from their defaults.)
-        RexGrants { open_links: true, forward_ports: true, agent_screens: true, passwords: true, clipboard: true, ssh_keys: false, send_files: true, run_commands: true }
+        RexGrants { open_links: true, forward_ports: true, agent_screens: true, passwords: true, clipboard: true, ui_remote_control: false, ssh_keys: false, send_files: true, run_commands: true }
     }
 
     /// Whether anything is granted.
     pub fn any(&self) -> bool {
-        self.open_links || self.forward_ports || self.agent_screens || self.passwords || self.clipboard || self.ssh_keys || self.send_files || self.run_commands
+        self.open_links || self.forward_ports || self.agent_screens || self.passwords || self.clipboard || self.ui_remote_control || self.ssh_keys || self.send_files || self.run_commands
     }
 }
 
@@ -4008,7 +4011,18 @@ impl ScreenSaverSettings {
 
 impl Default for ScreenSaverSettings {
     fn default() -> Self {
-        ScreenSaverSettings { enabled: true, module: "Night Shift".into(), run_minutes: 5, lock: false, lock_minutes: 5, lock_delay_seconds: Some(0), fade_now: None, never_fade: None, show_time: false, options: Default::default() }
+        ScreenSaverSettings {
+            enabled: true,
+            module: "Night Shift".into(),
+            run_minutes: 5,
+            lock: false,
+            lock_minutes: 5,
+            lock_delay_seconds: Some(0),
+            fade_now: None,
+            never_fade: None,
+            show_time: false,
+            options: Default::default(),
+        }
     }
 }
 

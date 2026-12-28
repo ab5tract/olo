@@ -12,11 +12,14 @@ pub(crate) struct Platform {
     session: Option<Session>,
     binding: Option<Arc<()>>,
     pending: Option<String>,
+    pub(crate) workspace: Option<olo_rex::NewWorkspace>,
     action: String,
     capture_on_open: bool,
+    layout_error: Option<String>,
 }
 
 enum Session {
+    Terminal(olo_rex::TerminalSurface),
     Files(Child<olo_tracker::FolderPane>),
     Activity(Child<olo_activity::Activity>),
     Disk(Child<olo_disk_usage::UsagePane>),
@@ -24,7 +27,7 @@ enum Session {
 }
 
 pub(super) fn component(n: &Node) -> bool {
-    matches!(n.kind.as_str(), "FolderView" | "ActivityBrowser" | "VolumePicker" | "UsageMap" | "CapturePreview" | "CaptureDestination" | "CaptureActions")
+    matches!(n.kind.as_str(), "FolderView" | "ActivityBrowser" | "TerminalLayout" | "VolumePicker" | "UsageMap" | "CapturePreview" | "CaptureDestination" | "CaptureActions")
 }
 
 // A native child belongs to a single visible slot. An enclosing script
@@ -51,6 +54,7 @@ pub(crate) fn slot(view: &View, host: Foundation) -> Option<&Node> {
             && match host {
                 Foundation::Files => n.kind == "FolderView",
                 Foundation::Activity => n.kind == "ActivityBrowser",
+                Foundation::Rex => n.kind == "TerminalLayout",
                 Foundation::Storage => matches!(n.kind.as_str(), "VolumePicker" | "UsageMap"),
                 Foundation::Capture => n.kind == "CapturePreview",
                 _ => false,
@@ -93,16 +97,34 @@ impl Platform {
     pub(crate) fn sync(&mut self, host: Foundation, view: &View, saved: Option<&Value>, cx: &mut Cx<Window>) {
         // Reattaching a preview after a live edit must not ask again.
         let request_capture = self.take_capture_request();
+        self.layout_error = None;
         let Some(n) = slot(view, host) else {
             self.binding = None;
             self.session = None;
             self.action.clear();
             return;
         };
+        // Validate the full description before changing the running surface.
+        // A rejected edit must not replace a shell or trigger a command.
+        let mut layout = None;
+        if host == Foundation::Rex {
+            match workspace::Description::read(n).and_then(workspace::Description::install) {
+                Ok(value) => layout = Some(value),
+                Err(problem) => {
+                    self.layout_error = Some(problem);
+                    return;
+                }
+            }
+        }
         if self.session.is_none() {
             let id = Arc::new(());
             self.binding = Some(id.clone());
             self.session = Some(match host {
+                Foundation::Rex => {
+                    let workspace = olo_rex::TerminalSurface::new(cx, saved.and_then(|s| s.get("workspace")?.as_str()), self.workspace.take());
+                    workspace.subscribe(cx, move |w, e, cx| Self::forward(w, &id, e, cx));
+                    Session::Terminal(workspace)
+                }
                 Foundation::Files => {
                     let prior = self.pending.take().or_else(|| saved?.get("folder")?.as_str().map(str::to_owned));
                     let pane = cx.new_view(move |cx| match prior {
@@ -141,6 +163,7 @@ impl Platform {
             });
         }
         match self.session.as_ref().unwrap() {
+            Session::Terminal(c) => c.configure(n.string("navigation"), n.string("setup"), layout.expect("checked terminal layout"), cx),
             Session::Files(c) => c.update(cx, |p, cx| p.configure(n.string("mode"), n.flag("navigator"), cx)),
             Session::Activity(c) => {
                 let sections = n.props.get("sections").and_then(Value::as_array).into_iter().flatten().take(32).filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
@@ -180,14 +203,40 @@ impl Platform {
 
     pub(crate) fn state(&self, cx: &WindowCx) -> Value {
         match self.session.as_ref() {
+            Some(Session::Terminal(c)) => serde_json::json!({"workspace":c.snapshot(cx)}),
             Some(Session::Files(pane)) => serde_json::json!({"folder":pane.read(cx).opaque_state()}),
             Some(Session::Disk(pane)) => serde_json::json!({"disk":pane.read(cx).otalk_save()}),
             _ => Value::Null,
         }
     }
 
+    // The layer can offer one of these sheets. It cannot supply a
+    // command, a host or an invitation, or press the button itself.
+    pub(super) fn terminal_tool(&self, n: &Node, cx: &Cx<Window>) -> Element {
+        let Some(sheet) = olo_rex::TerminalSheet::named(n.string("sheet")) else {
+            return Button::new("Unavailable").enabled(false).into_element();
+        };
+        let binding = self.binding.clone();
+        Button::new(sheet.title())
+            .enabled(!n.flag("disabled") && n.callbacks.is_empty() && matches!(self.session, Some(Session::Terminal(_))))
+            .on_click(cx.listener(move |w, _, cx| {
+                let platform = &w.controls.platform;
+                if let (Some(old), Some(live), Some(Session::Terminal(pane))) = (&binding, &platform.binding, &platform.session)
+                    && Arc::ptr_eq(old, live)
+                    && w.component_view().is_some()
+                {
+                    pane.open_sheet(sheet, cx);
+                }
+            }))
+            .into_element()
+    }
+
     pub(super) fn element(&self, n: &Node) -> Element {
+        if let Some(reason) = &self.layout_error {
+            return olo_kit::widgets::inline_error(reason.to_owned());
+        }
         let body = match (&self.session, n.kind.as_str()) {
+            (Some(Session::Terminal(p)), "TerminalLayout") => p.element(),
             (Some(Session::Files(p)), "FolderView") => p.element(),
             (Some(Session::Activity(p)), "ActivityBrowser") => p.element(),
             (Some(Session::Disk(p)), "VolumePicker" | "UsageMap") => p.element(),
@@ -199,8 +248,9 @@ impl Platform {
         div().flex().flex_col().flex_1().min_h_0().min_w_0().overflow_hidden().child(body)
     }
 
-    pub(crate) fn menus(&self, cx: &WindowCx) -> Vec<Menu> {
+    pub(crate) fn menus(&self, cx: &mut WindowCx) -> Vec<Menu> {
         match &self.session {
+            Some(Session::Terminal(p)) => p.menus(cx),
             Some(Session::Files(p)) => p.read(cx).otalk_menus(cx),
             Some(Session::Activity(p)) => p.read(cx).otalk_menus(),
             Some(Session::Disk(p)) => p.read(cx).otalk_menus(),
@@ -211,7 +261,7 @@ impl Platform {
 
     pub(crate) fn accepts_key(&self, key: &olo_kit::Keystroke) -> bool {
         match self.session {
-            Some(Session::Files(_) | Session::Capture(_)) => false,
+            Some(Session::Files(_) | Session::Capture(_) | Session::Terminal(_)) => false,
             Some(Session::Activity(_)) => key.modifiers.alt && matches!(key.key.as_str(), "left" | "right"),
             Some(Session::Disk(_)) => matches!(key.key.as_str(), "escape" | "backspace") || key.modifiers.control && key.key == "up",
             _ => true,
@@ -220,6 +270,7 @@ impl Platform {
 
     pub(crate) fn command(&self, cmd: &str, cx: &mut WindowCx) -> bool {
         match &self.session {
+            Some(Session::Terminal(p)) => p.command(cmd, cx),
             Some(Session::Files(p)) => p.update(cx, |p, cx| p.otalk_command(cmd, cx)),
             Some(Session::Activity(p)) => p.update(cx, |p, cx| p.otalk_command(cmd, cx)),
             Some(Session::Disk(p)) => p.update(cx, |p, cx| p.otalk_command(cmd, cx)),
@@ -229,11 +280,17 @@ impl Platform {
     }
 
     pub(crate) fn active(&self, active: bool, cx: &mut WindowCx) {
+        if let Some(Session::Terminal(p)) = &self.session {
+            p.active(active, cx);
+        }
         if let Some(Session::Files(p)) = &self.session {
             p.update(cx, |p, cx| p.window_activated(active, cx))
         }
     }
     pub(crate) fn close(&self, cx: &mut WindowCx) {
+        if let Some(Session::Terminal(p)) = &self.session {
+            p.close(cx);
+        }
         if let Some(Session::Files(p)) = &self.session {
             p.update(cx, |p, cx| p.window_closing(cx))
         }
@@ -244,14 +301,27 @@ impl Platform {
         }
     }
 
-    pub(crate) fn has_folder(&self) -> bool {
-        matches!(self.session, Some(Session::Files(_)))
+    pub(crate) fn prepare_upgrade(&self, cx: &mut WindowCx) {
+        if let Some(Session::Terminal(p)) = &self.session {
+            p.prepare_upgrade(cx);
+        }
+    }
+
+    pub(crate) fn takes_drops(&self) -> bool {
+        matches!(self.session, Some(Session::Files(_) | Session::Terminal(_)))
     }
 
     pub(crate) fn drop_over(&self, offer: Option<&DropOffer>, at: Point<Pixels>, cx: &mut WindowCx) -> Option<DropAccept> {
-        if let Some(Session::Files(p)) = &self.session { p.update(cx, |p, cx| p.drop_over(offer, at, cx)) } else { None }
+        match &self.session {
+            Some(Session::Files(p)) => p.update(cx, |p, cx| p.drop_over(offer, at, cx)),
+            Some(Session::Terminal(p)) => p.drop_over(offer, at, cx),
+            _ => None,
+        }
     }
     pub(crate) fn dropped(&self, files: Dropped, cx: &mut WindowCx) {
+        if let Some(Session::Terminal(p)) = &self.session {
+            return p.dropped(files, cx);
+        }
         if let Some(Session::Files(p)) = &self.session {
             p.update(cx, |p, cx| {
                 if p.takes_drops() {
@@ -304,6 +374,11 @@ mod tests {
         let mut hidden = panel();
         hidden.props.insert("away".into(), Value::Bool(true));
         assert!(slot(&view(vec![hidden]), Foundation::Files).is_none());
+        let terminal = || node("TerminalLayout", vec![]);
+        assert!(slot(&view(vec![terminal()]), Foundation::Rex).is_some());
+        assert!(slot(&view(vec![terminal()]), Foundation::None).is_none());
+        assert!(slot(&view(vec![terminal(), terminal()]), Foundation::Rex).is_none());
+        assert!(slot(&view(vec![node("Button", vec![terminal()])]), Foundation::Rex).is_none());
         let screen = || node("CapturePreview", vec![]);
         let actions = || node("CaptureActions", vec![]);
         assert!(slot(&view(vec![screen(), actions(), actions()]), Foundation::Capture).is_none());

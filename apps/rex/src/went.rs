@@ -27,7 +27,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Place {
     /// A tab of a session: a top-level one, or a child tab (a subagent's).
-    Tab { host: String, session: String, window: String },
+    Tab {
+        host: String,
+        session: String,
+        window: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane: Option<String>,
+    },
     /// An agent's screen.
     Screen(ScreenId),
 }
@@ -60,7 +66,7 @@ impl Went {
     /// (or where Back or Forward just went). `top` is the top-level tab a
     /// tab is under (itself, for one).
     pub fn shows(&mut self, place: Place, top: Option<&str>) {
-        if let (Place::Tab { host, session, window }, Some(top)) = (&place, top) {
+        if let (Place::Tab { host, session, window, .. }, Some(top)) = (&place, top) {
             let key = (host.clone(), session.clone(), top.to_owned());
             if self.last_under.last().is_none_or(|(k, w)| *k != key || w != window) {
                 self.last_under.retain(|(k, _)| *k != key);
@@ -71,6 +77,16 @@ impl Went {
             }
         }
         match &mut self.places {
+            // On the first draw after restoring a tab-only visit, fill
+            // in its pane without discarding the Forward list.
+            Some(h)
+                if matches!((h.here(), &place),
+                    (Place::Tab { host, session, window, pane: None }, Place::Tab { host: to, session: sid, window: tab, pane: Some(_) })
+                        if (host, session, window) == (to, sid, tab)
+                ) =>
+            {
+                h.update(place)
+            }
             Some(h) => h.visit(place),
             None => self.places = Some(History::new(place)),
         }
@@ -98,6 +114,30 @@ impl Went {
         }
     }
 
+    /// A transfer changes the address of a visit, not the order of
+    /// visits or the cursor used by Back and Forward.
+    pub(crate) fn transferred(&mut self, moved: &crate::workspace::Transfer) {
+        if let Some(history) = &self.places {
+            let (places, at) = history.places();
+            let mut places = places.to_vec();
+            for place in &mut places {
+                if let Place::Tab { host, session, window, .. } = place
+                    && *host == moved.host
+                    && *session == moved.from
+                    && moved.moved(window)
+                {
+                    session.clone_from(&moved.to);
+                }
+            }
+            self.places = History::with_places(places, at);
+        }
+        for ((host, session, top), _) in &mut self.last_under {
+            if *host == moved.host && *session == moved.from && moved.moved(top) {
+                session.clone_from(&moved.to);
+            }
+        }
+    }
+
     pub fn saved(&self) -> Saved {
         let (places, at) = self.places.as_ref().map(|h| h.places()).map_or((Vec::new(), 0), |(p, at)| (p.to_vec(), at));
         Saved { places, at, last_under: self.last_under.clone() }
@@ -113,7 +153,7 @@ mod tests {
     use super::*;
 
     fn tab(window: &str) -> Place {
-        Place::Tab { host: "local".into(), session: "s".into(), window: window.into() }
+        Place::Tab { host: "local".into(), session: "s".into(), window: window.into(), pane: None }
     }
 
     /// Ben's case: a lead's tab, then three of its subagents chosen one

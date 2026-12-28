@@ -1,0 +1,39 @@
+// @id workspace-keys
+view workspaceKeys() for line rex.keys {
+    KeyBindings(name: "Shortcuts") {
+        // Use the matching Olo shortcuts on each keyboard profile.
+        KeyBinding("client.window.new", keys: "cmd+n", profile: "rex.new-window")
+        KeyBinding("client.tab.new", keys: "cmd+t", profile: "rex.new-tab")
+        KeyBinding("pane.close", keys: "cmd+w", profile: "rex.close-pane")
+        KeyBinding("client.tab.close", keys: "alt+cmd+w", profile: "rex.close-tab")
+
+        KeyBinding("pane.copy", keys: "cmd+c", profile: "rex.copy")
+        KeyBinding("pane.paste", keys: "cmd+v", profile: "rex.paste")
+        KeyBinding("pane.select_all", keys: "cmd+a", profile: "rex.select-all")
+        KeyBinding("client.find.open", keys: "cmd+f", profile: "rex.find")
+        KeyBinding("client.find.next", keys: "cmd+g", profile: "rex.find-again")
+        KeyBinding("client.find.previous", keys: "alt+cmd+g", profile: "rex.find-previous")
+        KeyBinding("terminal.clear_scrollback", keys: "cmd+k", profile: "rex.clear")
+        KeyBinding("client.font.increase", keys: "cmd+=", profile: "rex.bigger")
+        KeyBinding("client.font.decrease", keys: "cmd+-", profile: "rex.smaller")
+        KeyBinding("client.font.reset", keys: "cmd+0", profile: "rex.default-size")
+
+        KeyBinding("client.navigate.back", keys: "cmd+[", profile: "rex.back")
+        KeyBinding("client.navigate.forward", keys: "cmd+]", profile: "rex.forward")
+        KeyBinding("client.tab.previous", keys: "alt+cmd+[", profile: "rex.prev-tab")
+        KeyBinding("client.tab.next", keys: "alt+cmd+]", profile: "rex.next-tab")
+        KeyBinding("client.tab.previous", keys: "ctrl+shift+tab", profile: "previous-tab")
+        KeyBinding("client.tab.next", keys: "ctrl+tab", profile: "next-tab")
+        for n in 1...9 {
+            KeyBinding("client.tab.goto", keys: "cmd+{n}", profile: "rex.tab-{n}", args: "\{\"index\":{n}\}")
+        }
+
+        KeyBinding("pane.split.right", keys: "cmd+d", profile: "rex.split-right")
+        KeyBinding("pane.split.down", keys: "alt+cmd+d", profile: "rex.split-down")
+        KeyBinding("pane.zoom", keys: "shift+cmd+enter", profile: "rex.zoom-pane")
+        KeyBinding("client.sidebar.toggle", keys: "alt+cmd+s", profile: "rex.sidebar")
+        KeyBinding("terminal.copy_mode", keys: "alt+cmd+c", profile: "rex.copy-mode")
+        KeyBinding("agent.jump_next_blocked", keys: "cmd+j", profile: "rex.next-waiting")
+    }
+}
+// @end

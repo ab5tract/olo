@@ -13,6 +13,7 @@ pub(crate) mod platform;
 mod readings;
 mod stepper;
 pub(crate) mod toggle_matrix;
+mod workspace;
 use layout::Flow;
 
 use std::{
@@ -258,10 +259,11 @@ impl Controls {
         // the controls attached so a second press still hits the same
         // native button under Olo's double-click guard.
         let mut root = div().id("otalk-content").flex().flex_col().flex_1().min_h_0().min_w_0();
-        for node in &view.nodes {
-            if !matches!(node.kind.as_str(), "Title" | "Commands") {
-                root = root.child(self.element(node, false, false, gestures, Flow::root(viewport), cx));
-            }
+        let nodes = view.nodes.iter().filter(|n| !matches!(n.kind.as_str(), "Title" | "Commands"));
+        let flow = Flow::root(viewport, nodes.clone().nth(1).is_none());
+        for node in nodes {
+            let item = self.element(node, false, false, gestures, flow, cx);
+            root = root.child(if layout::fill_stack(node, false) { item.flex_grow() } else { item });
         }
         root
     }
@@ -293,10 +295,40 @@ impl Controls {
         flow.action_row |= (presses || twice) && matches!(kind, "Row" | "ListItem");
         let mut element = match control {
             Control::Playfield => game::playfield(n),
-            Control::Commands | Control::Sprite => return div().hidden(),
-            Control::VolumePicker | Control::UsageMap | Control::FolderView | Control::ActivityBrowser | Control::CapturePreview | Control::CaptureDestination | Control::CaptureActions => {
-                self.platform.element(n)
-            }
+            Control::Commands
+            | Control::Sprite
+            | Control::Navigator
+            | Control::NavigationItem
+            | Control::NavigationAction
+            | Control::HostTree
+            | Control::ActivityList
+            | Control::WorkspaceArea
+            | Control::TabStrip
+            | Control::Breadcrumbs
+            | Control::FindBar
+            | Control::PaneGrid
+            | Control::StatusLine
+            | Control::StatusItem
+            | Control::AppMenu
+            | Control::CommandItem
+            | Control::CommandList
+            | Control::KeyBindings
+            | Control::KeyBinding
+            | Control::CommandBrowser
+            | Control::CommandCategory
+            | Control::CommandTool
+            | Control::PreferenceBook
+            | Control::PreferenceSection
+            | Control::PreferenceItem => return div().hidden(),
+            Control::VolumePicker
+            | Control::UsageMap
+            | Control::FolderView
+            | Control::ActivityBrowser
+            | Control::TerminalLayout
+            | Control::CapturePreview
+            | Control::CaptureDestination
+            | Control::CaptureActions => self.platform.element(n),
+            Control::TerminalTool => self.platform.terminal_tool(n, cx),
             Control::Readout => keypad::readout(n, &self.inputs, cx),
             Control::Button if flow.keypad => keypad::key(n, cx, &self.inputs, flow.math_keypad),
             Control::Help => StringView::new(n.string("content").to_owned()).small(true).dim(true).lines(4).into_element(),

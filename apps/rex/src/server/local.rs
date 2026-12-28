@@ -1,0 +1,333 @@
+//! An explicit request in OTalk can update this computer's installed Rex
+//! package. PackageKit checks its signature and asks for authorization.
+//! A change of repository or installation method belongs to the administrator.
+
+use olo_rex_client::{
+    ControlClient,
+    manage::upgrade::{self, Channel, Installation},
+};
+use olo_system::{
+    packages::{self, Package, Progress},
+    systemd::{self, UnitState},
+};
+use std::{
+    fs, io,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+const EXE: &str = "/usr/bin/rex";
+const APT: &str = "/etc/apt/sources.list.d/rex.sources";
+const DNF: &str = "/etc/yum.repos.d/rex.repo";
+const UNITS: [&str; 4] = ["rex.service", "rex.socket", "rex-login-server.service", "rex-login-server.socket"];
+const ADMIN: &str = "Ask the administrator to check the installed Rex package and its signed repository.";
+const CHANGED: &str = "The installation or running server changed. Check again before updating.";
+const SAVING: &str = "Couldn’t save the server settings. Ask the administrator to make a backup before updating.";
+
+#[derive(Clone, PartialEq)]
+struct Installed {
+    method: Installation,
+    channel: Channel,
+    source: String,
+    id: String,
+    arch: String,
+    version: String,
+    commit: String,
+    units: Vec<UnitState>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct Plan {
+    before: Installed,
+    package: String,
+    version: String,
+    running: String,
+    instance: String,
+    selected: u32,
+    sessions: u64,
+}
+
+fn source(method: Installation, text: &str) -> Option<Channel> {
+    let field = |prefix: &str| {
+        let mut choices = text.lines().filter_map(|line| line.trim().strip_prefix(prefix)).map(str::trim);
+        let value = choices.next()?;
+        choices.next().is_none().then_some(value)
+    };
+    let name = match method {
+        Installation::Apt
+            if field("URIs:")?.trim_end_matches('/') == "https://pkgs.superlogical.com/rex/apt"
+                && matches!(field("Signed-By:")?, "/usr/share/keyrings/rex-archive-keyring.gpg" | "/etc/apt/keyrings/rex-archive-keyring.gpg")
+                && !text.lines().any(|l| l.to_ascii_lowercase().starts_with("trusted:")) =>
+        {
+            field("Suites:")?
+        }
+        Installation::Dnf if field("repo_gpgcheck=")? == "1" && field("gpgcheck=")? == "1" && field("gpgkey=")? == "https://pkgs.superlogical.com/rex/keys/rex.asc" => {
+            field("baseurl=")?.strip_prefix("https://pkgs.superlogical.com/rex/rpm/")?.split_once('/')?.0
+        }
+        _ => return None,
+    };
+    Channel::parse(name)
+}
+
+fn installed() -> Result<Installed, String> {
+    let metadata = fs::symlink_metadata(EXE).map_err(|_| ADMIN)?;
+    if !metadata.is_file() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+        return Err(ADMIN.into());
+    }
+    let mut directories = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect::<Vec<_>>();
+    directories.push("/usr/local/bin".into());
+    if let Some(home) = std::env::var_os("HOME") {
+        directories.push(PathBuf::from(home).join(".local/bin"));
+    }
+    if directories.iter().filter_map(|dir| dir.join("rex").metadata().ok()).any(|info| info.is_file() && info.mode() & 0o111 != 0 && (metadata.dev(), metadata.ino()) != (info.dev(), info.ino())) {
+        return Err("More than one copy of Rex is installed. Choose which copy to keep on the host before updating.".into());
+    }
+    let system = olo_xdg::reference::try_read_text(Path::new("/etc/os-release"), 65536).map_err(|_| ADMIN)?;
+    let distro = system.lines().find_map(|l| l.strip_prefix("ID=")).unwrap_or_default().trim_matches('"');
+    let (method, file) = match distro {
+        "ubuntu" => (Installation::Apt, APT),
+        "fedora" => (Installation::Dnf, DNF),
+        _ => return Err(ADMIN.into()),
+    };
+    let repo = olo_xdg::reference::try_read_text(Path::new(file), 65536).map_err(|_| ADMIN)?;
+    let channel = source(method, &repo).ok_or(ADMIN)?;
+    let mut matches = packages::resolve(&["rex"]).map_err(|_| ADMIN)?.into_iter().filter(|p| p.installed && p.name() == "rex");
+    let package = matches.next().ok_or(ADMIN)?;
+    if matches.next().is_some() {
+        return Err(ADMIN.into());
+    }
+    let arch = package.id.split(';').nth(2).ok_or(ADMIN)?.to_owned();
+    if !matches!((std::env::consts::ARCH, arch.as_str()), ("x86_64", "amd64" | "x86_64") | ("aarch64", "arm64" | "aarch64")) {
+        return Err(ADMIN.into());
+    }
+    let version = upgrade::package_version(method, package.version()).ok_or(ADMIN)?;
+    let output = std::process::Command::new(EXE).arg("version").env_clear().stdin(std::process::Stdio::null()).output().map_err(|_| ADMIN)?;
+    let report = String::from_utf8(output.stdout).map_err(|_| ADMIN)?;
+    let commit = report.lines().find_map(|line| line.strip_prefix("commit: ")).filter(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit())).ok_or(ADMIN)?;
+    if !output.status.success() || report.lines().next().and_then(|line| line.strip_prefix("rex ")) != Some(version.as_str()) {
+        return Err(ADMIN.into());
+    }
+    let units = UNITS.iter().map(|name| systemd::unit_state(name).map_err(|_| ADMIN)).collect::<Result<Vec<_>, _>>()?;
+    Ok(Installed { method, channel, source: repo, id: package.id, arch, version, commit: commit.to_owned(), units })
+}
+
+fn choose(before: &Installed, updates: &[Package]) -> Result<(String, String), String> {
+    let mut choices = updates.iter().filter_map(|p| {
+        let mut fields = p.id.split(';');
+        let (name, version, arch, repo) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+        if name != "rex" || arch != before.arch || fields.next().is_some() || !matches!(repo, "rex" | "Rex" | "pkgs.superlogical.com") {
+            return None;
+        }
+        let version = upgrade::package_update(before.method, before.channel, &before.version, version)?;
+        Some((p.id.clone(), version))
+    });
+    let first = choices.next().ok_or("PackageKit has no verified Rex update for this channel.")?;
+    if choices.next().is_some() {
+        return Err(ADMIN.into());
+    }
+    Ok(first)
+}
+
+fn control() -> Result<ControlClient, String> {
+    let hub = crate::ui::app_hub().ok_or(CHANGED)?;
+    let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+    let host = state.hosts.get("local").filter(|h| h.is_local && h.server_socket.is_some()).ok_or(CHANGED)?;
+    host.control.clone().ok_or_else(|| CHANGED.into())
+}
+
+pub(crate) async fn check() -> Result<Plan, String> {
+    crate::alternate::profile().ok_or(ADMIN)?;
+    let ctrl = control()?;
+    let (status, version) = tokio::try_join!(ctrl.server_status(), ctrl.server_version()).map_err(|_| CHANGED)?;
+    let status = status.payload;
+    let current = version.payload;
+    let selected = ctrl.api_revision();
+    let probe = tokio::task::spawn_blocking(move || {
+        let process = fs::read_link(format!("/proc/{}/exe", status.pid)).map_err(|_| ADMIN)?;
+        if process != Path::new(EXE) && process != Path::new("/usr/bin/rex (deleted)") {
+            return Err(ADMIN.into());
+        }
+        let before = installed()?;
+        let updates = packages::updates().map_err(|_| ADMIN)?;
+        let (package, version) = choose(&before, &updates)?;
+        Ok::<_, String>(Plan {
+            before,
+            package,
+            version,
+            running: format!("{} ({:.12})", current.version, current.commit),
+            selected,
+            instance: status.instance_id,
+            sessions: status.session_count as u64,
+        })
+    })
+    .await
+    .map_err(|_| CHANGED)??;
+    if !control()?.same_connection(&ctrl) {
+        return Err(CHANGED.into());
+    }
+    Ok(probe)
+}
+
+impl Plan {
+    pub(crate) fn question(&self) -> String {
+        let installed = format!("{} ({:.12})", self.before.version, self.before.commit);
+        let route = format!("{} · {} · {}", self.before.method.name(), self.before.arch, self.before.channel.name());
+        let target = if let Some((commit, api)) = upgrade::verified_build(&self.version) { format!("{} ({commit:.12}) · API {api}", self.version) } else { self.version.clone() };
+        let impact = if self.before.units[0].active {
+            "Updating can restart the shared server and end every program on it. Save everyone’s work first."
+        } else if self.before.units[2].active {
+            "The login service may restart. Each account keeps its running server until its clients and sessions close."
+        } else {
+            "Running servers keep their current build until they stop. Stopped services stay stopped."
+        };
+        olo_kit::tr!("Update {} on this computer to {}?\n{}\nInstalled {} · Running {} · API {}\nOpen sessions on this connection · {}\n{}\nOTalk will save the settings in its private recovery folder. PackageKit may ask for authorization.",
+            EXE, target, route, installed, self.running, self.selected, self.sessions, olo_kit::words::tr(impact)).to_string()
+    }
+}
+
+// Save regular configuration files only. Never follow links into a
+// different tree or copy a service socket, database or runtime directory.
+fn copy_settings(path: &Path, backup: &Path, bytes: &mut u64, entries: &mut usize) -> io::Result<()> {
+    let info = match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    *entries = entries.checked_sub(1).ok_or(io::ErrorKind::InvalidData)?;
+    let to = backup.join(path.strip_prefix("/").map_err(io::Error::other)?);
+    if info.is_dir() {
+        fs::create_dir_all(&to)?;
+        for item in fs::read_dir(path)? {
+            copy_settings(&item?.path(), backup, bytes, entries)?;
+        }
+    } else {
+        if !info.is_file() || info.len() > *bytes {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let content = olo_xdg::reference::read_bytes(path, *bytes).ok_or(io::ErrorKind::InvalidData)?;
+        *bytes -= content.len() as u64;
+        fs::create_dir_all(to.parent().unwrap())?;
+        private_write(&to, &content)?;
+    }
+    Ok(())
+}
+
+fn private_write(path: &Path, content: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(path)?;
+    file.write_all(content)?;
+    file.sync_all()
+}
+
+fn backup(before: &Installed, dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new().mode(0o700).create(dir)?;
+    let (mut bytes, mut entries) = (16 * 1024 * 1024, 512);
+    for path in ["/etc/rex", "/etc/pam.d/rex-login-server", if before.method == Installation::Apt { APT } else { DNF }] {
+        copy_settings(Path::new(path), dir, &mut bytes, &mut entries)?;
+    }
+    for name in UNITS {
+        for suffix in ["", ".d"] {
+            copy_settings(&PathBuf::from(format!("/etc/systemd/system/{name}{suffix}")), dir, &mut bytes, &mut entries)?;
+        }
+    }
+    let record = serde_json::json!({"package":before.id, "commit":before.commit, "channel":before.channel, "units":before.units});
+    private_write(&dir.join("previous.json"), &serde_json::to_vec_pretty(&record)?)
+}
+
+pub(crate) async fn apply(plan: Plan, cancel: Arc<AtomicBool>, progress: impl Fn(String) + Send + 'static) -> Result<String, String> {
+    if check().await? != plan {
+        return Err(CHANGED.into());
+    }
+    let recovery = crate::alternate::profile().ok_or(ADMIN)?.join(format!("rex-recovery-{}", uuid::Uuid::new_v4()));
+    let updated = tokio::task::spawn_blocking(move || {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Cancelled before changing Rex.".into());
+        }
+        progress("Saving the old configuration…".into());
+        backup(&plan.before, &recovery).map_err(|_| SAVING)?;
+        if installed()? != plan.before {
+            return Err(CHANGED.into());
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err("Cancelled before changing Rex.".into());
+        }
+        progress("Installing Rex…".into());
+        let uncertain = || format!("Check PackageKit and the recovery copy in {} before retrying.", recovery.display());
+        packages::update(vec![plan.package.clone()], &mut |stage| match stage {
+            Progress::Percent(p) => progress(format!("{p}%")),
+            Progress::Status(text) => progress(text.into()),
+            Progress::Package(_) => {}
+        })
+        .map_err(|_| uncertain())?;
+        progress("Checking the installed program…".into());
+        let after = installed().map_err(|_| uncertain())?;
+        if after.id.rsplit_once(';').map(|v| v.0) != plan.package.rsplit_once(';').map(|v| v.0)
+            || after.version != plan.version
+            || after.channel != plan.before.channel
+            || after.units != plan.before.units
+            || upgrade::verified_build(&after.version).is_some_and(|(commit, _)| commit != after.commit)
+        {
+            return Err(uncertain());
+        }
+        Ok::<_, String>((after, recovery))
+    })
+    .await
+    .map_err(|_| "Check the installed and running versions before trying again.")??;
+    let (after, recovery) = updated;
+    let active = if let Ok(ctrl) = control() { ctrl.server_version().await.is_ok_and(|v| v.payload.version == after.version && v.payload.commit == after.commit) } else { false };
+    let status = if active { "Rex is running the installed build." } else { "Rex is installed. Activation is pending." };
+    Ok(format!("{} · {}\n{}", after.version, olo_kit::words::tr(status), recovery.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_update_pins_the_package_id_and_keeps_the_configured_channel() {
+        let repository = "[rex]\nbaseurl=https://pkgs.superlogical.com/rex/rpm/snapshot/$basearch\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=https://pkgs.superlogical.com/rex/keys/rex.asc\n";
+        assert_eq!(source(Installation::Dnf, repository), Some(Channel::Snapshot));
+        assert!(source(Installation::Dnf, &repository.replace("repo_gpgcheck=1", "repo_gpgcheck=0")).is_none());
+        let apt = "URIs: https://pkgs.superlogical.com/rex/apt\nSuites: preview\nSigned-By: /usr/share/keyrings/rex-archive-keyring.gpg\n";
+        assert_eq!(source(Installation::Apt, apt), Some(Channel::Preview));
+        assert!(source(Installation::Apt, &format!("{apt}Trusted: yes\n")).is_none());
+        let installed = Installed {
+            method: Installation::Dnf,
+            channel: Channel::Snapshot,
+            source: repository.into(),
+            id: "rex;1.1.0~alpha.3927-1;x86_64;installed".into(),
+            arch: "x86_64".into(),
+            version: "1.1.0-snapshot.3927".into(),
+            commit: "a".repeat(40),
+            units: vec![UnitState::default(); 4],
+        };
+        let package = |id: &str| Package { id: id.into(), summary: String::new(), installed: false };
+        let desired = package("rex;1.1.0~alpha.3930-1;x86_64;rex");
+        let (id, version) = choose(&installed, std::slice::from_ref(&desired)).unwrap();
+        assert_eq!(id, desired.id);
+        assert_eq!(upgrade::verified_build(&version).unwrap().1, 75);
+        for other in ["rex;1.1.0~preview.4-1;x86_64;rex", "rex;1.1.0~alpha.10-1;x86_64;rex", "rex;1.1.0~alpha.3930-1;arm64;rex", "rex;1.1.0~alpha.3930-1;x86_64;third-party"] {
+            assert!(choose(&installed, &[package(other)]).is_err());
+        }
+        assert!(choose(&installed, &[desired.clone(), desired]).is_err());
+    }
+
+    #[test]
+    fn backup_requires_readable_regular_files_and_never_follows_links() {
+        let private = crate::test_dir::with_limit("rx-", 70);
+        let source = private.path().join("settings");
+        let dest = private.path().join("copy");
+        fs::write(&source, b"fixture").unwrap();
+        copy_settings(&source, &dest, &mut 256, &mut 4).unwrap();
+        let saved = dest.join(source.strip_prefix("/").unwrap());
+        assert_eq!(fs::read(&saved).unwrap(), b"fixture");
+        assert_eq!(saved.metadata().unwrap().mode() & 0o777, 0o600);
+        let link = private.path().join("link");
+        std::os::unix::fs::symlink(&source, &link).unwrap();
+        assert!(copy_settings(&link, &dest, &mut 256, &mut 4).is_err());
+        assert!(copy_settings(&source, &dest, &mut 3, &mut 4).is_err());
+    }
+}

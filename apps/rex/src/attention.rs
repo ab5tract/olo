@@ -1,5 +1,8 @@
 //! Olo notifications for work outside the focused workspace. A pane owns one
 //! notification until it is seen, dismissed, or its session goes away.
+mod policy;
+
+pub(crate) use policy::{MutedTab, instance, terminal_text};
 use std::collections::{HashMap, HashSet};
 
 use olo_kit::notify::{Note, NoteEvent, NoteId, NoteKind, Notifier};
@@ -23,6 +26,18 @@ impl Target {
         }
     }
 
+    fn follow(&mut self, moved: &crate::workspace::Transfer) -> bool {
+        if let Self::Pane(key) = self
+            && key.host_key == moved.host
+            && key.session_id == moved.from
+            && moved.tabs.iter().any(|tab| tab.blocks.contains(&key.block_id))
+        {
+            key.session_id.clone_from(&moved.to);
+            return true;
+        }
+        false
+    }
+
     fn args(&self) -> Vec<String> {
         match self {
             Self::Pane(k) => vec!["--focus-block".into(), k.host_key.clone(), k.session_id.clone(), k.block_id.clone()],
@@ -37,14 +52,22 @@ pub struct Attention {
     notes: HashMap<Target, NoteId>,
     showing: HashMap<WinId, Target>,
     weak_crypto_seen: HashSet<String>,
+    unread_count: u32,
 }
 
 impl Attention {
     pub fn new() -> Self {
-        Self { notifier: Notifier::with_events("Olo Rex Client", "olo-rex", crate::ui::notification_event), notes: HashMap::new(), showing: HashMap::new(), weak_crypto_seen: HashSet::new() }
+        // Each OTalk profile has its own desktop identity. Its unread
+        // count must follow the same row as its windows.
+        let (name, entry) = if crate::alternate::profile().is_some() { ("Olo Rex Client (otalk)", olo_kit::app_id()) } else { ("Olo Rex Client", "olo-rex") };
+        Self { notifier: Notifier::with_events(name, entry, crate::ui::notification_event), notes: HashMap::new(), showing: HashMap::new(), weak_crypto_seen: HashSet::new(), unread_count: 0 }
     }
 
-    pub fn show(&mut self, target: Target, title: String, body: String, kind: NoteKind) {
+    pub(crate) fn preview_sound(&self, name: &str, volume: f32) {
+        self.notifier.play_cue(name, volume);
+    }
+
+    pub fn show(&mut self, target: Target, title: String, body: String, kind: NoteKind, activity: Option<crate::agent::AgentActivity>) {
         if self.showing.values().any(|front| target.visible_in(front)) {
             return;
         }
@@ -53,7 +76,24 @@ impl Attention {
             Target::Session { .. } => "Show Session",
             Target::Host(_) => "Show Host",
         };
-        let note = Note::new(title).body(body).kind(kind).icon("rex").action("default", action).shows(target.args());
+        let mut note = Note::new(title).body(body).kind(kind).icon("rex").action("default", action).shows(target.args());
+        if crate::alternate::profile().is_some() && matches!(&target, Target::Pane(_)) {
+            let model = crate::settings::otalk::current();
+            let signals = model.signals(activity);
+            if !signals.notification {
+                if signals.sound && !self.notes.contains_key(&target) {
+                    let (name, volume) = model.cue(activity);
+                    self.notifier.play_cue(name, volume);
+                }
+                return;
+            }
+            if signals.sound {
+                let (name, volume) = model.cue(activity);
+                note = note.cue(name, volume);
+            } else {
+                note.silent = true;
+            }
+        }
         let id = self.notifier.show(self.notes.get(&target).copied(), note);
         self.notes.insert(target, id);
     }
@@ -91,6 +131,35 @@ impl Attention {
 
     pub fn hide(&mut self, window: WinId) {
         self.showing.remove(&window);
+    }
+
+    /// A click on a notification that predates a move still opens that pane.
+    pub(crate) fn transferred(&mut self, moved: &crate::workspace::Transfer) {
+        for target in self.showing.values_mut() {
+            target.follow(moved);
+        }
+        let mut changed = Vec::new();
+        self.notes.retain(|target, id| {
+            let mut next = target.clone();
+            if next.follow(moved) {
+                changed.push((next, *id));
+                false
+            } else {
+                true
+            }
+        });
+        for (target, id) in changed {
+            if let Some(old) = self.notes.insert(target, id) {
+                self.notifier.close(old);
+            }
+        }
+    }
+
+    pub(crate) fn badge(&mut self, count: u32) {
+        if count != self.unread_count {
+            self.unread_count = count;
+            self.notifier.badge(count);
+        }
     }
 
     pub fn has_notes(&self) -> bool {
