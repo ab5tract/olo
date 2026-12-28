@@ -18,6 +18,7 @@ use crate::{Proposal, StopFlag, host::isolated};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Fixture {
+    /// Set the start time as a Unix timestamp in milliseconds.
     pub clock: i64,
     pub timezone: String,
     pub seed: u64,

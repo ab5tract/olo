@@ -137,7 +137,7 @@ other apps. The five desktop utilities leave the existing apps, default
 handlers and shortcuts in place.
 
 ```sh
-for app in mixer departures quiz convert pantry fieldbook calculator diskusage tracker activity screenshot
+for app in mixer departures quiz convert pantry fieldbook upkeep clatter calculator diskusage tracker activity screenshot
 do
     bin/otalk --profile "$HOME/.local/share/olo/otalk-demo-$app" demo "$app" --no-open
 done
@@ -166,6 +166,13 @@ reopens the calculator. If you already have a demo profile, skip
 * **Fieldbook** keeps a bird count for each outing. Open **Totals**,
   choose Mallard and enter the number you saw. Select **Add Sighting**
   to update the totals. Click an entry in **Sightings** to correct it.
+* **Upkeep** keeps a service log. Choose **Smoke alarms** and set
+  **Done on** to January 31, 2024. **Next due** shows February 29.
+  Choose **Mark Done**, then **Undo** to remove the entry.
+* **Clatter** plays an eight-step rhythm four times. Choose **Mute**
+  in **Rhythm** to try it silently. Click a pad, then use the arrow
+  keys and Space to change another one. Enter starts playback and
+  Escape stops it.
 * **Calculator** opens DeskCalc with its basic keypad. Color separates
   the operators, Clear and Equals from the digits. Right-click the keypad to switch to the scientific layout, hide the keys or change
   angle units. Use the arrow keys to revisit calculations.
@@ -345,9 +352,9 @@ public window of that app. Both menus include **Edit Source…**,
 **Manage Layers…** and **Review Access…**. **Rule for Control** lists
 the rules for controls in that window. A private window offers no edits.
 
-These two menus need the matching Olo Palette and Deskbar. On an older
-desktop, focus Hours, open Olo’s **Command Palette**, type “Ask for a
-Change” and choose the command for Hours. You can keep Rex running.
+These two menus need the matching Olo Palette and Deskbar. If either
+menu is missing, focus Hours, open Olo’s **Command Palette**, type “Ask
+for a Change” and choose the command for Hours. You can keep Rex running.
 
 Choose **Ask with Rex** and **Choose Agent…**. This saves your request.
 Starting with r7, the terminal opens inside the source window. You can

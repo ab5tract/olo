@@ -148,6 +148,9 @@ impl Operation {
     }
 }
 
+/// A batch or repair can include several edits. For a `check` edit, send
+/// only the OTalk statements inside the braces as one string in `steps`.
+/// Reusing a rule ID and check name replaces that check’s steps.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", tag = "edit", deny_unknown_fields)]
 pub enum Edit {

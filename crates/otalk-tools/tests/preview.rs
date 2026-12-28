@@ -25,3 +25,25 @@ fn the_client_holds_each_arrow_until_sam_reaches_the_first_ring_and_turns_back()
     assert_eq!(response.result["before"]["steps"], steps);
     Ok(())
 }
+
+#[test]
+fn screenshot_explains_a_name_error_and_clears_it_after_a_format_change() -> anyhow::Result<()> {
+    let app = otalk_examples::demo("screenshot")?;
+    let program = std::sync::Arc::new(app.effective(&[])?.compile(&[])?);
+    let name = "a".repeat(251);
+    let report = |issue| otalk_check::Step::Command { key: "preview".into(), action: "change".into(), args: vec![json!({"nameIssue":issue,"filename":"screenshot1","busy":false}).to_string().into()] };
+    let format = |i| otalk_check::Step::Command { key: "format".into(), action: "change".into(), args: vec![json!(i)] };
+    let mut steps = vec![
+        otalk_check::Step::Fill { key: "filename".into(), text: name.clone() },
+        format(4),
+        report(Some("long")),
+        otalk_check::Step::Expect { key: "long-name".into(), text: "Shorten the name. The limit is 255 bytes including the extension.".into() },
+        format(0),
+        report(None),
+    ];
+    steps.push(otalk_check::Step::Expect { key: "filename".into(), text: name });
+    let view = otalk_check::preview(program, &Default::default(), &steps)?;
+    assert!(!view.view.walk().any(|n| n.kind == "Problem"));
+    assert!(view.effects.is_empty());
+    Ok(())
+}

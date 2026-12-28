@@ -1,8 +1,11 @@
 # Build or change a game
 
-Use **New App…** at the bottom of Deskbar’s O menu to start a game.
+To open a game or use **New App…** at the bottom of Deskbar’s O menu,
+the user must turn on **Enable OTalk** in **Preferences ▸ Experimental**.
+Source checks and previews with the client work with the switch off.
+
 If you received a New App request, edit the starter in its `source`
-directory. Keep its manifest ID, publisher and version. Run the
+directory. Keep its manifest ID, name, publisher and version. Run the
 `preview-app` and `submit-app` commands in the request. The person
 reviews the playable preview and decides whether to create the app.
 

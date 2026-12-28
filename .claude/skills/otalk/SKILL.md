@@ -101,9 +101,11 @@ layout, keep its structure and the IDs of controls the person uses.
   Switches and other controls inside items keep their own Tab stops.
   Use `EmptyState` for an empty list. Use `Rows` or `Table` for large
   collections so only the visible range is requested.
-* When replacing Counter, change the icon in both the app and its
-  manifest. Let Olo choose the opening size from the view’s controls.
-  Choose an Olo icon such as `calendar`. Use `subject`
+* Run `"$otalk" guide icons` to choose an icon such as `calendar`.
+  In a New App starter or source package, set the same icon in
+  `app.otalk` and `manifest.json`. The client can read the manifest
+  but cannot change its launcher icon through a `batch`.
+  Let Olo choose the opening size from the view’s controls. Use `subject`
   for a toolbar, title, `EmptyState` or a mixed list’s `ListItem`.
   Give `Choices` one entry in `subjects` per option. Let Olo fit the labels.
 * Match a project’s `ListItem` and `DaySpan` by `identity`. Keep project
@@ -238,9 +240,9 @@ separate scratch profile. Use their app name and publisher.
 Keep `result.id` as the app ID and the top-level `revision` as the base.
 Read `app.otalk`, `spec.md`, `checks.otalk` and `catalogs/en.json` with
 `read`. Adapt the starter in one batch, including the labels, rules
-and checks. Follow the example in `guide`. For Booklets, for example,
-check that two clicks on “Add five” show ten. Run the checks again
-after applying, reopen with `probe`, and give the person the command
+and checks. For Booklets, check that two clicks on “Add five” show
+ten. After applying, run the checks again and render one frame with
+`"$otalk" --profile "$profile" probe "$app"`. Give the person the command
 `"$otalk" --profile "$profile" open "$app"` with the actual paths and ID.
 
 ## Change a running app
@@ -262,6 +264,10 @@ Prefer a setting for an existing choice and a personal layer for new
 behavior. Keep control IDs stable so the running window can preserve
 selection and typing. Use the current app's top-level `revision` as
 `base`. If it changes, reread the app before proposing another edit.
+
+To add a check to an existing rule, run `"$otalk" guide checks` for
+actions and assertions. The Upkeep example in `"$otalk" guide` shows
+how to save a check in a draft and preview the same date.
 
 ## Answer “Ask for a Change”
 

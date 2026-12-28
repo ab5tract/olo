@@ -316,8 +316,10 @@ The text at `selection` should read “Selected bin 200”.
 
 ## Icons and project colors
 
-Use an Olo icon name such as `otalk-invoice` in the manifest and
-`icon "otalk-invoice"` in the app. Always keep the written labels.
+Run `otalk guide icons` to see which drawings come with the standalone app.
+In a source package, use the same name in the manifest and the app,
+such as `otalk-invoice` and `icon "otalk-invoice"`. A client `batch` cannot
+change the manifest’s launcher icon. Always keep the written labels.
 When space allows, Olo shows a drawing from the current icon set.
 An `EmptyState` without a subject uses the app icon.
 
@@ -516,12 +518,16 @@ examples with layers. Copying a component into another app or renaming
 a package cannot grant access. Safe, private and preview windows show
 an explanation in place of a native view.
 
-| Example | What its layer can describe |
-| --- | --- |
-| Tracker | One `FolderView` with a mode and Navigator visibility. It reports the view changes. |
-| DiskUsage | `VolumePicker` and `UsageMap` share one scan. Show one at a time. Send navigation requests and react to scan states. |
-| Activity | `ActivityBrowser` takes a list of sections and the current section. Its callback receives a section name. |
-| Screenshot | Keep one `CapturePreview`, `CaptureDestination` and `CaptureActions` together. The preview accepts capture options and reports status. |
+| Example | Shipped controls | Layer target in version 2 |
+| --- | --- | --- |
+| Tracker | `FolderView` reports view changes. | `initial-navigator` sets Navigator visibility when a window opens. |
+| DiskUsage | `VolumePicker` and `UsageMap` share one scan. Show one at a time. | `initial-collector` sets the Collector’s initial visibility. |
+| Activity | `ActivityBrowser` reports the selected section. | `page-order` lists the sections to put first. |
+| Screenshot | Keep `CapturePreview`, `CaptureDestination` and `CaptureActions` together. | `delay-preset` adds a button for a delay of 0 to 60 seconds. |
+
+DeskCalc (`calculator`) uses a `Keypad`. Keep the base intact to preserve its
+window settings and shortcuts. In version 2, extend `result-commands` to
+add a context menu command. Run `otalk guide` for all five layer examples.
 
 Give each view its own place in a noninteractive container. Leave the
 file menus and consent dialogs with their native owners. For a standalone

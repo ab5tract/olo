@@ -103,6 +103,38 @@ fn a_new_author_can_follow_the_installed_guide_offline() {
 }
 
 #[test]
+fn the_upkeep_guide_checks_the_same_date_in_a_draft_and_preview() -> anyhow::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let registry = otalk_package::Registry::new(profile.path());
+    let active = otalk_tools::activate(&registry, &registry.propose(otalk_examples::demo("upkeep")?)?, "sample")?;
+    let client = Client::new(profile.path());
+    let start = guide("start");
+    let example = |id: &str, draft: &str| {
+        let request = start
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(&line.replace("$base", &active.revision).replace("$draft", draft)).ok())
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("Missing {id} in the editing guide"));
+        success(&client, request).result
+    };
+    let info = success(&client, json!({"version":1,"id":"checks","op":"discover","app":"upkeep"})).result;
+    let count = info["checks"].as_array().unwrap().len();
+    let edit = example("april-check", "");
+    assert_eq!(edit["valid"], true, "{edit:#}");
+    for version in ["before", "report"] {
+        let rows = edit[version]["evidence"].as_array().unwrap();
+        assert_eq!(rows.len(), count + 1);
+        assert!(rows.iter().all(|e| e["status"] == "passed"));
+    }
+    let preview = example("april-preview", edit["draft"].as_str().unwrap());
+    for version in ["before", "after"] {
+        assert_eq!(preview[version]["steps"][1], json!({"op":"expect","key":"next","text":"2027-04-30"}));
+    }
+    assert_eq!(registry.status("upkeep")?.revision, active.revision);
+    Ok(())
+}
+
+#[test]
 fn an_author_can_repair_a_new_date_check_and_preview_invalid_input() {
     let profile = tempfile::tempdir().unwrap();
     let client = Client::new(profile.path());

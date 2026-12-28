@@ -7,6 +7,10 @@ control. Send one JSON object per line. The reply includes the request
 `otalk guide api` prints the request, response and progress event schemas.
 An unsupported version returns `unsupported_version` and the host's version.
 
+Opening a window requires **Enable OTalk** in **Preferences ▸ Experimental**
+on that desktop. Leave the choice to the user. You can run the client,
+check source and preview a draft without opening a window.
+
 ## Build a native window
 
 Run `otalk guide layout` before creating a screen or changing its arrangement.
@@ -17,6 +21,13 @@ and validation inside one `Labeled` group. Give inputs stable IDs.
 Let the host decide when to stack a form, fold tabs or switch panes.
 For the full catalog run `otalk guide views`. The `complete` request
 returns argument types and the allowed `choices` for enum arguments.
+
+Run `otalk guide icons` for icon names and an example. The request
+`{"version":1,"id":"names","op":"guide","topic":"icons"}` returns
+the same text. Use `result.standalone` for drawings bundled with the pilot
+and `result.desktop_extra` for the additional desktop drawings.
+When editing a source package, set the same icon in `app.otalk` and
+`manifest.json`. A client `batch` cannot change the manifest’s launcher icon.
 
 A preview of `Rows` contains one slice of the list. Use `press` steps
 to reach the list with Tab. End moves the cursor to the last available
@@ -181,6 +192,160 @@ would happen if you disabled Hint. The reply lists dependent layers,
 conflicts, changes to access and the order before and after the edit.
 It creates no draft. To check the change, send the same edit in a
 `batch` and inspect `summary.layers_plan`. A duplicate starts disabled.
+
+To extend a function marked with `// @id`, send `definition` and use
+`result.definition.id`. Upkeep’s `nextDate` in `jobs.otalk` has the ID
+`recurrence`. Write `// @extend recurrence` and keep `nextDate` in the
+function declaration. See `otalk guide games` for a complete layer
+that calls the previous version with `base`.
+
+## Add a check for an existing rule
+
+Run `otalk guide checks` for actions and assertions. The `check` request
+runs saved checks. A `check` edit in a `batch` adds a check to the draft.
+Use a new name under the rule. Reusing the rule ID and name replaces
+that check’s steps.
+
+To try this example offline, choose a new absolute path for `$profile`
+and run `otalk --profile "$profile" demo upkeep --no-open`. Start the
+client in that profile. Send `discover` with `"app":"upkeep"` and use
+the returned `revision` for `$base`. Ask `rule` about `upkeep.due`.
+Its `result.example` contains a whole check. In the edit, put only the
+statements inside the braces in `steps` as one string. Keep the `expect`
+statement in that string. Omit `batch.expect` when both revisions
+should pass.
+
+    {"version":1,"id":"april-check","op":"batch","app":"upkeep","base":"$base","edits":[{"edit":"check","rule":"upkeep.due","name":"A March 31 service is due again on April 30","steps":"set_time(to: date(2027, 3, 31).at(12))\nclick(\"Smoke alarms\")\nexpect screen.text(\"Next due\") == \"2027-04-30\""}]}
+
+Check `result.valid` and use `result.draft` for `$draft`. A preview takes
+a list of JSON steps. Set `fixture.clock` in milliseconds since midnight
+UTC on January 1, 1970. This preview starts at noon UTC on March 31,
+2027. Use the keys from the preview tree. Here `job-2` is “Smoke alarms”
+and `next` is “Next due”.
+
+    {"version":1,"id":"april-preview","op":"preview","app":"upkeep","base":"$base","draft":"$draft","fixture":{"clock":1806494400000,"timezone":"UTC"},"steps":[{"op":"click","key":"job-2"},{"op":"expect","key":"next","text":"2027-04-30"}]}
+
+For a personal layer that only tests an existing rule, put
+`// @checks` directly after the layer header. Include the whole
+`check` declaration there. This needs no anchor or new rule.
+
+## Add a DeskCalc command
+
+In `calculator` version 2, a personal layer can add a command to the
+right-click menu. Send `definition` for `resultCommands` and check that
+`result.definition.id` is `result-commands`. Keep the shipped files
+intact so DeskCalc keeps its window settings and keyboard shortcuts.
+
+    {"version":1,"id":"square-find","op":"definition","app":"calculator","definition":"resultCommands"}
+
+The layer supplies a label, a distinct ID and an arithmetic suffix.
+DeskCalc wraps the displayed answer in parentheses, appends the suffix
+and evaluates once. The layer receives no expression or history.
+Commands stay disabled until a calculation succeeds. There is room
+for 25 extra commands across all layers.
+
+```otalk-layer
+// @layer {"id":"square","name":"Square Result","app":"calculator","origin":"local","version":1,"host":[1,1],"base":[2,2]}
+// @extend result-commands
+fn resultCommands() -> List<ResultCommand> for lines calculator.keys, calculator.square {
+    base().with(ResultCommand(id: "square", label: "Square Result", suffix: "^2"))
+}
+// @spec
+- Square the displayed answer from the context menu. {calculator.square}
+// @checks
+check calculator.square "Square a negative answer" {
+    fill("Expression", with: "3-8")
+    press("Enter")
+    expect screen.has("Square Result")
+    click("Square Result")
+    expect screen.text("Expression") == "25"
+    expect screen.text("Display") == "(-5)^2 ="
+    press("Up")
+    expect screen.text("Expression") == "(-5)^2"
+}
+```
+
+Use the active `revision` for `$base` and the JSON-escaped layer text
+for `$layer`. Check `result.valid` and use `result.draft` for `$draft`.
+
+    {"version":1,"id":"square-edit","op":"batch","app":"calculator","base":"$base","edits":[{"edit":"write","path":"layers/square.otalk","text":"$layer"}],"expect":[{"rule":"calculator.square","name":"Square a negative answer","assertion":"screen.has(\"Square Result\")"}]}
+    {"version":1,"id":"square-look","op":"preview","app":"calculator","base":"$base","draft":"$draft","steps":[{"op":"fill","key":"entry","text":"3-8"},{"op":"press","key":"Enter"},{"op":"expect","key":"entry","text":"-5"}],"draft_steps":[{"op":"click","key":"result-square"},{"op":"expect","key":"entry","text":"25"}]}
+
+If the draft gives the wrong answer, find the failed assertion in
+`result.report.evidence`. Read `layers/square.otalk` with the draft ID
+and send `repair` with the corrected suffix.
+
+## Try layers in Tracker, DiskUsage, Activity and Screenshot
+
+Use version 2 of the chosen demo. Keep the shipped files intact so the
+desktop recognizes its native controls. Take `$app` and `$id` from the
+layer header and `$base` from the app's `discover` reply. Encode the whole
+layer as a JSON string for `$layer`.
+
+    {"version":1,"id":"edit-$id","op":"batch","app":"$app","base":"$base","edits":[{"edit":"write","path":"layers/$id.otalk","text":"$layer"}]}
+
+Check `result.valid` and use `result.draft` for `$draft` in the matching
+preview. Compare `result.before` and `result.after`. The app's checks
+run on both versions. The preview uses simulated events.
+
+### Tracker
+
+Hide the Navigator in new column windows. Other modes keep their
+defaults. With `initialView` set to `columns`, `props.navigator` on
+`folder` changes from `true` to `false`.
+
+```otalk-layer
+// @layer {"id":"quiet-folders","name":"Quiet folders","app":"tracker","origin":"local","version":1,"host":[1,1],"base":[2,2]}
+// @extend initial-navigator
+fn initialNavigator(mode: Text) -> Bool for line tracker.navigator {
+    if mode == "columns" { false } else { base(mode) }
+}
+```
+
+    {"version":1,"id":"show-tracker","op":"preview","app":"tracker","base":"$base","draft":"$draft","steps":[]}
+
+### DiskUsage
+
+Start new windows with the Collector hidden. Send the picker a synthetic
+`ready` event to see `props.collector` on `usage` without scanning a disk.
+
+```otalk-layer
+// @layer {"id":"more-space","name":"Show the Collector on demand","app":"diskusage","origin":"local","version":1,"host":[1,1],"base":[2,2]}
+// @replace initial-collector
+fn initialCollector() -> Bool for line diskusage.details { false }
+```
+
+    {"version":1,"id":"show-diskusage","op":"preview","app":"diskusage","base":"$base","draft":"$draft","steps":[{"op":"command","key":"picker","action":"change","args":["ready"]}]}
+
+### Activity
+
+Put Graphs and Memory first in the sidebar. Choose CPU in the preview
+and check that `props.section` on `browser` stays `CPU` while the order
+in `props.sections` changes.
+
+```otalk-layer
+// @layer {"id":"graphs-first","name":"Graphs first","app":"activity","origin":"local","version":1,"host":[1,1],"base":[2,2]}
+// @replace page-order
+fn pageOrder() -> List<Text> for line activity.pages {
+    ["Graphs", "Memory"]
+}
+```
+
+    {"version":1,"id":"show-activity","op":"preview","app":"activity","base":"$base","draft":"$draft","steps":[{"op":"command","key":"browser","action":"change","args":["CPU"]}]}
+
+### Screenshot
+
+Add a “Use 5 s” button beside Delay. A preset can be 0 through 60
+seconds. The button replaces even an invalid entry when pressed.
+It never starts a capture.
+
+```otalk-layer
+// @layer {"id":"quick-delay","name":"Delay preset","app":"screenshot","origin":"local","version":1,"host":[1,1],"base":[2,2]}
+// @replace delay-preset
+fn delayPreset() -> Int? for line screenshot.options { 5 }
+```
+
+    {"version":1,"id":"show-screenshot","op":"preview","app":"screenshot","base":"$base","draft":"$draft","steps":[{"op":"fill","key":"delay","text":"5x"}],"draft_steps":[{"op":"click","key":"delay-preset"},{"op":"expect","key":"delay","text":"5"}]}
 
 ## Answer a local request
 
