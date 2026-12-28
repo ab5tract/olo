@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn a_restored_empty_preview_waits_for_new_screenshot() {
+    for ask in [false, true] {
+        let mut session = CaptureSession::empty();
+        session.valid_delay = true;
+        assert_eq!(session.initial(Err("Missing folder"), Default::default(), ask), ask);
+        assert!(!session.busy && !session.approved);
+        let actions = session.allowed();
+        assert!(actions.allows("capture-new"));
+        assert!(!actions.copy && !actions.save);
+    }
+    let mut session = CaptureSession::empty();
+    assert!(!session.initial(Err("Missing folder"), Default::default(), true));
+    session.valid_delay = true;
+    session.pending_form = true;
+    assert!(!session.initial(Err("Missing folder"), Default::default(), true));
+}
+
+#[test]
 fn a_record_command_belongs_to_the_native_menu_only() {
     let blank = Allowed { idle: true, capture: true, ..Allowed::default() };
     assert!(blank.allows("capture-new"));

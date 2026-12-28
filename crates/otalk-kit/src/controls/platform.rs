@@ -13,6 +13,7 @@ pub(crate) struct Platform {
     binding: Option<Arc<()>>,
     pending: Option<String>,
     action: String,
+    capture_on_open: bool,
 }
 
 enum Session {
@@ -60,6 +61,18 @@ pub(crate) fn slot(view: &View, host: Foundation) -> Option<&Node> {
 }
 
 impl Platform {
+    pub(crate) fn opening(&mut self, host: Foundation, window: u64, snapshot: bool, restarted: bool) {
+        // The hub gives window 1 to the initial launch if it has no snapshot.
+        // A restart can lose that snapshot. Later launches in the same
+        // process still count as explicit requests to open Screenshot.
+        let resumed = snapshot || (window == 1 && restarted);
+        self.capture_on_open = host == Foundation::Capture && !resumed;
+    }
+
+    fn take_capture_request(&mut self) -> bool {
+        std::mem::take(&mut self.capture_on_open)
+    }
+
     // These panes set the title on navigation. Folder names stay in
     // native code, outside the app’s state and callbacks.
     pub(crate) fn owns_title(&self) -> bool {
@@ -78,6 +91,8 @@ impl Platform {
     }
 
     pub(crate) fn sync(&mut self, host: Foundation, view: &View, saved: Option<&Value>, cx: &mut Cx<Window>) {
+        // Reattaching a preview after a live edit must not ask again.
+        let request_capture = self.take_capture_request();
         let Some(n) = slot(view, host) else {
             self.binding = None;
             self.session = None;
@@ -118,7 +133,7 @@ impl Platform {
                     Session::Activity(pane)
                 }
                 Foundation::Capture => {
-                    let parts = olo_screenshot::CaptureParts::new(cx);
+                    let parts = if request_capture { olo_screenshot::CaptureParts::new(cx) } else { olo_screenshot::CaptureParts::restored(cx) };
                     cx.subscribe(&parts.session, move |w, e: &olo_screenshot::CaptureChanged, cx| Self::forward(w, &id, &e.0, cx));
                     Session::Capture(parts)
                 }
@@ -251,6 +266,23 @@ mod tests {
     }
     fn view(nodes: Vec<Node>) -> View {
         View { nodes, ..Default::default() }
+    }
+
+    #[test]
+    fn only_the_first_frame_of_a_new_screenshot_window_requests_a_picture() {
+        for (host, id, snapshot, restarted, asks) in [
+            (Foundation::Capture, 1, false, false, true),
+            (Foundation::Capture, 1, true, false, false),
+            (Foundation::Capture, 1, false, true, false),
+            (Foundation::Capture, 2, true, true, false),
+            (Foundation::Capture, 2, false, true, true),
+            (Foundation::None, 1, false, false, false),
+        ] {
+            let mut platform = Platform::default();
+            platform.opening(host, id, snapshot, restarted);
+            assert_eq!(platform.take_capture_request(), asks);
+            assert!(!platform.take_capture_request());
+        }
     }
 
     #[test]

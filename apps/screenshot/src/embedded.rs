@@ -28,7 +28,17 @@ pub struct CaptureParts {
 
 impl CaptureParts {
     pub fn new(cx: &mut WindowCx) -> Self {
-        let session = cx.new_view(CaptureSession::embedded);
+        Self::open(cx, true)
+    }
+
+    /// Reopen an empty preview. Wait for New Screenshot before asking
+    /// for permission to take another picture.
+    pub fn restored(cx: &mut WindowCx) -> Self {
+        Self::open(cx, false)
+    }
+
+    fn open(cx: &mut WindowCx, ask: bool) -> Self {
+        let session = cx.new_view(move |cx| CaptureSession::open(cx, ask));
         let owner = session.downgrade();
         let folder = cx.new_view(|_| DestinationMenu { owner, menu: None, enabled: false });
         let actions = cx.new_view(|_| Buttons { owner, allowed: Allowed::default() });
@@ -61,7 +71,7 @@ pub struct CaptureMessage(Event);
 type Outcome<T> = Result<T, &'static str>;
 
 enum Event {
-    Initial(Outcome<Folder>, save_folder::Usual),
+    Initial(Outcome<Folder>, save_folder::Usual, bool),
     Chosen(Picked),
     Selected(Option<PathBuf>),
     Folder(Outcome<Folder>),
@@ -210,8 +220,19 @@ impl Drop for CaptureSession {
 
 impl CaptureSession {
     pub fn embedded(cx: &mut Cx<Self>) -> Self {
-        cx.work(Folder::initial, |(folder, usual)| CaptureMessage(Event::Initial(folder, usual)));
+        Self::open(cx, true)
+    }
+
+    fn open(cx: &mut Cx<Self>, ask: bool) -> Self {
+        cx.work(Folder::initial, move |(folder, usual)| CaptureMessage(Event::Initial(folder, usual, ask)));
         Self::empty()
+    }
+
+    fn initial(&mut self, folder: Outcome<Folder>, usual: save_folder::Usual, ask: bool) -> bool {
+        self.usual = usual;
+        self.folder = folder.ok();
+        self.finish("");
+        ask && self.allowed().capture
     }
 
     fn empty() -> Self {
@@ -613,12 +634,10 @@ impl View for CaptureSession {
 
     fn message(&mut self, CaptureMessage(event): CaptureMessage, cx: &mut Cx<Self>) {
         match event {
-            Event::Initial(folder, usual) => {
-                self.usual = usual;
-                self.folder = folder.ok();
+            Event::Initial(folder, usual, ask) => {
+                let request = self.initial(folder, usual, ask);
                 self.suggest(cx);
-                self.finish("");
-                if self.allowed().capture {
+                if request {
                     self.request(cx);
                 }
             }

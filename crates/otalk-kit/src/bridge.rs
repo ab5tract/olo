@@ -255,12 +255,14 @@ impl Window {
         let room = if options.embedded { (0., 0.) } else { viewport(cx, options.foundation) };
         let jobs = options.timings.as_ref().filter(|_| !options.private && !options.preview).and_then(|dir| Jobs::start(dir.clone(), id));
         let to = cx.messenger();
+        let mut controls = Controls::default();
+        controls.platform.opening(options.foundation, id, snapshot.is_some(), olo_kit::restore::restarted());
         let mut window = Self {
             id,
             access_epoch: options.protection.epoch(id),
             options,
             hub,
-            controls: Controls::default(),
+            controls,
             keyboard: Default::default(),
             sent_keys: HashMap::new(),
             game: false,
