@@ -604,6 +604,7 @@ impl SettingsModel {
 
     fn pane_style(&self, spacing_unit: olo_rex_term::settings::SpacingUnit) -> olo_rex_term::settings::PaneStyle {
         use olo_rex_term::settings::{PaddingFill, PaneStyle, SelectionColor};
+        let smooth_resize = self.flag("client.setting.terminal.resizing.smooth");
         let emphasis = self.text("client.setting.terminal.advanced_fonts.bold_italic");
         let selection = |id| match self.text(id) {
             "cell_foreground" => SelectionColor::CellForeground,
@@ -631,7 +632,8 @@ impl SettingsModel {
             blink_ms,
             cursor_effect: self.cursor_effect(),
             display_p3: self.flag("client.setting.terminal.colors.display_p3"),
-            smooth_resize: self.flag("client.setting.terminal.resizing.smooth"),
+            smooth_resize,
+            resize_motion: if smooth_resize { self.animation_time() } else { None },
             selection_fg: selection("client.setting.terminal.selection.foreground"),
             selection_bg: selection("client.setting.terminal.selection.background"),
             padding_fill: match self.text("client.setting.interface.pane_padding.color") {

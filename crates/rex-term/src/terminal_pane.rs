@@ -16,6 +16,7 @@
 
 mod drag;
 mod effects;
+mod reflow;
 pub use effects::FocusTrail;
 
 use std::{
@@ -316,6 +317,8 @@ type AsciiGlyphTable = [Option<(FontId, Box<[Option<Option<GlyphId>>; 95]>)>; 4]
 
 #[derive(Default)]
 struct RowCache {
+    grid: Option<reflow::Grid>,
+    blend: Option<reflow::Blend>,
     key: Option<RowKey>,
     owner: u64,
     revision: u64,
@@ -352,6 +355,7 @@ struct GlyphStyle {
     italic: bool,
 }
 
+#[derive(PartialEq)]
 struct CellBackground {
     x: f32,
     width: f32,
@@ -372,6 +376,7 @@ fn background_span(col: usize, cells: usize, cols: usize, cw: f32) -> (f32, f32)
 }
 
 struct CachedRow {
+    continued: bool,
     revision: u64,
     bgs: Vec<CellBackground>,
     glyphs: Vec<Glyph>,
@@ -380,7 +385,7 @@ struct CachedRow {
     shapes: Vec<Shape>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Glyph {
     x: f32,
     font: FontId,
@@ -390,7 +395,7 @@ struct Glyph {
     emoji: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Shape {
     Rect(f32, f32, f32, f32, Hsla),
     Line(Vec<(f32, f32)>, f32, Hsla),
@@ -526,9 +531,24 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     if visual.frame_stamp.replace(stamp) != stamp {
         visual.hover_miss.set(None);
     }
-    {
+    let blend = {
         let mut cache = visual.rows.borrow_mut();
         let rebuild = cache.owner != frame.owner || !cache.key.as_ref().is_some_and(|k| k.matches(m, default_fg, default_bg, selection_bg, selection_fg, &ansi16));
+        let animate = m.style.smooth_resize
+            && m.style.resize_motion.is_some()
+            && window_active
+            && !cursor.password_input
+            && display_from_bottom == 0
+            && slide == anchor
+            && copy_mode.is_none()
+            && hover_link.is_none()
+            && predicted.is_none()
+            && search_matches.is_empty()
+            && preedit.is_none()
+            && frame.placements.is_empty()
+            && visual.drag_anchor.get().is_none()
+            && term.active_screen() != olo_rex_vt::ScreenKind::Alternate;
+        cache.begin_reflow(frame, &m.style, animate, rebuild);
         if rebuild || cache.revision != frame.revision {
             if rebuild {
                 cache.key = Some(RowKey { metrics: m.clone(), default_fg, default_bg, selection_bg, selection_fg, palette_ansi: ansi16 });
@@ -549,8 +569,10 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
             }
             cache.by_id.retain(|id, _| frame.rows.contains_key(id));
             cache.revision = frame.revision;
+            cache.finish_reflow();
         }
-    }
+        cache.blend_phase(cursor.viewport_pos, term)
+    };
     // The caret's row with what is drawn ahead on it: the row's own
     // cells with those over them, built as any row is (the same
     // letters, colours and weights as the host's echo will have, so
@@ -610,20 +632,12 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
                     let Some(id) = maybe_id else { continue };
                     let Some(row) = ahead.as_ref().filter(|(at, _)| *at == r_idx).map(|(_, row)| row).or_else(|| cache.by_id.get(id)) else { continue };
                     let y = origin.1 + r_idx as f32 * ch;
-                    paint_shapes(g, &row.shapes, (origin.0, y));
-                    let base = point(px(origin.0), px(y + m.baseline));
-                    g.paint_glyph_run(&mut row.run.borrow_mut(), base, 0, |glyph| {
-                        for it in row.glyphs.iter().filter(|it| !it.emoji) {
-                            glyph(point(px(it.x), px(0.0)), it.font, it.id, px(it.size), it.color);
-                        }
-                    });
-                    if row.emoji {
-                        for it in row.glyphs.iter().filter(|it| it.emoji) {
-                            let _ = g.paint_emoji(point(base.x + px(it.x), base.y), it.font, it.id, px(it.size));
-                        }
-                    }
+                    paint_ink(g, row, origin.0, y, m.baseline);
                 }
             });
+            if let Some((old, phase)) = cache.blend.as_ref().zip(blend) {
+                old.paint(g, origin, m, bg_hsla, phase);
+            }
         }
 
         // 3. Kitty graphics AboveText.
@@ -788,6 +802,21 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     };
     g.with_content_mask(Some(ContentMask { bounds: rect }), |g| g.with_element_opacity(content_opacity, contents));
     ime_rect
+}
+
+fn paint_ink(g: &mut Painter, row: &CachedRow, x: f32, y: f32, baseline: f32) {
+    paint_shapes(g, &row.shapes, (x, y));
+    let base = point(px(x), px(y + baseline));
+    g.paint_glyph_run(&mut row.run.borrow_mut(), base, 0, |glyph| {
+        for it in row.glyphs.iter().filter(|it| !it.emoji) {
+            glyph(point(px(it.x), px(0.0)), it.font, it.id, px(it.size), it.color);
+        }
+    });
+    if row.emoji {
+        for it in row.glyphs.iter().filter(|it| it.emoji) {
+            let _ = g.paint_emoji(point(base.x + px(it.x), base.y), it.font, it.id, px(it.size));
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1073,7 +1102,7 @@ fn build_cached_row(
     }
 
     let emoji = glyphs.iter().any(|gl| gl.emoji);
-    CachedRow { revision: 0, bgs, glyphs, emoji, run: RefCell::default(), shapes }
+    CachedRow { continued: row.wrap_continuation, revision: 0, bgs, glyphs, emoji, run: RefCell::default(), shapes }
 }
 
 #[inline]

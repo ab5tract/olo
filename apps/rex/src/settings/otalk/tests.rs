@@ -229,10 +229,19 @@ fn cursor_effects_respect_motion_and_stay_scoped_to_the_client_profile() {
     let style = active.pane_style();
     assert_eq!(style.cursor_effect, Some((CursorEffect::BlazeNoTrail, std::time::Duration::from_millis(200))));
     assert!(style.display_p3 && style.smooth_resize);
+    assert_eq!(style.resize_motion, Some(std::time::Duration::from_millis(200)));
     assert!(!native.pane_style().display_p3 && !native.pane_style().smooth_resize);
+    assert_eq!(native.pane_style().resize_motion, None);
+    for (mode, duration) in [("off", None), ("snappy", Some(100))] {
+        model.apply("client.setting.interface.animation.style", &json!({"value":mode})).unwrap();
+        model.apply_to(&mut active);
+        assert!(active.pane_style().smooth_resize);
+        assert_eq!(active.pane_style().resize_motion, duration.map(std::time::Duration::from_millis));
+    }
     model.defaults("terminal").unwrap();
     model.apply_to(&mut active);
     assert_eq!(active.pane_style().cursor_effect, None);
+    assert_eq!(active.pane_style().resize_motion, None);
 }
 
 #[test]
