@@ -372,7 +372,7 @@ impl RexHub {
                         Err(e) => Err(e),
                     };
                     if let Err(e) = result
-                        && e != "Transfer cancelled."
+                        && e != TRANSFER_CANCELLED
                     {
                         feedback.command_problem("Couldn’t open the file.", e);
                     }

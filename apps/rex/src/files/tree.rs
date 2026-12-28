@@ -139,13 +139,13 @@ impl Pane {
             let expect = archive::Expected { name, directory, entries: Some(begin.entries), size: Some(begin.size) };
             archive::receive(self, self, &mut stream, expect, Some(&stage.0), None).await?;
             let pane = self.clone();
-            let job = self.job_id().ok_or("Transfer cancelled.")?;
+            let job = self.job_id().ok_or(TRANSFER_CANCELLED)?;
             let file = stage.0.join(name);
             tokio::task::spawn_blocking(move || {
                 let _stage = stage;
                 pane.check()?;
                 if pane.job_id() != Some(job) {
-                    return Err("Transfer cancelled.".into());
+                    return Err(TRANSFER_CANCELLED.into());
                 }
                 crate::files_sock::rename_noreplace(&file, &dest).map_err(message)
             })

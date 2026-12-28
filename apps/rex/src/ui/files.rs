@@ -6,7 +6,7 @@ mod preview_links;
 #[cfg(test)]
 mod recent_test;
 use super::*;
-use crate::hub::files::{BrowserInput, Directory, PREVIEW_LIMIT, Pane, PathAction, VisibleLink};
+use crate::hub::files::{BrowserInput, Directory, PREVIEW_LIMIT, Pane, PathAction, TRANSFER_CANCELLED, VisibleLink};
 use crate::ui::automation::Permit;
 use olo_kit::{
     Cx,
@@ -667,7 +667,7 @@ fn to_desktop(id: uuid::Uuid, window: WinId, folder: crate::hub::files::DragFold
         }
         let feedback = Feedback::start(window);
         if let Err(e) = source.pane.keep_drag(source.items, folder, source.until).await
-            && e != "Transfer cancelled."
+            && e != TRANSFER_CANCELLED
         {
             feedback.command_problem("Couldn’t copy the dragged files.", e);
         }
@@ -863,7 +863,7 @@ impl RexWindow {
                 let feedback = Feedback::start(self.id);
                 the_hub().rt.spawn(async move {
                     if let Err(e) = pane.receive_drag(source.pane, source.items, source.confirmed, source.until, cell).await
-                        && e != "Transfer cancelled."
+                        && e != TRANSFER_CANCELLED
                     {
                         feedback.command_problem("Couldn’t drop the files.", e);
                     }
@@ -880,7 +880,9 @@ impl RexWindow {
                 if pane.can_drop() {
                     let feedback = Feedback::start(self.id);
                     the_hub().rt.spawn(async move {
-                        if let Err(e) = pane.drop_files(paths, Some(cell)).await {
+                        if let Err(e) = pane.drop_files(paths, Some(cell)).await
+                            && e != TRANSFER_CANCELLED
+                        {
                             feedback.command_problem("Couldn’t drop the files.", e);
                         }
                     });

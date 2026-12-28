@@ -116,7 +116,7 @@ impl Pane {
     pub(crate) fn upload_files(self, paths: Vec<PathBuf>, feedback: Feedback) {
         crate::ui::the_hub().rt.spawn(async move {
             if let Err(e) = self.insert_files(paths).await
-                && e != "Transfer cancelled."
+                && e != TRANSFER_CANCELLED
             {
                 feedback.command_problem("Couldn’t insert the files.", e);
             }

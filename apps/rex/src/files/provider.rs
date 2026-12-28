@@ -151,9 +151,13 @@ impl Pane {
     }
 
     pub(crate) async fn drop_files(&self, paths: Vec<PathBuf>, at: Option<Cell>) -> Result<(), String> {
-        let mut selection = vec![];
-        for path in &paths {
-            let md = tokio::fs::symlink_metadata(path).await.map_err(message)?;
+        if !(1..=MAX_ITEMS).contains(&paths.len()) {
+            return Err("Choose between 1 and 4,096 files.".into());
+        }
+        let mut selection = Vec::with_capacity(paths.len());
+        let mut offered = Vec::with_capacity(paths.len());
+        for path in paths {
+            let md = tokio::fs::symlink_metadata(&path).await.map_err(message)?;
             if !md.is_file() && !md.is_dir() {
                 return Err("Choose a regular file or folder.".into());
             }
@@ -166,8 +170,9 @@ impl Pane {
                 data: None,
                 path: if self.local { path.to_str().map(str::to_owned) } else { None },
             });
+            offered.push(archive::DroppedPath::new(path, &md));
         }
-        self.transfer(Box::pin(self.offer(selection, at, None, paths))).await
+        self.transfer(Box::pin(self.offer(selection, at, None, offered))).await
     }
 
     pub(crate) async fn begin_drag(&self, at: Cell) -> Result<DragItems, String> {
@@ -175,19 +180,12 @@ impl Pane {
         items(&response).map(DragItems)
     }
 
-    pub(crate) async fn receive_drag(
-        &self,
-        source: Pane,
-        items: oneshot::Receiver<Result<DragItems, String>>,
-        confirmed: oneshot::Receiver<()>,
-        until: Instant,
-        at: Cell,
-    ) -> Result<(), String> {
+    pub(crate) async fn receive_drag(&self, source: Pane, items: oneshot::Receiver<Result<DragItems, String>>, confirmed: oneshot::Receiver<()>, until: Instant, at: Cell) -> Result<(), String> {
         const EXPIRED: &str = "This drag has expired. Drag the files again.";
         // Receiving a type and token does not establish that the
         // compositor finished the copy. The offer can still be cancelled.
         let incoming = async {
-            confirmed.await.map_err(|_| "Transfer cancelled.")?;
+            confirmed.await.map_err(|_| TRANSFER_CANCELLED)?;
             items.await.map_err(|_| "The source pane is no longer available.")?
         };
         let drag = tokio::select! {
@@ -211,7 +209,7 @@ impl Pane {
         self.transfer(source.watch_transfer(offer)).await
     }
 
-    async fn offer(&self, selection: Vec<Item>, at: Option<Cell>, source: Option<Pane>, paths: Vec<PathBuf>) -> Result<(), String> {
+    async fn offer(&self, selection: Vec<Item>, at: Option<Cell>, source: Option<Pane>, paths: Vec<archive::DroppedPath>) -> Result<(), String> {
         let same = source.as_ref().map_or(self.local, |p| p.ctrl.same_connection(&self.ctrl) && p.info.host_id == self.info.host_id && p.info.host == self.info.host);
         if !(1..=MAX_ITEMS).contains(&selection.len()) || !self.can_drop() {
             return Err("This pane can’t accept these files.".into());
@@ -266,7 +264,7 @@ impl Pane {
         olo_rex_client::open_bytes_stream(&self.endpoint, &reply.payload.ticket).await.map_err(message)
     }
 
-    async fn send_items(&self, send: &Value, selection: Vec<Item>, source: Option<Pane>, paths: Vec<PathBuf>) -> Result<(), String> {
+    async fn send_items(&self, send: &Value, selection: Vec<Item>, source: Option<Pane>, paths: Vec<archive::DroppedPath>) -> Result<(), String> {
         if self.ctrl.api_revision() < 51 {
             return Err("This server can’t receive file contents.".into());
         }
@@ -282,7 +280,7 @@ impl Pane {
             } else if let Some(data) = &item.data {
                 archive::send_data(&mut target, &item.name, &inline(data, 65536)?).await?;
             } else {
-                let tree = archive::Tree::collect(paths.get(index).ok_or("Missing source file.")?.clone()).await?;
+                let tree = paths.get(index).ok_or("Missing source file.")?.collect().await?;
                 if item.size.is_some_and(|n| n != tree.count.size) {
                     return Err("The selected file changed.".into());
                 }
