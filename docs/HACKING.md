@@ -909,8 +909,10 @@ How Olo keeps it (do the same):
   Before posting a press, release, wheel step, pinch or drop, the stage
   records its input number in `FramePace::targeted`. The window keeps
   its layout until it takes the inputs up to the number it saw when it
-  tried to draw. Later arrivals cannot extend that wait. Other windows
-  keep drawing. The stage still handles ordinary scrolling itself.
+  tried to draw. On a retry it also waits for any press, release or drop
+  queued since then. Later wheel steps and pinches let the draw proceed.
+  Other windows keep drawing. The stage still handles ordinary scrolling
+  itself.
   `WindowCx::flush_now` returns false if the window cannot draw yet.
   Use `flush_then` to read the layout when it can. A review keeps its
   recorder installed through that draw. A focus request with an old
