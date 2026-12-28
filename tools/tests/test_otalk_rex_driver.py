@@ -24,14 +24,31 @@ class PrivateDesktop(unittest.TestCase):
         self.assertEqual(selected(client=False), set())
         self.assertEqual(selected(), {"activity", "keys", "files"})
         self.assertEqual(selected("notifications"), {"notifications", "notification-sound"})
+        self.assertEqual(selected("share-window"), {"share-window"})
+        self.assertEqual(selected("notification-restart"), {"pinned-restart", "notifications", "notification-restart", "notification-sound"})
+        self.assertEqual(selected("notification-move"), {"notification-move", "notifications", "notification-sound", "setup-peers"})
+        self.assertEqual(selected("host-reminders"), {"hosts", "host-reminders", "notifications", "notification-sound"})
+        self.assertEqual(selected("activity"), {"activity"})
+        self.assertEqual(selected("tab-edges"), {"tab-edges", "split-input"})
+        self.assertEqual(selected("host-states"), {"hosts", "host-states"})
+        self.assertEqual(selected("browser-keys"), {"browser-keys"})
+        self.assertEqual(selected("tree-drag"), {"drag"})
+        self.assertEqual(selected("tree-stop"), {"drag"})
+        self.assertEqual(selected("remote-tree-drag"), {"drag", "hosts"})
+        self.assertEqual(selected("drop-batch"), {"drag", "hosts", "batch"})
+        self.assertEqual(selected("drop-changed"), {"drag", "hosts", "batch"})
+        self.assertEqual(selected("drop-conflicts"), {"drag", "hosts", "conflicts"})
         self.assertEqual(selected("workspace"), {"split-paint"})
         self.assertEqual(selected("terminal", "workspace"), set())
         self.assertEqual(selected("files", "themes"), {"files", "themes"})
         singles, combined = DRIVER["STANDALONE"], DRIVER["REPEATABLE"]
         self.assertFalse(singles.keys() & combined.keys())
         registered = set().union(*(selected(case) for case in singles | combined))
-        files = {p.name.removeprefix("otalk-rex-"): p for p in DEV.glob("otalk-rex-*") if p.name != "otalk-rex-coverage"}
-        self.assertEqual(registered, set(files))
+        files = {p.name.removeprefix("otalk-rex-"): p for p in DEV.glob("otalk-rex-*")}
+        # These commands run outside the client desktop and must never mount in it.
+        external = {"coverage", "replay", "slow"}
+        self.assertTrue(registered.isdisjoint(external))
+        self.assertEqual(registered | external, set(files))
         for path in files.values():
             with self.subTest(driver=path.name):
                 ast.parse(path.read_text(), str(path))

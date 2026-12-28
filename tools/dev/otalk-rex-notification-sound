@@ -94,7 +94,7 @@ class Meter:
         env = self.session.desktop()
         data = self.folder / "home/.local/share"
         if not (os.getuid() != 0 and Path.cwd() == Path("/work")
-                and self.session.args.client_case == ["notifications"]
+                and self.session.args.client_case in (["notifications"], ["notification-move"], ["notification-restart"], ["host-reminders"])
                 and self.session.scratch == self.work == self.work.resolve(strict=True)
                 and self.session.profile.resolve(strict=True) == self.work / "profile"
                 and env["OLO_TEST_DESKTOP"] == self.session.name and env.get("OLO_TEST_DESKTOP_ID")

@@ -141,7 +141,7 @@ def editor(nodes, command, expected):
 
 
 def exercise_settings(session, title, target, intent, sample, invoke, *, check, wait_for, save_report, view, rpc):
-    """Stage 88 typed edits, restart once, then use the panel to restore the fixture."""
+    """Exercise the 88 reference settings and the local Undo Close limit, then restore the fixture."""
     root = Path("/work/desk")
     endpoint = "unix:///work/rex.sock"
     env = session.desktop()
@@ -177,10 +177,15 @@ def exercise_settings(session, title, target, intent, sample, invoke, *, check, 
     original = initial["values"]
     commands = {c["id"]: c for c in invoke("commands")["commands"] if c["id"].startswith(PREFIX)}
     edits = {PREFIX + k: v for k, v in changes(sample).items()}
-    check(len(edits) == 88 and commands.keys() == edits.keys() == original.keys(), "Check the 88 setting IDs.")
+    limit = PREFIX + "interface.undo_close.seconds"
+    check(len(edits) == 88 and limit not in edits and original.get(limit) == 60, "Check the reference settings and the separate Undo Close limit.")
+    edits[limit] = 37
+    sidebar = PREFIX + "interface.window.sidebar_text_size"
+    check(commands.keys() == edits.keys() and edits.keys() - original.keys() == {sidebar} and not original.keys() - edits.keys(),
+          "The fresh profile should store every setting except the unchosen sidebar size.")
     check(all(c["supported"] and c["permission"] == "local_only" for c in commands.values()),
           "Review support and authority for all setting actions before changing this fixture.")
-    check(not initial.get("last_right") and all(original[k] != v for k, v in edits.items()),
+    check(not initial.get("last_right") and all(original.get(k) != v for k, v in edits.items()),
           "The settings test needs an unmodified Studio profile.")
     before = current()
     first = owner()
@@ -243,6 +248,31 @@ def exercise_settings(session, title, target, intent, sample, invoke, *, check, 
         return state
 
     base = observe("original", lambda now: now["tabs"] == 2)
+    # Only touch Window title size inside the disposable desktop above.
+    desktop_size = session.ipc("get_settings")["settings"]["tab_font_size"]
+    check(desktop_size == 12, "Expected the standard Studio desktop size.")
+
+    def title_size(points):
+        settings = session.ipc("get_settings")["settings"]
+        session.ipc("set_settings", settings=dict(settings, tab_font_size=points))
+        check(session.ipc("get_settings")["settings"]["tab_font_size"] == points, "Window title size did not change.")
+
+    try:
+        title_size(16)
+        larger = observe("desktop sidebar", lambda s: min(s["sidebar"]) > max(base["sidebar"]))
+        check(larger == dict(base, sidebar=larger["sidebar"]) and profile() == initial,
+              "Following the desktop changed the terminal or saved a client preference.")
+        check(command(sidebar, increase=1) == 17 and profile()["values"][sidebar] == 17,
+              "Increase must start at the current desktop size.")
+        observe("explicit sidebar", lambda s: min(s["sidebar"]) > max(larger["sidebar"]))
+        check(command(sidebar, reset=True) == 16 and profile() == initial,
+              "An individual reset must restore automatic sizing without touching other choices.")
+        observe("reset sidebar", lambda s: s == larger)
+    finally:
+        title_size(desktop_size)
+    observe("desktop sidebar restored", lambda s: s == base)
+    check(current() == before and profile() == initial, "Automatic sizing changed the selected tab or the saved settings.")
+    print("Checked sidebar titles, Window title size and the individual reset.", flush=True)
     state = base
     for key, effect in [
         ("interface.tab_behavior.fill", lambda a, b: b["tab_width"] > a["tab_width"]),
@@ -721,6 +751,31 @@ def exercise_settings(session, title, target, intent, sample, invoke, *, check, 
         save_report("settings", evidence)
 
     provider_sockets()
+
+    # Reset this slider, watch the desktop change it, then restore
+    # the explicit size from when this Preferences window opened.
+    session.fill("Find a setting", PANEL, sidebar)
+    session.find("Sidebar text size", PANEL, role="Slider", value=str(edits[sidebar]))
+    session.find("Scope", PANEL, role="ComboBox", value="Setting")
+    session.click("Defaults", PANEL)
+    automatic = dict(changed, values={key: value for key, value in changed["values"].items() if key != sidebar})
+    wait_for("only the sidebar size to follow the desktop", lambda: profile() == automatic)
+    session.find("Sidebar text size", PANEL, role="Slider", value="12")
+    session.find("Defaults", PANEL, role="Button", enabled=False)
+    try:
+        title_size(16)
+        session.find("Sidebar text size", PANEL, role="Slider", value="16")
+        check(profile() == automatic, "Moving Window title size saved a sidebar choice.")
+    finally:
+        title_size(desktop_size)
+    session.find("Sidebar text size", PANEL, role="Slider", value="12")
+    session.click("Revert", PANEL)
+    session.find("Sidebar text size", PANEL, role="Slider", value=str(edits[sidebar]))
+    session.find("Revert", PANEL, role="Button", enabled=False)
+    check(profile() == changed, "Reverting the sidebar size affected another preference.")
+    evidence["sidebar_slider"] = [edits[sidebar], 12, 16, 12, edits[sidebar]]
+    save_report("settings", evidence)
+
     for key, value in edits.items():
         session.fill("Find a setting", PANEL, key)
 
@@ -775,4 +830,4 @@ def exercise_settings(session, title, target, intent, sample, invoke, *, check, 
     check(session.ipc("get_settings")["settings"]["rex"] == local, "The test changed desktop preferences or grants.")
     evidence["defaults_revert_defaults"] = True
     save_report("settings", evidence)
-    print("Checked all 88 settings after one relaunch, then restored the original settings and grid.", flush=True)
+    print("Checked 88 reference settings and the Undo Close limit after relaunch, then restored the settings and grid.", flush=True)

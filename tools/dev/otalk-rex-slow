@@ -8,6 +8,10 @@ under /var/tmp. Use --case to select behavioral checks. Without it all
 behavioral checks run. Add --case otalk-status for a separate picture
 matrix of the two interrupted connections at five live scales. Use
 --case otalk-status-retry to picture the exhausted data stream and Try Again.
+Use --case otalk-theme-resume to compare the colors of two panes with
+their programs' palette replies while only the control connection is up.
+Use --case otalk-key-retry to reach Try Again with Tab and Space.
+Add --language de to check German messages and buttons.
 """
 import argparse
 import json
@@ -23,10 +27,23 @@ import tempfile
 TEST = Path("/src/tools/dev/rex-slow")
 PROGRAMS = Path("/target/debug")
 CASES = ("native-direct", "native-helper", "otalk-direct", "otalk-helper", "otalk-stall",
-         "otalk-predict", "otalk-no-predict", "otalk-reconnect", "otalk-stream", "otalk-retry", "otalk-first")
+         "otalk-predict", "otalk-no-predict", "otalk-reconnect", "otalk-stream", "otalk-retry", "otalk-first",
+         "otalk-theme-resume", "otalk-key-retry")
 
 
 STATUS_CASES = ("otalk-status-stream", "otalk-status-reconnect", "otalk-status-retry")
+
+
+GERMAN = {
+    "This computer": "Dieser Computer",
+    "Connected": "Verbunden",
+    "Disconnected": "Getrennt",
+    "Reconnect": "Erneut verbinden",
+    "Attaching terminal stream…": "Terminal-Stream wird verbunden …",
+    "Couldn’t refresh the pane.": "Der Bereich konnte nicht aktualisiert werden.",
+    "The host didn’t show its terminal.": "Der Host hat sein Terminal nicht gezeigt.",
+    "Try Again": "Erneut versuchen",
+}
 
 
 def require(ok, reason):
@@ -52,9 +69,11 @@ def inside(case):
     reconnect = case.endswith("-reconnect")
     retry = case.endswith("-retry")
     first = case == "otalk-first"
-    stream = case.endswith("-stream") or retry or first
+    theme_resume = case == "otalk-theme-resume"
+    stream = case.endswith("-stream") or retry or first or theme_resume
     pictures = case in STATUS_CASES
-    records = {}
+    language = os.environ["OLO_LANGUAGE"]
+    records = dict(language=language)
 
     def actual(pid, expected):
         try:
@@ -65,6 +84,10 @@ def inside(case):
     class Checked(rig.Rig):
         paused = False
         shot_before_echo = None
+
+        @staticmethod
+        def word(english):
+            return GERMAN[english] if language == "de" else english
 
         def ts(self, *args):
             result = subprocess.run(["/usr/bin/python3", "/src/tools/dev/tsession", *args],
@@ -159,7 +182,7 @@ def inside(case):
             return json.loads(self.ts("ipc", self.name, '{"type":"get_settings"}'))["settings"]
 
         def status(self):
-            return next((n.get("value", "") for n in self.nodes() if n.get("name") == "This computer" and
+            return next((n.get("value", "") for n in self.nodes() if n.get("name") == self.word("This computer") and
                          n.get("role") == "Button" and not n.get("offscreen")), "")
 
         def terminal(self):
@@ -185,13 +208,13 @@ def inside(case):
         def reconnect(self):
             self.type("e")
             self.require_echo("e")
-            require(self.status() == "Connected", "Expected a connected workspace before the interruption.")
+            require(self.status() == self.word("Connected"), "Expected a connected workspace before the interruption.")
             self.capture_stage("prior")
             old = self.procs[1]
             require(old.poll() is None and Path(old.args[1]) == TEST / "slowlink.py", "The private proxy already ended.")
             old.kill()
             old.wait(timeout=5)
-            require(self.wait(lambda: self.status().startswith("Disconnected"), 15), "The client did not report a disconnection.")
+            require(self.wait(lambda: self.status().startswith(self.word("Disconnected")), 15), "The client did not report a disconnection.")
             self.shot("disconnected")
             save(Path("/out/disconnected.json"), self.tree())
             self.capture_stage("disconnected")
@@ -203,11 +226,11 @@ def inside(case):
                                          env=dict(rig.ENV, REX_SLOW_DATA_GATE_FD=str(reader)),
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
                 self.procs[1] = proxy
-                pane = self.wait(lambda: self.status() == "Connected" and self.terminal(), 45)
+                pane = self.wait(lambda: self.status() == self.word("Connected") and self.terminal(), 45)
                 require(pane, "The reconnected host did not show its focused terminal.")
                 self.shot("attaching")
                 save(Path("/out/attaching.json"), self.tree())
-                require(pane.get("busy") and not pane["enabled"] and pane.get("value") == "Attaching terminal stream…",
+                require(pane.get("busy") and not pane["enabled"] and pane.get("value") == self.word("Attaching terminal stream…"),
                         f"The terminal did not show that it was waiting for its screen: {pane}")
                 require(self.identity() == self.owner and self.echoed("e"), "The waiting pane changed shell or input.")
                 self.capture_stage("attaching")
@@ -219,7 +242,7 @@ def inside(case):
             finally:
                 os.close(reader)
                 os.close(writer)
-            pane = self.wait(lambda: self.status() == "Connected" and self.accepting(), 30, every=.04)
+            pane = self.wait(lambda: self.status() == self.word("Connected") and self.accepting(), 30, every=.04)
             require(pane and not pane.get("value"), "The same workspace did not regain a writable terminal.")
             require(self.identity() == self.owner and self.echoed("e"), "Reattachment changed shells or replayed early input.")
             self.capture_stage("reconnected")
@@ -269,13 +292,40 @@ def inside(case):
 
         def retry_button(self):
             return next((n for n in self.nodes(expected_title) if n.get("role") == "Button" and
-                         n.get("name") == "Try Again" and n["enabled"] and not n.get("offscreen")), None)
+                         n.get("name") == self.word("Try Again") and n["enabled"] and not n.get("offscreen")), None)
 
         def press_retry(self, button):
             current = next(w for w in self.windows() if w["id"] == self.win["id"])["content"]
             x, y = (int(current[k] + button[k] + button[d] / 2) for k, d in (("x", "width"), ("y", "height")))
             self.ts("click", self.name, str(x), str(y))
             records["manual_retry"] = True
+
+        def retry_from_keyboard(self):
+            trace = []
+            for _ in range(24):
+                # Observe each focus change before sending another Tab.
+                # Space is safe only on the enabled recovery button.
+                self.tap(15)
+                self.ts("review", self.name)
+                nodes = [n for n in self.nodes(expected_title) if not n.get("offscreen")]
+                focus = [(n["role"], n.get("name")) for n in nodes if n.get("focused")]
+                trace.append(focus)
+                save(Path("/out/tab-order.json"), trace)
+                if focus == [("Button", self.word("Try Again"))]:
+                    self.shot("retry-focused")
+                    save(Path("/out/retry-focused.json"), self.tree())
+                    button = self.retry_button()
+                    require(button and button.get("focused") and self.identity() == self.owner and self.echoed("echo"),
+                            "The key moved to a different control, shell or prompt.")
+                    self.tap(57)
+                    records["tab_stops"] = len(trace)
+                    records["manual_retry"] = True
+                    return
+                if len(trace) >= 3 and trace[-3:] == [trace[-1]] * 3 and focus:
+                    break
+            self.shot("no-keyboard-retry")
+            save(Path("/out/no-keyboard-retry.json"), self.tree())
+            raise RuntimeError(f"Tab did not reach Try Again. Focus order {trace}")
 
         def first_screen(self):
             proxy = self.procs[1]
@@ -284,7 +334,7 @@ def inside(case):
             pane = next((n for n in self.nodes(expected_title) if n["role"] == "Terminal" and not n.get("offscreen")), {})
             self.shot("no-screen")
             save(Path("/out/no-screen.json"), self.tree())
-            require(button and self.status() == "Connected" and pane.get("value") == "The host didn’t show its terminal."
+            require(button and self.status() == self.word("Connected") and pane.get("value") == self.word("The host didn’t show its terminal.")
                     and not pane["enabled"] and not pane.get("busy"), "The first failed screen did not offer Try Again.")
             self.start_owner = self.identity()
             count = Path("/work/count.json")
@@ -346,8 +396,8 @@ def inside(case):
                 pane = self.wait(waiting, 8, every=.04)
                 held = self.pixels(self.shot(stage))
                 save(Path(f"/out/{stage}.json"), self.tree())
-                message = "Couldn’t refresh the pane." if retry else "Attaching terminal stream…"
-                require(pane and self.status() == "Connected" and pane.get("value") == message,
+                message = self.word("Couldn’t refresh the pane.") if retry else self.word("Attaching terminal stream…")
+                require(pane and self.status() == self.word("Connected") and pane.get("value") == message,
                         f"The retained pane did not report {message!r}.")
                 require(held.crop(text).tobytes() == ink.tobytes(), "The last visible text vanished during stream loss.")
                 require(held.crop(middle).tobytes() != center, "No visible attachment status.")
@@ -361,8 +411,14 @@ def inside(case):
                 button = self.retry_button()
                 require(button and waiting() and self.identity() == self.owner,
                         "Expected a manual retry on the same terminal after the last attempt.")
-                self.press_retry(button)
+                if case == "otalk-key-retry":
+                    self.retry_from_keyboard()
+                else:
+                    self.press_retry(button)
             pane = self.wait(self.accepting, 15, every=.04)
+            if not pane:
+                self.shot("no-focus")
+                save(Path("/out/no-focus.json"), self.tree())
             require(not retry or not self.retry_button(), "The recovered terminal still offered Try Again.")
             require(pane and not pane.get("value") and self.identity() == self.owner and self.echoed("echo"),
                     "The reattached terminal lost its shell or replayed an early key.")
@@ -374,7 +430,7 @@ def inside(case):
             self.require_echo("echo hi")
             self.shot("live-tail")
             final = json.loads(count.read_text())
-            require(self.status() == "Connected" and final["control"] == 1 and final["data"] > counts["data"],
+            require(self.status() == self.word("Connected") and final["control"] == 1 and final["data"] > counts["data"],
                     "Expected a new data connection on the same control connection.")
             records["resume"] = dict(before=counts, after=final, matching_pixels=text, cue_cleared=True, early_key_dropped=True)
 
@@ -430,10 +486,17 @@ def inside(case):
     try:
         if stream:
             with Checked("shell", delay=150, type_ahead=False) as client:
-                if first:
+                if first or theme_resume:
+                    if theme_resume:
+                        module = runpy.run_path(str(TEST / "theme.py"))
+                        records["themes"] = module["exercise"](client, require, save)
                     client.type("echo hi")
-                    client.require_echo("echo hi")
-                    client.shot("live-tail")
+                    try:
+                        client.require_echo("echo hi")
+                    finally:
+                        client.shot("live-tail")
+                        save(Path("/out/last-input.json"), dict(pane=client.terminal(), line=client.line(),
+                                                              same_shell=client.identity() == client.owner))
                 else:
                     client.interrupt_data()
         elif reconnect:
@@ -494,6 +557,9 @@ def sandbox(opts, case, tmp, out):
     for f in ("tsession", "tsession-paths", "dev-build", "rex-slow/rig.py", "rex-slow/try.py",
               "rex-slow/slowlink.py", "rex-slow/tui.py", "rex-slow/farhost.py"):
         cmd += ["--ro-bind", opts.workspace / "tools/dev" / f, "/src/tools/dev/" + f]
+    if case == "otalk-theme-resume":
+        for f in ("otalk-rex-palette", "rex-slow/theme.py"):
+            cmd += ["--ro-bind", opts.workspace / "tools/dev" / f, "/src/tools/dev/" + f]
     if case in STATUS_CASES:
         for f in ("otalk", "otalk-layouts", "rex-slow/status.py"):
             cmd += ["--ro-bind", opts.workspace / "tools/dev" / f, "/src/tools/dev/" + f]
@@ -502,7 +568,7 @@ def sandbox(opts, case, tmp, out):
     env = dict(HOME="/work/home", PATH="/target/debug:/usr/bin:/bin", LANG="C.UTF-8", TMPDIR="/work/tmp",
                XDG_RUNTIME_DIR="/work/run", XDG_STATE_HOME="/work/state", XDG_CACHE_HOME="/work/cache",
                XDG_CONFIG_HOME="/work/config", XDG_DATA_HOME="/work/data", OLO_DATA="/src/data", TSESSION_TREE_ONLY="1",
-               CARGO_TARGET_DIR="/target", TSESSION_PROFILE="debug", OLO_POOL_PORT="0", OLO_POOL_PROXY_PORT="0",
+               OLO_LANGUAGE=opts.language, CARGO_TARGET_DIR="/target", TSESSION_PROFILE="debug", OLO_POOL_PORT="0", OLO_POOL_PROXY_PORT="0",
                OLO_REX_AGENTS_DIR="/work/agents", OLO_REX_LINK_LOCAL="/usr/bin/false", OLO_KEYCHAIN_SOCKET="/work/no-keychain",
                OLO_OTALK_EXTERNAL_REX="1", REX_SERVER_SOCKET="unix:///work/no-default.sock", REX_SLOW_NAME="slow",
                REX_SLOW_DIR="/work/slow", REX_SLOW_COUNT="/work/count.json")
@@ -530,6 +596,7 @@ def main():
     opts.add_argument("--workspace", type=absolute, required=True, help="trusted Olo source directory")
     opts.add_argument("--desktop-dir", type=absolute, required=True, help="exported desktop and client programs")
     opts.add_argument("--helper", type=executable, required=True, help="private olo-rex-link, mounted for helper cases only")
+    opts.add_argument("--language", choices=("en", "de"), default="en")
     opts.add_argument("--case", action="append", choices=(*CASES, "otalk-status", *STATUS_CASES))
     args = opts.parse_args()
     require(args.out.is_absolute() and args.out.resolve().is_relative_to("/var/tmp"), "Use a new private output folder in /var/tmp.")

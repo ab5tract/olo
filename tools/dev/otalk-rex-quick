@@ -2,6 +2,7 @@
 
 import json
 import os
+import runpy
 import time
 from pathlib import Path
 
@@ -229,6 +230,10 @@ def exercise_quick(session, title, intent, *, check, wait_for, save_report, sess
     session.find(hint, title, role="Label")
     check(read() == original and any(w["focused"] and w["id"] == keyboard["id"] for w in session.screen()),
           "Recording changed the unsaved layout or took focus from Keyboard.")
+    layouts = runpy.run_path(str(Path(__file__).with_name("otalk-rex-quick-keys")))
+    layouts["exercise"](session, title, owner, keyboard, settings=settings, focused=focused, layers=layers,
+                        keyboard_focus=keyboard_focus, identity=identity, shell=shell,
+                        check=check, wait_for=wait_for, record=record, read=read, original=original)
     session.kit("key", 29, 87)
     wait_for("the saved size while editing", focused)
     hide(87)

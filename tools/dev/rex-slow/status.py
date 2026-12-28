@@ -32,6 +32,7 @@ class Status(layouts["Layouts"]):
         return self.app.ts(command, self.name, *map(str, args))
 
     def capture_stage(self, stage):
+        word = self.app.word
         for index, mode in enumerate(("night", "dark", "light")):
             self.appearance(mode)
             scales = layouts["SCALES"]
@@ -51,25 +52,25 @@ class Status(layouts["Layouts"]):
                 if self.geometry or self.review["findings"] or title not in report.splitlines():
                     raise RuntimeError(f"Check the captured layout and review for {name}.")
                 visible = [n for n in nodes if not n.get("offscreen")]
-                host = next((n for n in visible if n["role"] == "Button" and n.get("name") == "This computer"), {})
+                host = next((n for n in visible if n["role"] == "Button" and n.get("name") == word("This computer")), {})
                 pane = next((n for n in visible if n["role"] == "Terminal" and n.get("focused")), None)
                 if stage == "disconnected":
-                    retry = any(n["role"] == "Button" and n.get("name") == "Reconnect" and n["enabled"] for n in visible)
-                    if pane or not retry or not host.get("value", "").startswith("Disconnected"):
+                    retry = any(n["role"] == "Button" and n.get("name") == word("Reconnect") and n["enabled"] for n in visible)
+                    if pane or not retry or not host.get("value", "").startswith(word("Disconnected")):
                         raise RuntimeError(f"Missing the disconnected host and Reconnect in {name}.")
                     continue
                 busy = stage in ("interrupted", "attaching")
-                status = "Attaching terminal stream…" if busy else None
+                status = word("Attaching terminal stream…") if busy else None
                 failed = stage == "failed"
                 if failed:
-                    status = "Couldn’t refresh the pane."
-                retry = any(n["role"] == "Button" and n.get("name") == "Try Again" and n["enabled"] for n in visible)
+                    status = word("Couldn’t refresh the pane.")
+                retry = any(n["role"] == "Button" and n.get("name") == word("Try Again") and n["enabled"] for n in visible)
                 if (retry != failed or not pane or pane["enabled"] == (busy or failed) or pane.get("busy", False) != busy
-                        or pane.get("value") != status or host.get("value") != "Connected"):
+                        or pane.get("value") != status or host.get("value") != word("Connected")):
                     raise RuntimeError(f"Wrong terminal state in {name}.")
                 if failed:
                     banner = next(n for n in visible if n["role"] == "Status" and n.get("name") == status)
-                    again = next(n for n in visible if n["role"] == "Button" and n.get("name") == "Try Again")
+                    again = next(n for n in visible if n["role"] == "Button" and n.get("name") == word("Try Again"))
                     top = again["y"] - banner["y"]
                     bottom = banner["height"] - top - again["height"]
                     if min(top, bottom) <= 0 or abs(top - bottom) * scale > 1.01:

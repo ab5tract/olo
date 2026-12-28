@@ -1,5 +1,6 @@
 """Exercise Software Update in the headless session inside otalk-rex."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,8 @@ ROOT = Path("/work/desk")
 BIN = ROOT / "installed/bin"
 SHARE = ROOT / "installed/share/olo"
 BUILD = Path("/src/update")
-PRIOR = ROOT / "earlier"
+DISTINCT = os.environ.get("OT_REX_EARLIER") == "1"
+PRIOR = Path("/src/earlier") if DISTINCT else ROOT / "earlier"
 NEWER = ["olo-app-server", "olo-session", "otalk"]
 PROGRAMS = (*NEWER, "olo-preferences", "olo-deskbar", "olo-release")
 ABOUT = "About Olo Desktop"
@@ -43,13 +45,19 @@ def prepare(session, check):
     (ROOT / "installed").mkdir(mode=0o700)
     BIN.mkdir(mode=0o700)
     SHARE.mkdir(parents=True, mode=0o700)
-    PRIOR.mkdir(mode=0o700)
-    # Previous and candidate programs have the same bytes. Age the
-    # three private copies that this session should offer to replace.
+    if DISTINCT:
+        check(sorted(p.name for p in PRIOR.iterdir()) == sorted(NEWER), "Expected the three earlier programs.")
+        for name in NEWER:
+            old = PRIOR / name
+            check(old.is_file() and old.resolve(strict=True) == old and os.statvfs(old).f_flag & os.ST_RDONLY
+                  and old.stat().st_mtime_ns < (BUILD / name).stat().st_mtime_ns, f"Expected an earlier, read-only {name}.")
+    else:
+        PRIOR.mkdir(mode=0o700)
     for name in PROGRAMS:
         path = installed(name)
-        shutil.copy2(BUILD / name, path)
-        if name in NEWER:
+        shutil.copy2((PRIOR if DISTINCT and name in NEWER else BUILD) / name, path)
+        # Only the single-build fixture ages copies to obtain an offer.
+        if not DISTINCT and name in NEWER:
             old = (BUILD / name).stat().st_mtime_ns - 60_000_000_000
             os.utime(path, ns=(old, old))
     (SHARE / "release.json").write_text(json.dumps(dict(folder=str(PRIOR), recorded=True)))
@@ -92,7 +100,20 @@ def exercise(session, title, studio, intent, *, check, wait_for, save_report, rp
               and running(supervisor, "olo-session") and running(session.server_pid(), "olo-app-server")
               and running(pid, "otalk"), "The client, profile or supervisor is outside this test desktop.")
 
+    def digest(path):
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+
     private()
+    process = Path("/proc") / str(pid)
+    started = (process / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19]
+    revisions = {}
+    if DISTINCT:
+        previous = digest(process / "exe")
+        candidate_hash = digest(BUILD / "otalk")
+        check(previous == digest(PRIOR / "otalk") and previous != candidate_hash,
+              "Expected the earlier client to be running and the offered client to differ.")
+        revisions.update(previous_sha256=previous, candidate_sha256=candidate_hash)
     settings = session.ipc("get_settings")["settings"]
     apps = session.cli("list")
     check(settings["otalk_enabled"] and not settings["rex"]["hosts"] and [a["id"] for a in apps] == ["rex"],
@@ -205,6 +226,11 @@ def exercise(session, title, studio, intent, *, check, wait_for, save_report, rp
             os.close(old)
 
         private()
+        if DISTINCT:
+            current = digest(process / "exe")
+            check(current == candidate_hash and (process / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19] == started,
+                  "The original process did not re-execute the offered client.")
+            revisions.update(running_sha256=current, same_process=True)
         check(session.server_pid() != first_server and not os.path.lexists(choice) and not os.path.lexists(offer),
               "The supervisor did not consume the offer and reload the server.")
         for program in PROGRAMS:
@@ -235,7 +261,7 @@ def exercise(session, title, studio, intent, *, check, wait_for, save_report, rp
         check(result["scope"] == "desktop" and result["source"] == "build" and result["status"] == "current"
               and not result["available"] and not result["pending_restart"], "The client still expects an update or restart.")
         save_report("update-reload", dict(action=name, confirmed=True, programs=NEWER, reexecuted=True, new_server=True,
-                                         same_rex=True, same_shell=True, same_tab=True, same_profile=True, status=result))
+                                         same_rex=True, same_shell=True, same_tab=True, same_profile=True, status=result, **revisions))
 
     confirm = {"update-accept": "accept", "update-install": "install"}.get(session.args.client_case[0])
     progress = {"programs": NEWER, "local_build": True}

@@ -88,6 +88,27 @@ def receiver():
                          b"\x1b[4;2HSelect these cells\x1b[6;2H"
                          b"\x1b_Ga=T,f=24,q=2,t=d,s=1,v=1,c=5,r=2,i=7;" + image + b"\x1b\\")
                 print("i", file=out, flush=True)
+            elif command == b"e":
+                cols, rows = os.get_terminal_size(0)
+                if not 12 <= cols <= 500 or not 12 <= rows <= 300:
+                    raise RuntimeError("Unexpected receiver grid.")
+                # The first row's red value identifies the scroll position.
+                lines = [f"\x1b[38;2;241;118;74;48;2;{31+16*min(i, 8)};65;88mX        X\x1b[0m".encode() for i in range(rows+8)]
+                os.write(1, b"\x1b[?25l\x1b[3J\x1b[2J\x1b[H" + b"\r\n".join(lines))
+                print("e", cols, rows, file=out, flush=True)
+            elif command == b"g":
+                cols, rows = os.get_terminal_size(0)
+                if not 12 <= cols <= 500 or not 9 <= rows <= 300:
+                    raise RuntimeError("Unexpected receiver grid.")
+                # Follow the ideographic and ASCII spaces with the same letter.
+                def line(spaces):
+                    return b"  Z\x1b[38;2;243;201;47;48;2;18;47;79m" + spaces + b"\x1b[0mZ"
+                band = b"\x1b[38;2;241;118;74;48;2;31;65;88mX        X\x1b[0m"
+                os.write(1, b"\x1b[?1000l\x1b[?1006l\x1b[?25l\x1b[3J\x1b[2J\x1b[H"
+                         + line("\u3000".encode()) + b"\r\n" + line(b"  ")
+                         + f"\x1b[4;{cols}H\x1b[48;2;32;182;151m \x1b[0m".encode()
+                         + f"\x1b[{rows-1};3H".encode() + band + f"\x1b[{rows};3H".encode() + band)
+                print("g", file=out, flush=True)
             elif command == b"u":
                 # Leave the cursor just after x on the fourth row. The
                 # next two writes each contain a single combining mark.
@@ -687,12 +708,16 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
     screen(owner, heads=2)
     check(abs(sidebar(-34) - initial_x) <= 1, "The sidebar did not return to its original edge.")
 
-    def picture(ref, name, selected=None):
-        w, nodes, panes = screen(ref, heads=2, selected=selected)
-        session.menu(review=True)
-        session.wait_for_picture(ref["surface"], time.monotonic() + 5, name)
+    def picture(ref, name, selected=None, *, layout=None):
+        if layout is None:
+            layout = screen(ref, heads=2, selected=selected)
+            session.menu(review=True)
+            session.wait_for_picture(ref["surface"], time.monotonic() + 5, name)
+        w, nodes, panes = layout
         path = Path("/out") / f"split-input-{name}.png"
-        session.kit("shot", path, *(w["content"][k] for k in ("x", "y", "width", "height")))
+        # A desktop crop can start on a frame pixel at fractional scale.
+        # Read the client surface in the coordinate system of its panes.
+        session.ipc("screenshot", window=w["id"], border=False, path=str(path), format="png")
         with Image.open(path) as result:
             return result.convert("RGB"), nodes, panes
 
@@ -820,10 +845,10 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
     for index in (0, 1):
         focus(targets[index], refs[index], index)
 
-    def material(label):
+    def material(label, layouts=None):
         pair = []
         for i, ref in enumerate(refs):
-            img, nodes, panes = picture(ref, f"{label}-{i}")
+            img, nodes, panes = picture(ref, f"{label}-{i}", layout=layouts[i] if layouts else None)
             pane = panes[i]
             x, y, width, height = bounds([pane])[0]
             # Sample clear parts of the compact header above the title
@@ -866,12 +891,87 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
         def color(pane):
             x, y, w, h = bounds([pane])[0]
             # The outline takes one device pixel inside the pane.
-            col = round(x * scale)
+            col = int(x * scale + .5)
             middle = round((y + h * .5) * scale)
             return [img.getpixel((at, middle)) for at in (col, col + round(6 * scale))]
         edge, ground = color(panes[pane_id])
         opposite, outside = color(panes[1 - pane_id])
         return dict(edge=list(edge), ground=list(ground), delta=contrast(edge, ground), opposite=contrast(opposite, outside))
+
+    # Read both surfaces without activating the window under inspection.
+    # Each keeps a local pane selection, but only one receives a key.
+    last_focus = []
+
+    def keyboard(index):
+        trees = {t.get("surface"): t for t in session.menu(tree=True)}
+        last_focus.clear()
+        for i, ref in enumerate(refs):
+            w = live(ref)
+            tree_now = trees.get(ref["surface"])
+            if not w or not tree_now:
+                return
+            panes = sorted((n for n in tree_now["nodes"] if n["role"] == "Terminal" and not n.get("offscreen")), key=lambda n: n["x"])
+            selected = [j for j, p in enumerate(panes) if p.get("focused")]
+            last_focus.append(dict(active=w["focused"], tree=tree_now["active"], panes=len(panes), selected=selected))
+        if all(state["active"] == state["tree"] == (j == index) and state["panes"] == 2 and state["selected"] == [j]
+               for j, state in enumerate(last_focus)):
+            return list(last_focus)
+
+    def desktop_change(index, mode, expected):
+        focus(targets[index], refs[index], index)
+        try:
+            held = wait_for("the two local pane selections", lambda: keyboard(index), 6)
+        except TimeoutError:
+            record("focus mismatch", expected=index, windows=last_focus)
+            raise
+        # Read geometry before the change. A review would request a
+        # fresh paint and hide a missed desktop notification.
+        layouts = [screen(ref, heads=2) for ref in refs]
+        session.appearance(mode)
+        def sample():
+            pair = material("desktop-" + mode, layouts)
+            if all(s["terminal"] == ref["terminal"] and s["top"] == s["bottom"] for s, ref in zip(pair, expected, strict=True)):
+                return pair
+        seen = wait_for("both terminal palettes after switching the desktop", sample, 8)
+        check(keyboard(index) == held and all(live(ref)["content"] == item[0]["content"] for ref, item in zip(refs, layouts, strict=True)),
+              "Changing the desktop moved a workspace, the keyboard or a pane selection.")
+        session.kit("key", 37)
+        observe(targets[index][2][index], "key")
+        guard(targets[index])
+        record("desktop " + mode, samples=seen, focus=held, key=index, before_review=True)
+        return seen
+
+    untinted = desktop_change(0, "dark", dark)
+    layouts = [screen(ref, heads=2) for ref in refs]
+    setting("appearance.tint", True)
+    tinted = wait_for("tint in both dark headers", lambda: (pair := material("desktop-dark-tint", layouts))
+                      and all(v["terminal"] == u["terminal"] and v["top"] == v["bottom"] and v["top"] != u["top"]
+                              for u, v in zip(untinted, pair, strict=True)) and pair, 8)
+    check(keyboard(0), "Tinting the inactive window moved focus.")
+
+    # Classic Dark supplies the navigation color, text and ANSI slots 1 to 6.
+    colors = {"accent": 0x6aa5ff, "text": 0xe7edf7, "green": 0x8fcf7d, "yellow": 0xe8c17a,
+              "blue": 0x6aaef5, "magenta": 0xc98ae6, "cyan": 0x5cc4cf, "red": 0xec6a78}
+    outlines = {}
+    for name, rgb in colors.items():
+        expected = list(rgb.to_bytes(3, "big"))
+        setting(RIM + "_color", name)
+        def painted():
+            current, quiet = [rim(r, i, f"color-{name}-{i}") for i, r in enumerate(refs)]
+            half = [(a+b)/2 for a,b in zip(expected, quiet["ground"], strict=True)]
+            if (not current["opposite"] and not quiet["opposite"] and contrast(current["edge"], expected) <= 2
+                    and contrast(quiet["edge"], half) <= 2):
+                return [current["edge"], quiet["edge"]]
+        outlines[name] = wait_for(name + " outlines on both windows", painted, 6)
+    check(keyboard(0), "Changing the outline focused another pane.")
+    record("outline colors", active=0, pairs=outlines)
+    light_tint = desktop_change(1, "light", plain)
+    layouts = [screen(ref, heads=2) for ref in refs]
+    setting("appearance.tint", False)
+    wait_for("untinted headers on both light windows", lambda: material("desktop-light-base", layouts) == plain, 8)
+    check(keyboard(1) and all(v["top"] != u["top"] for v, u in zip(light_tint, plain, strict=True)),
+          "The light header tint did not follow the desktop or changed focus.")
+    record("desktop tint", dark=tinted, light=light_tint, restored=True)
 
     setting(PANES + "headers", "always_show")
     for theme in ("light", "dark", "night"):

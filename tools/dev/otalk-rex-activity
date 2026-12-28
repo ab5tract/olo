@@ -1,12 +1,14 @@
 """Exercise an auxiliary Activity window in the private otalk-rex desktop."""
 
+import base64
 import json
 import os
+import time
 from pathlib import Path
 
 
 def exercise_window(session, owner, target, tab, block, active, original, name, action, *,
-                    check, wait_for, save_report, view, rpc):
+                    commands, check, wait_for, save_report, view, rpc):
     """Keep the existing reporting job alive until its jump is verified."""
     root = Path("/work")
     panel = "Activity"
@@ -193,6 +195,58 @@ def exercise_window(session, owner, target, tab, block, active, original, name, 
     for command in ("client.sidebar.activity.by_priority", "client.sidebar.activity.by_session"):
         action(command)
         job_row(title)
+    # Stay on one live card while the program changes its own record.
+    # The compositor supplies the popup origin. The kit supplies the button.
+    def progress(value):
+        message = base64.b64encode(f"Review {value}".encode()).decode()
+        commands.write(f"id=build/test:state=blocked:kind=permission:progress={value}:msg={message}\n".encode())
+
+        def posted():
+            rows = rpc("com.superlogical.terminal.program_status", session_id=target, block_id=block)["records"]
+            return any(r["id"] == "build/test" and r["state"] == "blocked" and r.get("kind") == "permission"
+                       and r.get("progress") == value and r.get("msg") == f"Review {value}" for r in rows)
+        wait_for("the reporting pane at " + str(value) + "%", posted, 6)
+
+    def card(value):
+        window = current(title)
+        if not window or len(window.get("popups") or []) != 1:
+            return
+        [popup] = window["popups"]
+        for tree in session.menu(tree=True):
+            if (tree.get("surface") == owner["surface"] or not tree.get("surface")
+                    or not tree.get("title", "").endswith(" · Studio")
+                    or any(abs(tree[k] - popup[k]) > 1 for k in ("width", "height"))):
+                continue
+            buttons = [n for n in tree["nodes"] if n["role"] == "Button" and n.get("clickable")
+                       and n["enabled"] and not n.get("offscreen")]
+            if len(buttons) == 1 and buttons[0].get("value") == f"Waiting · {value}%":
+                button = buttons[0]
+                check(button.get("name") and button["width"] > 0 and button["height"] > 0, "Missing pane target.")
+                point = [popup[k] + button[k] + button[span]/2 for k, span in (("x", "width"), ("y", "height"))]
+                return tree["surface"], point
+
+    guard = current(title)
+    check(guard and guard['focused'] and selected(active, original[active]), "Expected the original Studio window.")
+    progress(25)
+    window, row = job_row(title)
+    session.kit("move", *(window["content"][k] + row[k] + row[span]/2 for k, span in (("x", "width"), ("y", "height"))))
+    first_card, _ = wait_for("the waiting pane in its hover card", lambda: card(25), 8)
+    progress(75)
+    same_card, point = wait_for("the new progress on the open card", lambda: card(75), 8)
+    check(same_card == first_card and selected(active, original[active]), "The update replaced the card or moved Studio.")
+    session.kit("move", *point)
+    session.wait_for_picture(first_card, time.monotonic() + 6, "the hovered pane button")
+    session.kit("shot", Path("/out/activity-card.png"))
+    check(card(75) == (first_card, point), "The handoff lost or moved the pane button.")
+    session.kit("click", *point)
+    wait_for("the card’s exact tab and pane", lambda: selected(tab, block), 8)
+    wait_for("the hover card to close", lambda: not any(t.get("surface") == first_card for t in session.menu(tree=True)), 5)
+    job_row(title, chosen=True)
+    rpc("session.focus_block", session_id=target, block_id=original[active])
+    wait_for("the original pane after the preview", lambda: selected(active, original[active]), 6)
+    save_report("activity-card", dict(progress=[25, 75], same_popup=True, pointer_handoff=True,
+                                      exact_tab=True, exact_pane=True, original_restored=True))
+
     action("client.sidebar.activity.toggle")
     wait_for("Sessions in Studio", lambda: not session.locate(field, title))
     check(selected(active, original[active]) and not current(panel), "Activity did not leave Studio intact.")

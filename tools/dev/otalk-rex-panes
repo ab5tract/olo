@@ -219,11 +219,19 @@ def exercise_panes(session, owner, sample, studio, originals, *, intent, action,
     fit(0, False)
     while len(members) < 10:
         new_tab()
-    for command, position, args in (("window.select_9", 9, {}), ("client.tab.goto", 10, {"index": 10})):
-        action(command, **args)
-        tab = list(members)[position - 1]
-        [pane] = members[tab]
-        shown(f"tab-{position}", pane, 1)
+    # Start on tab ten. Shortcut nine must select tab nine even with a later tab open.
+    original = view(sid)["windows"]
+    for position in (9, 1, 8, 2, 7, 3, 6, 4, 5):
+        expected = original[position - 1]
+        tab = expected["window_id"]
+        visible = sum(len(layer["blocks"]) for layer in expected["layers"] if layer.get("state") != "minimized")
+        command = f"window.select_{position}"
+        action(command)
+        shown(command, expected["focused_block_id"], visible)
+    refused("window.select_1", "window.select_1 takes no arguments.", index=2)
+    action("client.tab.goto", index=10)
+    tab = original[9]["window_id"]
+    shown("tab-10", original[9]["focused_block_id"], 1)
     refused("client.tab.goto", "There is no tab at that position.", index=11)
     refused("client.tab.goto", "A tab index starts at 1.", index=0)
     check(rpc("server.status")["instance_id"] == instance and all(shell(sid, p) == ident for p, ident in processes.items()),

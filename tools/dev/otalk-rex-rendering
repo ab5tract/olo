@@ -705,6 +705,20 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
         slot(lambda rgb: distance(rgb, generated) <= 3)
         record("generated " + mode, generated=generated, standard=standard)
 
+    # A write from the private Rex server does not click away a selection.
+    # Finish the wrapped-copy test before a split can reflow those cells.
+    def copy_enabled():
+        entries = session.menu(menus_window=owner["surface"])["entries"]
+        [copy] = [e for e in entries if e["path"] == ["Edit"] and e["command"] == "terminal.copy"]
+        return copy["enabled"]
+
+    if copy_enabled():
+        check(guard() == pid and bounds() == geometry, "Studio moved before clearing its selection.")
+        box = owner["content"]
+        session.kit("click", box["x"] + (x + 12.5*cw) / scale, box["y"] + (y + 3.5*ch) / scale)
+        wait_for("the wrapped selection to clear", lambda: not copy_enabled())
+    session.kit("move", 0, 0)
+
     # Both panes paint the same eight characters twice. The second copy
     # lets us distinguish a new frame from the old prompt during a resize.
     set_value(ALIGN, "top")
@@ -736,7 +750,9 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
             return panes
 
     wait_for("both Studio panes", both_panes, 8)
-    sample_text = r"printf '\033[2J\033[HcacheZqy\ncacheZqy\n'" + "\r"
+    # A blank row on either side keeps tall symbols out of their twins.
+    marks = "↯⇫⇮⇳⎔␢␣✹"
+    sample_text = rf"printf '\033[2J\033[HcacheZqy\ncacheZqy\n\n{marks}\n\n{marks}\n\n'" + "\r"
     processes = []
     for ident in (block, sibling):
         proc = wait_for("a second Studio shell", lambda: child(ident, "process").get("foreground"))
@@ -750,31 +766,38 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
         check(child(ident, "write", data=sample_text)["bytes_written"] == len(sample_text.encode()),
               "The pane did not receive its private font sample.")
 
-    def samples():
+    rows_seen = {}
+    def samples(pair=(0, 1)):
         panes = both_panes()
         if not panes:
             return
         image = shot()
         result = []
+        ready = True
         for ident, pane in zip((block, sibling), panes, strict=True):
             grid = child(ident, "size")
             advance, line = grid["cell_width_px"], grid["cell_height_px"]
-            if grid["columns"] < 10 or grid["rows"] < 4:
+            if grid["columns"] < 10 or grid["rows"] < 8:
                 return
             x0 = round((pane["x"] + 19) * scale)
             y0 = round(pane["y"] * scale)
-            rows = [image.crop((x0, y0 + n * line + 1, x0 + advance * 8, y0 + (n + 1) * line - 1)) for n in (0, 1)]
+            rows = [image.crop((x0, y0 + n * line + 1, x0 + advance * 8, y0 + (n + 1) * line - 1)) for n in pair]
             lo, hi = ImageStat.Stat(rows[0]).extrema[0]
-            if hi - lo < 36 or changed(*rows):
-                return
+            mismatches = changed(*rows)
+            if pair[0]:
+                index = len(result)
+                rows_seen[index] = dict(cell=[advance, line], ink=[lo, hi], mismatch=mismatches,
+                                        median=[median(row) for row in rows], origin=[x0, y0])
+            if hi - lo < 36 or mismatches:
+                ready = False
             result.append(rows[0])
-        return result
+        return result if ready else None
 
     def compare(previous, current):
         return [changed(a, b) if a.size == b.size else -1 for a, b in zip(previous, current, strict=True)]
 
-    def different(previous):
-        now = samples()
+    def different(previous, pair=(0, 1)):
+        now = samples(pair)
         if now and all(n == -1 or n > 8 for n in compare(previous, now)):
             return now
 
@@ -788,6 +811,61 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
            requested=[p.size for p in substituted], bold_changes=compare(original, heavy))
     set_value(face, "Regular")
     wait_for("the original glyphs in both panes", lambda: (p := samples()) and compare(original, p) == [0, 0], 8)
+
+    def same(previous, pair=(0, 1)):
+        now = samples(pair)
+        if now and compare(previous, now) == [0, 0]:
+            return now
+
+    # Use Noto Sans Mono as the reference for a missing family.
+    set_value(fallbacks, "Noto Sans Math, Noto Sans Symbols 2")
+    set_value(family, "Noto Sans Mono")
+    fixed = wait_for("the shipped monospace family in both panes", lambda: different(original), 8)
+    set_value(family, "Noto Sans")
+    wait_for("the proportional family in both panes", lambda: same(original), 8)
+    set_value(family, "Unavailable Studio Family")
+    try:
+        fallback = wait_for("a missing family in both panes", lambda: same(fixed), 8)
+    except TimeoutError:
+        # Measure the actual face before reporting the mismatch below.
+        fallback = wait_for("the two matching sample rows", samples, 6)
+    regular_delta = compare(fixed, fallback)
+    record("missing_family", requested=profile()["values"][PREFIX + family],
+           proportional=[v.width for v in original], monospace=[v.width for v in fixed],
+           fallback=[v.width for v in fallback], changed=regular_delta, compared_to_sans=compare(original, fallback))
+    set_value(family, "Noto Sans")
+    wait_for("the known proportional face", lambda: same(original), 8)
+    set_value(face, "Unavailable Studio Face")
+    set_value(family, "Unavailable Studio Family")
+    named = wait_for("both a missing face and family", lambda: same(fixed), 8)
+    record("missing_both", changed=compare(fixed, named), fallback=[v.width for v in named])
+    set_value(face, "Regular")
+
+    # Only the symbols need the two ordered fallback families.
+    set_value(family, "Noto Sans Mono")
+    wait_for("both regular cells after the missing face", lambda: same(fixed), 8)
+    text = [child(i, "format", format="text", trim=True, unwrap=True, area={"to": "cursor"})["content"].splitlines()
+            for i in (block, sibling)]
+    printed = [lines.count(marks) for lines in text]
+    layout = [[{"cacheZqy": "latin", marks: "symbols", "": "blank"}.get(line, "other")
+               for line in lines[-9:]] for lines in text]
+    pair = (3, 5)
+    try:
+        math = wait_for("the Math family in both panes", lambda: samples(pair), 8)
+        set_value(fallbacks, "Noto Sans Symbols 2, Noto Sans Math")
+        symbols = wait_for("the Symbols family in both panes", lambda: different(math, pair), 8)
+    finally:
+        record("symbol_rows", printed=printed, rows=rows_seen, layout=layout)
+    check(printed == [2, 2], "A pane lost one of the two symbol rows.")
+    delta = compare(math, symbols)
+    check(min(delta) > 8, "Changing the fallback order moved the grid or missed a pane.")
+    latin = wait_for("unchanged Latin letters in both panes", lambda: same(fixed), 8)
+    set_value(fallbacks, "Noto Sans Math, Noto Sans Symbols 2")
+    again = wait_for("both original symbol samples", lambda: same(math, pair), 8)
+    set_value(fallbacks, before[PREFIX + fallbacks])
+    set_value(family, "Noto Sans")
+    wait_for("the original families in both panes", lambda: same(original), 8)
+    record("pane_fallbacks", changed=delta, latin=compare(fixed, latin), restored=compare(math, again))
     check(both_panes() and [child(i, "process")["child"]["pid"] for i in (block, sibling)] == processes,
           "Changing the requested face replaced a Studio shell.")
     rpc("block.close", session_id=target, block_id=sibling, undoable_for_secs=0)
@@ -806,3 +884,4 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
         check(session.ipc("outputs")["outputs"] == [output], "The test changed the virtual display.")
         record("display_unchanged", output=output["name"], scale=output["scale"])
     record("restored", preferences=True, same_shell=True)
+    check(regular_delta == [0, 0], "A missing family changed the terminal when its face was Regular.")

@@ -20,7 +20,7 @@ def receiver():
             or Path.cwd() != ROOT / "home/Term Project" or not (ROOT / "rex.sock").is_socket()
             or DESK.resolve(strict=True) != DESK or DESK.stat().st_uid != os.getuid()):
         raise RuntimeError("Expected a private Studio test pane.")
-    keys = {b"\x1b": "escape", b"x": "x", b"@": "at", b"\xc3": "acute1", b"\xa9": "acute2"}
+    keys = {b"\x1b": "escape", b"x": "x", b"v": "v", b"@": "at", b"\xc3": "acute1", b"\xa9": "acute2"}
     tty.setraw(0)
     with (DESK / sys.argv[1]).open("x", encoding="ascii") as events:
         os.write(1, b"\033[?25l\033[2J\033[HglyphZqy\r\nglyphZqy")

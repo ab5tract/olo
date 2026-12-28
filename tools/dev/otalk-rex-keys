@@ -14,6 +14,7 @@ rex.mode("inner", {exclusive=true})
 rex.unbind("outer/x")
 rex.bind("outer/j", "client.mode.enter", {name="inner"})
 rex.bind("inner/v>o", "client.mode.exit")
+rex.bind("inner/v>enter", "client.sidebar.toggle")
 rex.bind("ctrl+n", "client.list.next")
 rex.bind("ctrl+p", "client.list.previous")
 rex.bind("h", "client.key_hints.show")
@@ -189,6 +190,34 @@ def exercise_keys(session, title, target, action, invoke, config, original, owne
         check(received(pid) == expected, "Clipboard text reached the raw terminal.")
         record("client.config.copy_path", dict(matched=True, destination="Find"))
 
+        aliases = [{"mode": "inner"}, {"name": "inner"}, {"mode": "inner", "name": "inner"}]
+        for choice in aliases:
+            enter(**choice)
+            check(action("client.mode.exit") is None, "Exit did not undo the single activation.")
+            mode(None)
+        check(selected(2) and received(pid) == expected, "A mode alias changed the tab or sent a key.")
+        record("mode aliases", aliases)
+
+        # Both rows come from the same mode. Inspect their shortcuts without running them.
+        palette = "Olo Rex Client Command Palette"
+        check(action("client.palette.toggle") is None, "The command palette did not open.")
+        window, _ = session.find("Filter commands", palette, role="TextInput", focused=True)
+        check(window["pid"] == owner["pid"] and window["id"] != owner["id"], "Unexpected palette owner.")
+        session.fill("Filter commands", palette, "inner/v>")
+        choices = {"o": ("client.mode.exit", "Exit Key Mode"), "enter": ("client.sidebar.toggle", "Toggle Sidebar")}
+        visible = []
+        for suffix, (command, caption) in choices.items():
+            [entry] = [b for b in live["bindings"] if b.get("mode") == "inner" and b["keys"] == ["v", suffix]]
+            check(entry["action"] == command and entry["source"].startswith("init.lua:"), f"Wrong source for {suffix}.")
+            label = f"{caption} inner/v>{suffix} {entry['source']}"
+            match, row = session.find(lambda n: " ".join((n.get("name") or "").split()) == label, palette, role="Row")
+            check(match["surface"] == window["surface"], "The original palette closed.")
+            visible.append(row["name"])
+        session.snapshot("commands-mode-bindings", palette)
+        session.ipc("close", id=window["id"])
+        session.gone(palette)
+        wait_for("Keys after browsing shortcuts", lambda: selected(2))
+
         enter(name="outer")
         key(45)  # The configuration blocks x inside outer.
         key(16)  # q passes through.
@@ -196,9 +225,41 @@ def exercise_keys(session, title, target, action, invoke, config, original, owne
         mode("outer")
         key(36)  # j enters the exclusive inner mode.
         mode("inner")
+        # The active mode shares the workspace status line. Check the actual
+        # rectangles before the temporary sequence hints cover the bottom edge.
+        _, nodes = session.inspect()
+        [badge] = [n for n in nodes if n["role"] == "Status" and n.get("name") == "MODE: INNER"]
+        [button] = [n for n in nodes if n["role"] == "Button" and n.get("name") == "Add Host…" and not n.get("offscreen")]
+        [grid] = [n for n in nodes if n["role"] == "Label" and " × " in (n.get("name") or "") and n["y"] > button["y"]]
+        check(button["y"] + button["height"] <= badge["y"] and badge["height"] > 0
+              and badge["y"] <= grid["y"] + grid["height"] / 2 <= badge["y"] + badge["height"]
+              and badge["x"] + badge["width"] <= grid["x"],
+              f"The active mode must have room beside the status text and below Add Host. {badge}, {button}, {grid}")
+        session.snapshot("commands-mode-active", title)
         key(30)  # a must not reach the terminal.
         setting(HINTS, True)
+        width = session.find("Rex Sidebar", title, role="Splitter")[1]["value"]
         key(47)  # v begins the inner sequence.
+        hints(True)
+        expected_rows = sorted(("↩ Toggle Sidebar", "o Exit Key Mode"))
+        session.find("o: Exit Key Mode", title, role="Label")
+        session.find("↩: Toggle Sidebar", title, role="Label")
+        session.click("Show Keys", title)
+        panel, _ = session.find("v", "Show Keys", role="Label")
+        check(panel["pid"] == owner["pid"] and panel["id"] != owner["id"], "Unexpected Show Keys window.")
+        session.snapshot("commands-mode-keys", "Show Keys")
+        viewed, nodes = session.inspect()
+        rows = sorted(" ".join(n["name"].split()) for n in nodes if n["role"] == "Row" and not n.get("offscreen"))
+        check(viewed["id"] == panel["id"] and rows == expected_rows, f"Unexpected continuations {rows!r}.")
+        session.click("Close", "Show Keys")
+        session.gone("Show Keys")
+        wait_for("Keys after looking at the continuations", lambda: selected(2))
+        hints(False)
+        mode("inner")
+        session.find("Rex Sidebar", title, role="Splitter", value=width)
+        check(received(pid) == expected, "Looking at the continuations sent input.")
+        record("mode hints", dict(palette=visible, continuations=rows, prefix="v", input_unchanged=True))
+        key(47)
         hints(True)
         key(1)
         hints(False)

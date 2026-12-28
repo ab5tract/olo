@@ -17,7 +17,8 @@ def exercise_drag(session, title, target, intent, sample, identifier, *, invoke,
     desktop = session.desktop()
     home = root / "desks" / session.name / "home"
     owner = session.front(title)
-    check(session.args.client and session.args.client_case in (["drag"], ["remote-drag"], ["relay"], ["remote-files"], ["open-url"]) and os.getuid() != 0
+    cases = (["drag"], ["remote-drag"], ["tree-drag"], ["remote-tree-drag"], ["tree-stop"], ["drop-batch"], ["drop-changed"], ["drop-conflicts"], ["relay"], ["remote-files"], ["open-url"])
+    check(session.args.client and session.args.client_case in cases and os.getuid() != 0
           and Path.cwd() == work and session.scratch == root and os.getenv("HOME") == "/work/home"
           and session.profile.resolve(strict=True) == root / "profile"
           and sample.resolve(strict=True) == sample == work / "home/Term Project"
@@ -35,7 +36,7 @@ def exercise_drag(session, title, target, intent, sample, identifier, *, invoke,
         relay = (sample, rpc, invoke, identifier) if session.args.client_case == ["relay"] else None
         browser_drag(session, title, owner, home, sid, intent, project, client, granted, query, check, wait_for, save_report, relay)
 
-    if session.args.client_case == ["drag"]:
+    if session.args.client_case in (["drag"], ["tree-drag"], ["tree-stop"]):
         exercise(target, sample, identifier, rpc)
         return
 
@@ -59,7 +60,7 @@ def exercise_drag(session, title, target, intent, sample, identifier, *, invoke,
         files = session.args.client_case == ["remote-files"]
         links = session.args.client_case == ["open-url"]
         options = dict(cwd=str(project))
-        if not files:
+        if not files and session.args.client_case not in (["remote-tree-drag"], ["drop-batch"], ["drop-changed"]):
             options.update(shell="none", command=["/usr/bin/sleep", "300"])
         layout = dict(block=dict(flavor="com.superlogical.terminal.shell", options=options))
         created = remote("session.create", label="Books", initial_windows=[dict(layout=layout)])
@@ -94,6 +95,9 @@ def exercise_drag(session, title, target, intent, sample, identifier, *, invoke,
             driver = runpy.run_path(str(Path(__file__).with_name("otalk-rex-open-url")))
             driver["exercise"](session, title, intent, key, sid, remote, peer["client_id"], listener.server_address,
                                invoke=invoke, check=check, wait_for=wait_for, save_report=save_report)
+        elif session.args.client_case in (["drop-batch"], ["drop-changed"]):
+            driver = runpy.run_path(str(Path(__file__).with_name("otalk-rex-batch")))
+            driver["exercise"](session, title, owner, home, sid, project, remote, check, wait_for, save_report)
         elif files:
             driver = runpy.run_path(str(Path(__file__).with_name("otalk-rex-remote-files")))
             driver["exercise_files"](session, title, intent, target, sample, rpc, key, sid, project, remote,
@@ -313,6 +317,186 @@ def browser_drag(session, title, owner, home, target, intent, sample, identifier
             save_report("relay-drop", dict(folder=dest.name, name=saved.name, bytes=len(data), sha256=hashlib.sha256(data).hexdigest(),
                                           source_kept=True, independent_copy=True, grants_unchanged=True))
             print("Checked the browser-to-browser drag from Meridian.", flush=True)
+            return
+        if session.args.client_case == ["drop-conflicts"]:
+            driver = runpy.run_path(str(Path(__file__).with_name("otalk-rex-conflicts")))
+            driver["exercise"](session, title, owner, tracker, source, inbox, grants, browser, position,
+                               check=check, wait_for=wait_for, save_report=save_report)
+            return
+        if session.args.client_case in (["tree-drag"], ["remote-tree-drag"], ["tree-stop"]):
+            import shlex
+
+            remote = session.args.client_case == ["remote-tree-drag"]
+            check(sample.parent == Path("/work/remote" if remote else "/work/home") and inbox.parent == receiver
+                  and inbox.resolve(strict=True) == inbox and not list(inbox.iterdir()) and not list(index.iterdir()),
+                  "The folder drag needs an empty private Inbox and source.")
+            files = {"Drafts/Jo's map.txt": data, "Summary.txt": b"Read me.\n", "Empty.txt": b""}
+            folders = {"Drafts", "Drafts/Unfiled"}
+            for name in sorted(folders):
+                (index / name).mkdir(mode=0o700)
+            for name, contents in files.items():
+                with (index / name).open("xb") as file:
+                    file.write(contents)
+                os.utime(index / name, (1_710_000_000, 1_710_000_000))
+
+            def verify_tree(root, *, private):
+                check(root.resolve(strict=True) == root and root.is_dir(), "Expected a real directory.")
+                entries = {p.relative_to(root).as_posix(): p for p in root.rglob("*")}
+                check(entries.keys() == folders | files.keys(), "The folder has extra or missing entries.")
+                identity = []
+                for name in ["", *sorted(entries)]:
+                    path = root / name
+                    metadata = path.lstat()
+                    check(not private or not metadata.st_mode & 0o077, "A Tracker copy was not private.")
+                    if name in files:
+                        check(stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
+                              and path.read_bytes() == files[name], "The folder copy changed a file.")
+                    else:
+                        check(stat.S_ISDIR(metadata.st_mode), "The folder copy changed a directory.")
+                    identity.append((metadata.st_dev, metadata.st_ino))
+                return set(identity)
+
+            source_ids = verify_tree(index, private=True)
+            listed(index.name)
+            window, _, _, origin = position("index", (23, 49, 32, 18, 45))
+            receiver_window, folder = session.find(inbox.name, receiver.name, role="ListItem")
+            check(receiver_window["id"] == tracker["id"] and window["id"] == owner["id"] and browser()
+                  and window["frame"]["x"] + window["frame"]["width"] < receiver_window["frame"]["x"],
+                  "The source browser or receiving Tracker moved.")
+            def center(w, node):
+                return tuple(w["content"][axis] + node[axis] + node[size] / 2
+                             for axis, size in (("x", "width"), ("y", "height")))
+
+            if session.args.client_case == ["tree-stop"]:
+                # A folder offer has no byte count. Give the unpacker
+                # enough entries to reach Stop through the real desktop.
+                batch = 8192
+                payload = b"Page to leave in the browser.\n" * 16
+                for number in range(batch):
+                    with (shelf / f"batch-{number:04}.txt").open("xb") as file:
+                        file.write(payload)
+                _, _, _, at = position("shelf", (31, 35, 18, 38, 33))
+                check(not session.locate("Stop", title, role="Button") and not list(inbox.iterdir()),
+                      "Another transfer was already running.")
+                session.kit("drag", *at, *center(receiver_window, folder))
+                session.front(title)
+
+                def active():
+                    check(not (inbox / shelf.name).exists(), "The folder arrived before Stop.")
+                    current, nodes = session.inspect()
+                    if not current or current["surface"] != owner["surface"] or not current["focused"]:
+                        return
+                    stop = [n for n in nodes if n["role"] == "Button" and n.get("name") == "Stop"
+                            and n["enabled"] and not n.get("offscreen")]
+                    labels = [n.get("name") or "" for n in nodes if n["role"] == "Label" and not n.get("offscreen")]
+                    if len(stop) != 1 or not any("Downloading B shelf" in s for s in labels):
+                        return
+                    amounts = [s for s in labels if re.match(r"[1-9].*(KB|MB)$", s)]
+                    if len(amounts) == 1:
+                        return current, stop[0], amounts[0]
+
+                window, _, amount = wait_for("progress on the folder download", active, 8)
+                session.kit("shot", session.out / "tree-progress.png",
+                            *(window["content"][k] for k in ("x", "y", "width", "height")))
+                [partial] = inbox.glob(".rex-part-*/*/B shelf")
+                received = len(list(partial.glob("batch-*.txt")))
+                check(0 < received < batch, "Expected an incomplete folder in the private staging area.")
+                current, stop, _ = wait_for("the same Stop button", active, 2)
+                x, y = center(current, stop)
+                session.ipc("synthetic", events=[dict(type="move", x=x, y=y),
+                            *[dict(type="button", button=0x110, pressed=b) for b in (True, False)]])
+                wait_for("the stopped transfer to clear staging", lambda: not list(inbox.iterdir())
+                         and not session.locate("Stop", title, role="Button"), 10)
+                check(browser() and len(list(shelf.iterdir())) == batch + 40
+                      and all((shelf / f"batch-{i:04}.txt").read_bytes() == payload for i in range(batch)),
+                      "Stopping the download changed the browser or the source.")
+                save_report("tree-stop", dict(staged=received, total=batch, visible=amount, empty=True, source_kept=True))
+                session.snapshot("tree-cancelled", title)
+                check(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?\s+(?:KB|MB)", amount),
+                      f"The server gave no total for this directory. The client showed {amount!r}.")
+                window, _, _, origin = position("index", (23, 49, 32, 18, 45))
+                receiver_window, folder = session.find(inbox.name, receiver.name, role="ListItem")
+                check(window["id"] == owner["id"] and receiver_window["id"] == tracker["id"] and browser(),
+                      "The source or destination changed while stopping.")
+
+            saved = inbox / index.name
+            session.kit("shot", session.out / "tree-source.png")
+            session.kit("drag", *origin, *center(receiver_window, folder))
+            wait_for("Tracker to publish the directory and remove staging", lambda: list(inbox.iterdir()) == [saved], 12)
+            copied = verify_tree(saved, private=True)
+            check(copied.isdisjoint(source_ids) and verify_tree(index, private=True) == source_ids
+                  and all((saved / name).stat().st_mtime_ns == (index / name).stat().st_mtime_ns for name in files)
+                  and browser(), "Tracker moved the source or lost a file timestamp.")
+            save_report("tree-copy", dict(files=len(files), directories=len(folders) + 1, independent=True,
+                                          remote=remote, sha256=hashlib.sha256(data).hexdigest()))
+
+            # Return to the original shell. Only Ctrl+U will touch the pending input.
+            session.front(title)
+            action(dict(id="client.tab.goto", args=dict(index=1)))
+            pane = dict(session_id=target, block_id=terminal["focused_block_id"])
+            def shell():
+                current = view(target)
+                if current["active_window_id"] != terminal["window_id"]:
+                    return
+                [tab] = [w for w in current["windows"] if w["window_id"] == terminal["window_id"]]
+                check(tab["focused_block_id"] == pane["block_id"], "The shell pane changed.")
+                process = rpc("com.superlogical.terminal.process", **pane)
+                foreground = process.get("foreground") or {}
+                check(foreground.get("name") == "bash" and foreground["pid"] == process["child"]["pid"]
+                      and rpc("com.superlogical.terminal.list_dir", args={"path": ""}, **pane)["path"] == str(sample),
+                      "The folder drop needs the original private Bash shell.")
+                return foreground["pid"]
+
+            def line():
+                args = dict(format="text", trim=True, unwrap=True, area={"to": "cursor"})
+                return rpc("com.superlogical.terminal.format", args=args, **pane)["content"].rstrip()
+
+            pid = wait_for("the original shell", shell)
+            prompt = wait_for("the initial prompt", line)
+            session.kit("run", "olo-tracker", inbox)
+            box = session.front(inbox.name)
+            check(box["pid"] == tracker_pid, "Another process opened the directory.")
+            session.ipc("place", id=box["id"], frame=dict(x=886, y=94, width=368, height=526))
+            wait_for("Tracker beside the shell", lambda: any(w["id"] == box["id"] and w["focused"]
+                     and abs(w["frame"]["x"] - 886) <= 1 and not w.get("settling") for w in session.screen()))
+            session.snapshot("tree-tracker", inbox.name)
+            w, row = session.find(saved.name, inbox.name, role="ListItem")
+            desk, canvas = session.find(lambda n: True, title, role="Terminal")
+            check(w["id"] == box["id"] and desk["surface"] == owner["surface"] and shell() == pid
+                  and desk["frame"]["x"] + desk["frame"]["width"] < w["frame"]["x"] and line() == prompt,
+                  "The directory or its terminal changed before the drop.")
+            session.kit("drag", *center(w, row), *center(desk, canvas))
+
+            def inserted():
+                text = line()
+                if text.startswith(prompt):
+                    try:
+                        words = shlex.split(text[len(prompt):])
+                    except ValueError:
+                        return
+                    if len(words) == 1:
+                        return words[0]
+
+            path = wait_for("one quoted directory at the prompt", inserted, 12)
+            dest = sample.parent / path[2:] if path.startswith("~/") else sample / path
+            if remote:
+                check(dest.is_relative_to(sample.parent) and not dest.is_relative_to(source)
+                      and ".." not in dest.parts, "The remote shell used a local or original path.")
+                check(verify_tree(dest, private=False).isdisjoint(source_ids | copied),
+                      "The remote shell did not receive a separate tree.")
+            else:
+                check(dest == saved, "The local shell received a different directory.")
+            session.front(title)
+            session.snapshot("tree-shell", title)
+            check(shell() == pid and inserted() == path and verify_tree(saved, private=True) == copied
+                  and verify_tree(index, private=True) == source_ids
+                  and session.ipc("get_settings")["settings"]["rex"] == grants,
+                  "The directory drop changed a folder, shell or desktop grant.")
+            session.kit("key", 29, 22)
+            wait_for("the original prompt", lambda: line() == prompt)
+            save_report("tree-insertion", dict(remote=remote, separate_upload=remote, quoted=True,
+                                           input_cleared=True, original_and_copy_unchanged=True))
+            print("Checked a folder from the file browser to Tracker and back to the original shell.", flush=True)
             return
         target_window, folder = session.find(inbox.name, receiver.name, role="ListItem")
         window, pane, at, start = position("notes", (49, 24, 20, 18, 31))

@@ -24,6 +24,57 @@ ROOT = Path("/work/remote")
 SOCKET = ROOT / "server.sock"
 
 
+# These two private jobs accept three fixed messages. A mark identifies
+# the stream at the relay and the color identifies it on the desktop.
+RECEIVER = r"""
+import os, signal, sys, tty
+name = sys.argv[1]
+if name not in ("North", "South") or os.getcwd() != "/work/remote" or not os.isatty(0) or not os.getuid():
+    raise RuntimeError("Expected one of the two private terminals.")
+signal.alarm(600)
+tty.setraw(0)
+while key := os.read(0, 1):
+    if key not in (b"A", b"B", b"C"):
+        continue
+    color = {"North": {b"A": 0, b"B": 1, b"C": 2}, "South": {b"A": 1, b"B": 2, b"C": 0}}[name][key]
+    rgb = (b"244;35;51", b"26;228;67", b"38;64;249")[color]
+    frame = b"\033[?25l\033[2J\033[HRexGrid-" + name.encode() + b"-" + key + b"\033[48;2;" + rgb + b"m"
+    frame += b"".join(b"\033[%d;1H" % n + b" " * 26 for n in range(2, 10)) + b"\033[0m"
+    while frame:
+        frame = frame[os.write(1, frame):]
+"""
+
+
+class TerminalProbe:
+    """Observe only the two fixture labels in terminal responses on this listener."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.controls = 0
+        self.seen = {}
+
+    def notice(self, sender, data):
+        with self.lock:
+            for phase in "ABC":
+                for name in ("North", "South"):
+                    if f"RexGrid-{name}-{phase}".encode() in data:
+                        self.seen.setdefault((name, phase), sender)
+
+    def pair(self, phase):
+        with self.lock:
+            north, south = (self.seen.get((name, phase)) for name in ("North", "South"))
+            if north and south:
+                return north, south, self.controls
+
+    def cut_north(self, pair):
+        with self.lock:
+            north, south, controls = pair
+            if (north is south or not controls or self.controls != controls or north.fileno() < 0
+                    or south.fileno() < 0 or north.getpeername()[0] != "127.0.0.1"):
+                raise RuntimeError("The private terminal connections changed before the cut.")
+            north.shutdown(socket.SHUT_RDWR)
+
+
 class Bridge(socketserver.BaseRequestHandler):
     """Only the second test server is reachable from this port."""
 
@@ -31,11 +82,35 @@ class Bridge(socketserver.BaseRequestHandler):
         with socket.socket(socket.AF_UNIX) as server:
             server.connect(str(SOCKET))
             peers = {server: self.request, self.request: server}
+            probe = getattr(self.server, "terminal_probe", None)
+            header = b""
+            terminal = False
+            tail = b""
             try:
                 while peers:
                     for src in select.select(list(peers), [], [])[0]:
                         data = src.recv(65536)
                         if data:
+                            if probe and src is server:
+                                # Classify the upgrade response only. Never read
+                                # client requests or save frame contents.
+                                if header is not None:
+                                    header += data[:8192 - len(header)]
+                                    if b"\r\n\r\n" in header:
+                                        head = header.partition(b"\r\n\r\n")[0].lower().splitlines()
+                                        protocols = {line.partition(b":")[2].strip() for line in head
+                                                     if line.startswith(b"sec-websocket-protocol:")}
+                                        terminal = b"rex.data.terminal.v1" in protocols
+                                        if b"rex.control.v1" in protocols:
+                                            with probe.lock:
+                                                probe.controls += 1
+                                        header = None
+                                    elif len(header) == 8192:
+                                        header = None
+                                if terminal:
+                                    joined = tail + data
+                                    probe.notice(self.request, joined)
+                                    tail = joined[-16:]
                             peers[src].sendall(data)
                         else:
                             try:
@@ -92,7 +167,7 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
     work = Path("/work")
     owner = session.front(title)
     local = "unix:///work/rex.sock"
-    check(session.args.client and session.args.client_case in (["hosts"], ["ssh"], ["cross-host"], ["quick-remote"], ["host-reminders"]) and os.getuid() != 0
+    check(session.args.client and session.args.client_case in (["hosts"], ["ssh"], ["cross-host"], ["quick-remote"], ["host-reminders"], ["host-states"]) and os.getuid() != 0
           and Path.cwd() == work and os.environ["HOME"] == "/work/home"
           and session.scratch == work / "desk" and session.profile.resolve(strict=True) == work / "desk/profile"
           and desktop["OLO_TEST_DESKTOP"] == session.name and desktop["OLO_TEST_DESKTOP_ID"]
@@ -181,7 +256,7 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
     def link(host, op):
         return "rex://host?" + urlencode(dict(host_id=host, action=op))
 
-    def denial(reason):
+    def denial(reason, capture=None):
         alert = wait_for("the rejected link", lambda: window(ERROR), 10)
         session.pid = owner["pid"]
         session.find(reason, ERROR)
@@ -190,6 +265,9 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
                    for n in tree["nodes"] if n["role"] == "Button"]
         check(buttons == ["OK"] and alert["id"] != owner["id"] and same(shown, alert)
               and same(window(ERROR) or {}, alert), "The link replaced Studio or its alert.")
+        if capture:
+            capture(ERROR)
+            check(same(window(ERROR) or {}, alert), "The rejection alert changed during the capture.")
         session.kit("key", 28)  # The only button is the default.
         session.gone(ERROR)
         workspace()
@@ -261,6 +339,7 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
             def page():
                 workspace()
                 session.find("Host tools", title, role="ComboBox", value="Permissions")
+                session.find("Review sound devices and app notifications here. When “Share Screen” opens, choose a window or screen and click “Share”, or click “Cancel”.", title, role="Label")
                 for label in ("Host Permissions…", "Device Access…", "Sound Preferences…", "Notifications…"):
                     session.find(label, title, role="Button", enabled=True)
                 check(settings() == before and invoke("inventory")["current"]["host"] == host,
@@ -293,7 +372,7 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
                     session.ipc("close", id=pane["id"])
                     session.gone(caption)
                     page()
-                record("permissions page", device_access=True, sound="Devices", notifications="Applications", settings_unchanged=True)
+                record("permissions page", device_access=True, sound="Devices", notifications="Applications", sharing_guidance=True, settings_unchanged=True)
             session.click("Host Permissions…", title)
         caption = name + " · Olo Rex Client"
         panel = wait_for(caption, lambda: window(caption, None), 10)
@@ -381,13 +460,16 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
 
     workspace()
     guard_local()
-    if session.args.client_case in (["cross-host"], ["quick-remote"], ["host-reminders"]):
+    if session.args.client_case in (["cross-host"], ["quick-remote"], ["host-reminders"], ["host-states"]):
         import runpy
         driver = "otalk-rex-" + session.args.client_case[0]
         case = runpy.run_path(str(Path(__file__).with_name(driver)))
         with remote_server(check, wait_for) as (remote, listener, thread):
             thread.start()
             extra = {"bridge": listener} if session.args.client_case == ["quick-remote"] else {}
+            if session.args.client_case == ["host-states"]:
+                extra = dict(link=link, denial=denial, changed=CHANGED, choose=choose,
+                             permissions=permissions, workspace=workspace)
             case["exercise"](session, owner, studio, studio_tab, intent, invoke, rpc, remote, listener.server_address,
                              check=check, wait_for=wait_for, save_report=save_report, install=install, set_records=set_records, **extra,
                              action=action, refused=refused, settings=settings, selected=selected, guard_local=guard_local, apps=apps)
@@ -532,13 +614,18 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
             quiet()
             record("edit and cancel", id=KEY, listener_connections=0, label="Harbor")
 
+            check(session.args.client_case == ["hosts"] and listener.server_address[0] == "127.0.0.1",
+                  "The stream check needs its private Hosts listener.")
+            listener.terminal_probe = probe = TerminalProbe()
             sessions = {}
+            labels = {}
             for name in ("North", "South"):
-                options = dict(command=["/usr/bin/sleep", "600"], shell="none", cwd=str(ROOT))
+                options = dict(command=["/usr/bin/python3", "-IB", "-c", RECEIVER, name], shell="none", cwd=str(ROOT))
                 layout = dict(block=dict(flavor="com.superlogical.terminal.shell", options=options))
                 created = remote("session.create", label=name, initial_windows=[dict(layout=layout)])
                 tab = created["initial_windows"][0]
                 sessions[created["session_id"]] = (tab["window_id"], tab["block_ids"][0])
+                labels[created["session_id"]] = name
 
             def programs():
                 result = {}
@@ -548,7 +635,11 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
                     if not pid:
                         return
                     proc = Path("/proc") / str(pid)
-                    check((proc / "exe").samefile("/usr/bin/sleep"), "A private program changed.")
+                    with (proc / "cmdline").open("rb") as command:
+                        argv = command.read(8192).split(b"\0")
+                    check((proc / "exe").samefile("/usr/bin/python3") and (proc / "cwd").samefile(ROOT)
+                          and argv[-3:] == [RECEIVER.encode(), labels[sid].encode(), b""],
+                          "A private terminal receiver changed.")
                     result[sid] = (pid, int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19]))
                 return result
 
@@ -718,6 +809,66 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
             for w, current in ((owner, sid), (extra, first)):
                 session.ipc("activate", id=w["id"])
                 check_window(w, current)
+
+            def one_lost_stream():
+                from PIL import Image
+
+                pair = ((owner, sid), (extra, first))
+
+                def send(phase):
+                    check(programs() == original and remote("server.status")["instance_id"] == instance
+                          and [c["client_id"] for c in apps(remote)] == [pinned[0]["client_id"]],
+                          "The private programs or their client changed.")
+                    with ThreadPoolExecutor(max_workers=2) as jobs:
+                        writes = [jobs.submit(remote, "com.superlogical.terminal.write", session_id=current,
+                                              block_id=sessions[current][1], args={"data": phase}) for _, current in pair]
+                        for write in writes:
+                            write.result(timeout=12)
+
+                def painted(w, current, channel):
+                    session.ipc("activate", id=w["id"])
+                    check_window(w, current)
+
+                    def visible():
+                        shown, nodes = session.inspect()
+                        if not same(shown or {}, w) or not shown["focused"]:
+                            return
+                        panes = [n for n in nodes if n["role"] == "Terminal" and n.get("focused") and not n.get("offscreen")]
+                        if len(panes) != 1 or not session.menu(window_picture=w["surface"]).get("ready"):
+                            return
+                        box, pane = shown["content"], panes[0]
+                        x = round(box["x"] + pane["x"])
+                        y = round(box["y"] + pane["y"])
+                        width, height = round(min(pane["width"], 370)), round(min(pane["height"], 220))
+                        check(width > 0 and height > 0, "The test terminal has no visible bounds.")
+                        with tempfile.TemporaryDirectory(dir=session.scratch) as folder:
+                            path = Path(folder) / "pane.png"
+                            session.kit("shot", path, x, y, width, height)
+                            with Image.open(path) as frame:
+                                colors = frame.convert("RGB").getcolors(16384) or []
+                                hits = sum(count for count, rgb in colors if rgb[channel] >= 150 and
+                                           all(v < rgb[channel] - 75 for k, v in enumerate(rgb) if k != channel))
+                                return hits * 24 > frame.width * frame.height
+
+                    wait_for("the new terminal color in " + labels[current], visible, 8)
+
+                send("A")
+                before_cut = wait_for("both marked terminal streams", lambda: probe.pair("A"), 8)
+                probe.cut_north(before_cut)
+                send("B")
+                for w, current in pair:
+                    painted(w, current, 1 if labels[current] == "North" else 2)
+                send("C")
+                after_cut = wait_for("fresh output from both streams", lambda: probe.pair("C"), 8)
+                check(after_cut[0] is not before_cut[0] and after_cut[1] is before_cut[1]
+                      and after_cut[2] == before_cut[2], "A different terminal or the shared control connection restarted.")
+                for w, current in pair:
+                    painted(w, current, 2 if labels[current] == "North" else 0)
+                check(programs() == original, "A stream cut restarted a terminal program.")
+                record("terminal recovery", windows=2, programs_preserved=True, control_preserved=True,
+                       recovered="North", uninterrupted="South", both_repainted=True)
+
+            one_lost_stream()
             check(same(new_window() or {}, extra), "The extra window lost focus before Close Window.")
             closed = intent("RunRexActionIntent", action="client.window.close")
             check(closed == {"result": "actions", "results": [None]}, "Close Window did not confirm closing.")

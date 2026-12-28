@@ -49,10 +49,6 @@ def exercise(session, owner, studio, studio_tab, intent, invoke, rpc, remote, li
         for p in paths:
             nodes = [n for n in json.loads(p.read_text()) if not n.get("offscreen")]
             check(test(nodes), f"Wrong state in {label}/{p.stem}.")
-            if caption == title:
-                [done] = [n for n in nodes if n["role"] == "Button" and n.get("name") == "Done"]
-                [help_text] = [n for n in nodes if n.get("name") == "Host guidance"]
-                check(done["y"] > help_text["y"] + help_text["height"], f"Done precedes the actions in {label}/{p.stem}.")
         proof[label] = len(paths)
         save_report(case, proof)
 
@@ -81,13 +77,25 @@ def exercise(session, owner, studio, studio_tab, intent, invoke, rpc, remote, li
         def matches(nodes):
             def text(role, name, value):
                 return any(n["role"] == role and n.get("name") == name and n.get("value") == value for n in nodes)
-            offered = {n.get("name") for n in nodes if n["role"] == "Button"}
-            active = {n.get("name") for n in nodes if n["role"] == "Button" and n["enabled"]}
+            # The sidebar also has Add Host and New Session buttons.
+            buttons = [n for n in nodes if n["role"] == "Button"]
+            done = next((n for n in buttons if n.get("name") == "Done"), None)
+            help_text = next((n for n in nodes if n.get("name") == "Host guidance"), None)
+            if not done or not help_text:
+                return False
+            offered = {n.get("name") for n in buttons}
+            active = {n.get("name") for n in buttons if n["enabled"]
+                      and help_text["y"] + help_text["height"] < n["y"] and n["y"] + n["height"] < done["y"]}
+            if empty:
+                prompt = next((n for n in nodes if n["role"] == "Label" and n.get("name") == empty), None)
+                if not prompt or any(n["role"] == "Terminal" for n in nodes):
+                    return False
+                active.update(n.get("name") for n in buttons if n["enabled"]
+                              and n["y"] > prompt["y"] + prompt["height"]
+                              and prompt["x"] <= n["x"] + n["width"]/2 <= prompt["x"] + prompt["width"])
             return (text("ComboBox", "Host tools", which) and text("Label", "Host status", state)
                     and (guidance is None or text("Label", "Host guidance", guidance))
-                    and required <= active and not (forbidden & offered)
-                    and (not empty or (any(n["role"] == "Label" and n.get("name") == empty for n in nodes)
-                                       and not any(n["role"] == "Terminal" for n in nodes))))
+                    and required <= active and not (forbidden & offered))
 
         def showing():
             w, nodes = session.inspect()

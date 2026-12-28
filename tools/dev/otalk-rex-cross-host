@@ -96,6 +96,10 @@ def exercise(session, owner, studio, studio_tab, intent, invoke, rpc, remote, li
             session.find(label, owner["title"], role="Tab")
             run("session.select", session_id=sid, window_id=tab)
             layouts = module["option_keys"](session, setting=setting, key=key, record=note, check=check)
+            shortcuts = runpy.run_path(str(driver.with_name("otalk-rex-remote-keys")))
+            shortcuts["exercise"](session, owner, HOST, sid, tab, previous, block, invoke=invoke, remote=remote, run=run,
+                                  guard=guard, key=key, selected=selected, original=before["values"], check=check,
+                                  wait_for=wait_for, note=note)
             guard()
         finally:
             current = settings()
