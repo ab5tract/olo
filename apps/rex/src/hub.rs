@@ -48,6 +48,7 @@ pub(crate) mod files;
 
 pub(crate) mod client;
 pub(crate) mod listeners;
+mod manual_marks;
 mod placement;
 pub(crate) mod routes;
 mod stream_routes;
@@ -2861,6 +2862,7 @@ pub struct HostRuntime {
     stream_routes: stream_routes::Routes,
     pub session_summaries: Vec<SessionSummary>,
     pub sessions: HashMap<String, SessionView>,
+    pending_marks: Option<Box<manual_marks::ManualMarks>>,
     pending_focus: HashMap<String, Arc<FocusTarget>>,
     pending_placements: HashMap<String, Vec<PendingWindowPlacement>>,
     placement: placement::Placement,
@@ -3127,6 +3129,7 @@ impl HostRuntime {
             stream_routes: Default::default(),
             session_summaries: sessions.iter().map(|s| SessionSummary { session_id: s.session_id.clone(), label: s.label.clone() }).collect(),
             sessions: sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect(),
+            pending_marks: None,
             pending_focus: HashMap::new(),
             pending_placements: HashMap::new(),
             placement: Default::default(),
@@ -3193,6 +3196,7 @@ impl HostRuntime {
             stream_routes: Default::default(),
             session_summaries: Vec::new(),
             sessions,
+            pending_marks: None,
             pending_focus: HashMap::new(),
             pending_placements: HashMap::new(),
             placement: Default::default(),
@@ -5013,6 +5017,7 @@ impl RexHub {
                 stream_routes: Default::default(),
                 session_summaries: Vec::new(),
                 sessions: HashMap::new(),
+                pending_marks: None,
                 pending_focus: HashMap::new(),
                 pending_placements: HashMap::new(),
                 placement: Default::default(),
@@ -5082,6 +5087,7 @@ impl RexHub {
                         stream_routes: Default::default(),
                         session_summaries: Vec::new(),
                         sessions: HashMap::new(),
+                        pending_marks: None,
                         pending_focus: HashMap::new(),
                         pending_placements: HashMap::new(),
                         placement: Default::default(),
@@ -5920,6 +5926,7 @@ impl RexHub {
             stream_routes: Default::default(),
             session_summaries: sessions.iter().map(|s| SessionSummary { session_id: s.session_id.clone(), label: s.label.clone() }).collect(),
             sessions: sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect(),
+            pending_marks: None,
             pending_focus: HashMap::new(),
             pending_placements: HashMap::new(),
             placement: Default::default(),
@@ -6330,6 +6337,7 @@ impl RexHub {
                     stream_routes: Default::default(),
                     session_summaries: Vec::new(),
                     sessions: HashMap::new(),
+                    pending_marks: None,
                     pending_focus: HashMap::new(),
                     pending_placements: HashMap::new(),
                     placement: Default::default(),
@@ -6477,7 +6485,11 @@ impl RexHub {
             if host_key == "local" {
                 return Ok(None);
             }
-            let Some(host) = st.hosts.get_mut(host_key) else { return Ok(None) };
+            let HubState { hosts, blocks, .. } = &mut *st;
+            let Some(host) = hosts.get_mut(host_key) else { return Ok(None) };
+            if crate::alternate::profile().is_some() {
+                host.remember_marks(blocks);
+            }
             let inst_id = host.host_instance_id;
             let prev_conn_id = host.screens_conn_id;
             let is_ssh = matches!(host.endpoint, Some(RexEndpoint::Ssh { .. })) || crate::screens_sock::is_ssh_endpoint(&host.endpoint_raw);
@@ -12174,6 +12186,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                                 h.keymap_config = Some(km.config);
                             }
                             h.session_summaries = summaries;
+                            h.check_marks();
                             h.publish_control(&ctrl, crate::alternate::profile().is_some());
                             h.input_tx = Some(in_tx);
                             h.window_tx = Some(win_tx);
@@ -12327,7 +12340,11 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     window_worker.abort();
                     let dropped_host = {
                         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                        let label = if let Some(h) = st.hosts.get_mut(&host_key).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(&ctrl))) {
+                        let HubState { hosts, blocks, .. } = &mut *st;
+                        let label = if let Some(h) = hosts.get_mut(&host_key).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(&ctrl))) {
+                            if crate::alternate::profile().is_some() {
+                                h.remember_marks(blocks);
+                            }
                             h.tailscale = None;
                             h.clear_protocol();
                             h.sessions.clear();
@@ -12738,7 +12755,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         let mut to_attach = Vec::new();
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            {
+            let manual = {
                 let st = &mut *st;
                 let Some(h) = st.hosts.get_mut(host_key) else { return };
                 if !h.control.as_ref().is_some_and(|c| c.same_connection(ctrl)) {
@@ -12763,7 +12780,8 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 {
                     target.apply(view);
                 }
-            }
+                h.take_marks(&session_id)
+            };
             st.update_links(host_key, Some(&session_id));
             let theme = st.active_theme();
             let live_ids: HashSet<String> = blocks.iter().map(|b| b.block_id.clone()).collect();
@@ -12812,6 +12830,9 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 } else {
                     let mut br = BlockRuntime::new(120, 32, &theme);
                     br.muted = muted.as_ref().is_some_and(|set| set.contains(&b.block_id));
+                    if manual.as_ref().is_some_and(|set| set.contains(&b.block_id)) {
+                        br.set_user_unread(true);
+                    }
                     br.predict.set_on(st.settings.type_ahead);
                     // (Whose size it is, as the session says, from the
                     // first: it was known only once its stream said so,
@@ -14075,6 +14096,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             let ids: HashSet<_> = rows.iter().map(|r| r.session_id.as_str()).collect();
             h.sessions.retain(|id, _| ids.contains(id.as_str()));
             h.session_summaries = rows.clone();
+            h.check_marks();
             st.retain_blocks(|b| b.host_key != host_key || ids.contains(b.session_id.as_str()));
             st.bump_topology();
         }
@@ -14168,6 +14190,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             notify.notify_waiters();
                         }
                         h.session_summaries.retain(|s| s.session_id != session_id);
+                        h.check_marks();
                     }
                     st.update_links(host_key, Some(&session_id));
                     st.retain_blocks(|bk| !(bk.host_key == host_key && bk.session_id == session_id));
