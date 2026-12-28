@@ -712,10 +712,71 @@ case!(otalk_hosted_pane_direct, {
     })
     .await??;
     direct.close_clean().await;
+    // The first direct transfer proves the fixture host is reachable. Use
+    // that same record across the exact selection and identity boundaries.
+    let host_id = status.host_id.as_deref().filter(|h| !h.is_empty()).ok_or("Missing peer identity")?;
+    assert!(id != host_id && Some(host_id) != ctrl.server_status().await?.payload.host_id.as_deref());
+    timeout(Duration::from_secs(18), hosted_creations(&ctrl, &sid, id, host_id)).await??;
     ctrl.session_destroy(&sid).await?;
     ctrl.hosts_remove(id).await?;
     Ok(())
 });
+
+async fn hosted_creations(observer: &ControlClient, sid: &str, record: &str, host_id: &str) -> Result {
+    let connect_at = async |revision| {
+        let socket = tokio::net::UnixStream::connect("/fixture/rex/rex.sock").await?;
+        let (client, _) = ControlClient::connect_unix_with_range(socket, ClientIdentity::a_test(), ApiRange::pinned(revision)).await?;
+        assert_eq!(client.api_revision(), revision);
+        client.session_attach(sid).await?;
+        Ok::<_, Box<dyn std::error::Error>>(client)
+    };
+    let old = connect_at(44).await?;
+    let writer = connect_at(45).await?;
+    let named = connect_at(48).await?;
+    let initial = observer.session_list_blocks(sid).await?.payload.blocks.len();
+    let windows = observer.session_view(sid).await?.payload.windows.len();
+    let options = json!({"command":["/bin/sh"],"cwd":"/fixture/peer/home"});
+    let leaf = json!({"flavor":"com.superlogical.terminal.shell","host":record,"options":options});
+    for (method, request) in [
+        ("session.new_block", json!({"session_id":sid, "flavor":leaf["flavor"], "host":record, "options":options})),
+        ("session.new_window", json!({"session_id":sid, "layout":{"block":leaf}})),
+    ] {
+        let reply = old.call_raw(method, Some(request)).await;
+        assert!(matches!(reply, Err(RexError::UnsupportedRevision { required: 45, selected: 44, .. })));
+    }
+    assert_eq!(observer.session_list_blocks(sid).await?.payload.blocks.len(), initial);
+    assert_eq!(observer.session_view(sid).await?.payload.windows.len(), windows);
+
+    let detached = writer.session_create_block(sid, CreateBlock { flavor: "com.superlogical.terminal.shell", host: Some(record), options: Some(options), ..Default::default() }).await?.payload;
+    let first = detached["block_id"].as_str().ok_or("Missing hosted block")?;
+    let intent = writer.creation_intent("session.new_window", json!({"session_id":sid, "layout":{"block":leaf}}))?;
+    let opened = writer.create(&intent).await?.payload;
+    let second = opened["block_ids"][0].as_str().ok_or("Missing hosted pane")?;
+    assert!(first != second);
+    let repeated = writer.create(&intent).await?.payload;
+    assert!(opened["window_id"] == repeated["window_id"] && opened["block_ids"] == repeated["block_ids"]);
+    for ctrl in [&named, observer] {
+        let items = ctrl.session_list_blocks(sid).await?.payload.blocks;
+        assert_eq!(items.len(), initial + 2);
+        for id in [first, second] {
+            let block = items.iter().find(|b| b.block_id.as_deref() == Some(id)).ok_or("Missing hosted block in listing")?;
+            assert!(block.host.as_deref() == Some(record) && block.host_id == host_id);
+        }
+        let view = ctrl.session_view(sid).await?.payload;
+        assert_eq!(view.windows.len(), windows + 1);
+        let (_, _, pane) = view.find_block(second).ok_or("Hosted pane not visible")?;
+        assert!(pane.host.as_deref() == Some(record) && pane.host_id == host_id);
+    }
+    writer.block_close(sid, first).await?;
+    writer.block_close(sid, second).await?;
+    assert_eq!(observer.session_list_blocks(sid).await?.payload.blocks.len(), initial);
+    assert_eq!(observer.session_view(sid).await?.payload.windows.len(), windows);
+    for c in [old, writer, named] {
+        c.close();
+    }
+    eprintln!("PASS hosted creation refused at 44, created once at 45, record and host identity verified at 48");
+    Ok(())
+}
 
 case!(remote_output, {
     let ep = endpoint("ssh://fixture/fixture/rex/rex.sock", Some(Ask::new(true, None)));
