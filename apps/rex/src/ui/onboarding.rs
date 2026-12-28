@@ -7,7 +7,7 @@ use olo_rex_client::{ControlClient, SessionView};
 #[cfg(test)]
 mod tests;
 
-const CREATOR: &str = "com.superlogical.onboarding";
+pub(super) const CREATOR: &str = "com.superlogical.onboarding";
 type Page = &'static str;
 
 fn known(page: &str) -> Option<Page> {

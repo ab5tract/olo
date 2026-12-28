@@ -434,6 +434,12 @@ impl WorkspaceSelection {
     }
 }
 
+// Workspaces in this client share the same terminal and size ledger.
+// While a panel has focus, leave a mirrored tab at its last active size.
+fn may_resize_tab<'a>(here: &WorkspaceSelection, mut others: impl Iterator<Item = &'a WorkspaceSelection>) -> bool {
+    here.active || here.tab.is_none() || !others.any(|peer| (peer.terminal || peer.find_focused) && here.host == peer.host && here.session == peer.session && here.tab == peer.tab)
+}
+
 struct WinSlot {
     selection: WorkspaceSelection,
     role: WinRole,
@@ -3395,6 +3401,11 @@ impl RexWindow {
         };
         if let Some(block) = block {
             let g = block.lock().unwrap_or_else(|e| e.into_inner());
+            if g.creator_name == onboarding::CREATOR && crate::alternate::profile().is_some() {
+                // This pane has no terminal grid. Its saved dimensions
+                // belong to the placeholder that preceded the guide.
+                return status.text(&far, "", "");
+            }
             let (columns, rows) = g.terminal.size();
             let home = if local { crate::hub::local_home() } else { None };
             let home = g.process.as_ref().and_then(|p| p.home.clone()).or(home);
@@ -8856,6 +8867,14 @@ fn render_single_pane(
             let want = (want_cols, want_rows, cw_px, ch_px);
             g.can_resize_for_view() && (g.geometry != Some(want) || g.size.needs_ask(want))
         };
+        let resize = resize
+            && (!hosted || input.active || {
+                let windows = wins();
+                windows.map.get(&win_id).is_some_and(|here| {
+                    let others = windows.map.iter().filter(|(id, slot)| **id != win_id && slot.role == WinRole::Workspace);
+                    may_resize_tab(&here.selection, others.map(|(_, slot)| &slot.selection))
+                })
+            });
         if resize && hub_paint.resize_block(&bk_paint, want_cols, want_rows, cw_px, ch_px) {
             if let Some(slot) = wins().map.get(&win_id) {
                 slot.handle.messenger().send(WinMsg::Redraw);
@@ -11759,6 +11778,32 @@ mod child_words_tests {
 mod workspace_tests {
     use super::*;
     use olo_kit::size;
+
+    #[test]
+    fn only_the_active_workspace_sizes_a_mirrored_tab() {
+        let mut here = WorkspaceSelection { host: "local".into(), session: Some("studio".into()), tab: Some("build".into()), block: Some("left".into()), terminal: true, ..Default::default() };
+        let mut peer = WorkspaceSelection { active: true, block: Some("right".into()), ..here.clone() };
+        assert!(may_resize_tab(&here, std::iter::empty()));
+        assert!(!may_resize_tab(&here, [&peer].into_iter()));
+        assert!(may_resize_tab(&peer, [&here].into_iter()));
+        peer.active = false;
+        assert!(!may_resize_tab(&here, [&peer].into_iter()));
+        assert!(!may_resize_tab(&peer, [&here].into_iter()));
+        here.active = true;
+        assert!(may_resize_tab(&here, [&peer].into_iter()));
+        here.active = false;
+        peer.terminal = false;
+        assert!(may_resize_tab(&here, [&peer].into_iter()));
+        peer.find_focused = true;
+        assert!(!may_resize_tab(&here, [&peer].into_iter()));
+        for separate in [
+            WorkspaceSelection { host: "another".into(), ..peer.clone() },
+            WorkspaceSelection { session: Some("music".into()), ..peer.clone() },
+            WorkspaceSelection { tab: Some("test".into()), ..peer },
+        ] {
+            assert!(may_resize_tab(&here, [&separate].into_iter()));
+        }
+    }
 
     #[test]
     fn terminal_gamut_requests_do_not_repeat_on_an_unsupported_surface() {
