@@ -3,7 +3,7 @@
 
 use super::*;
 use olo_kit::Cx;
-use olo_rex_client::{ControlClient, DevicePolicy, PairingResponse, PairingStatus, ServerStatus};
+use olo_rex_client::{ControlClient, DevicePolicy, PairedDevice, PairingResponse, PairingStatus, ServerStatus};
 use std::sync::Mutex;
 use zeroize::Zeroizing;
 
@@ -27,7 +27,9 @@ pub(super) fn open() -> ProviderRun {
         cx.on_next_frame(move |_| {
             let _ = tx.send(());
         });
-        Devices::new()
+        let mut dialog = Devices::new();
+        dialog.watch_expiry(cx);
+        dialog
     }));
     ProviderRun::pending(async move {
         tokio::time::timeout(Duration::from_secs(5), opened)
@@ -62,7 +64,18 @@ enum Operation {
     Cancel(String),
     Confirm(String, String),
     Reject(String, String),
-    Remove(String),
+    Remove(PairedDevice),
+}
+
+// Reconnecting a device keeps its pairing. Pairing it again can reuse
+// the same ID, so confirm the row the user saw, including its date.
+fn same_pair(a: &PairedDevice, b: &PairedDevice) -> bool {
+    !a.id.is_empty() && a.id == b.id && a.name == b.name && a.paired_at == b.paired_at
+}
+
+fn still_paired(chosen: &PairedDevice, current: &PairingStatus) -> bool {
+    let mut rows = current.devices.iter().filter(|d| d.id == chosen.id);
+    rows.next().is_some_and(|row| same_pair(chosen, row)) && rows.next().is_none()
 }
 
 impl Operation {
@@ -81,7 +94,7 @@ impl Operation {
             Self::Invite => current.open_until.is_none() && current.request.is_none(),
             Self::Cancel(expires) => current.open_until.as_ref() == Some(expires),
             Self::Confirm(id, code) | Self::Reject(id, code) => current.request.as_ref().is_some_and(|r| !r.code.is_empty() && r.code == *code && r.device_id == *id),
-            Self::Remove(id) => current.devices.iter().any(|d| d.id == *id),
+            Self::Remove(chosen) => still_paired(chosen, current),
         }
     }
 
@@ -101,7 +114,7 @@ impl Operation {
             Self::Cancel(_) => client.pairing_close().await,
             Self::Confirm(id, _) => client.pairing_confirm(&id).await,
             Self::Reject(id, _) => client.pairing_reject(&id).await,
-            Self::Remove(id) => client.pairing_remove(&id).await,
+            Self::Remove(chosen) => client.pairing_remove(&chosen.id).await,
         };
         response.map(|r| r.payload).map_err(|_| "The server couldn’t change the pairing. Check the device list and try again.")
     }
@@ -127,6 +140,8 @@ impl Drop for Invitation {
     }
 }
 
+const EXPIRED: &str = "The invitation expired. Create another one to try again.";
+
 enum Event {
     Refresh,
     Expire(String),
@@ -138,14 +153,16 @@ struct Devices {
     state: PairingStatus,
     blocked: Option<String>,
     invitation: Option<Invitation>,
-    confirm_remove: Option<String>,
+    confirm_remove: Option<PairedDevice>,
+    expiry: Option<(String, olo_kit::TimerId)>,
+    expired: Option<String>,
     busy: bool,
     problem: Option<&'static str>,
 }
 
 impl Devices {
     fn new() -> Self {
-        let mut dialog = Self { client: None, state: PairingStatus::default(), blocked: None, invitation: None, confirm_remove: None, busy: false, problem: None };
+        let mut dialog = Self { client: None, state: PairingStatus::default(), blocked: None, invitation: None, confirm_remove: None, expiry: None, expired: None, busy: false, problem: None };
         dialog.sync();
         dialog
     }
@@ -154,6 +171,9 @@ impl Devices {
         let Some((active, status)) = local() else {
             self.client = None;
             self.invitation = None;
+            self.confirm_remove = None;
+            self.expired = None;
+            self.problem = None;
             self.state = PairingStatus::default();
             self.blocked = Some("Connect to the local Rex server to pair a device.".into());
             return;
@@ -161,14 +181,58 @@ impl Devices {
         if !self.client.as_ref().is_some_and(|old| old.same_connection(&active)) {
             self.invitation = None;
             self.confirm_remove = None;
+            self.expired = None;
             self.problem = None;
         }
         self.blocked = denied(status.device_policy.as_ref()).or_else(|| (!active.supports("server.pairing.open")).then(|| "This server does not offer pairing.".into()));
         self.state = status.pairing.unwrap_or_default();
         self.client = Some(active);
+        if self.confirm_remove.as_ref().is_some_and(|d| !still_paired(d, &self.state)) {
+            self.confirm_remove = None;
+        }
         if self.invitation.as_ref().is_some_and(|invite| Some(&invite.expires) != self.state.open_until.as_ref()) {
             self.invitation = None;
         }
+    }
+
+    fn expire(&mut self, deadline: String) {
+        self.expired = Some(deadline);
+        self.state.open_until = None;
+        self.invitation = None;
+        if self.state.request.is_none() && self.blocked.is_none() {
+            self.problem = Some(EXPIRED);
+        }
+    }
+
+    // The server can report the same open invitation again before its
+    // closing event arrives. Never bring an expired code back on screen.
+    fn watch_expiry(&mut self, cx: &mut Cx<Self>) {
+        if self.expiry.as_ref().is_some_and(|(at, _)| Some(at) == self.state.open_until.as_ref()) {
+            return;
+        }
+        if let Some((_, timer)) = self.expiry.take() {
+            cx.cancel(timer);
+        }
+        if self.problem == Some(EXPIRED) && (self.blocked.is_some() || self.state.request.is_some()) {
+            self.problem = None;
+        }
+        let Some(deadline) = self.state.open_until.clone() else { return };
+        let duration = deadline
+            .parse::<jiff::Timestamp>()
+            .ok()
+            .map(|end| Duration::from_millis((end.as_millisecond() - jiff::Timestamp::now().as_millisecond()).max(0) as u64))
+            .unwrap_or(Duration::ZERO)
+            .min(Duration::from_secs(300));
+        if duration.is_zero() || self.expired.as_ref() == Some(&deadline) {
+            self.expire(deadline);
+            return;
+        }
+        if self.problem == Some(EXPIRED) {
+            self.problem = None;
+        }
+        let at = deadline.clone();
+        let timer = cx.after_do(duration, move |v, cx| v.message(Event::Expire(at), cx));
+        self.expiry = Some((deadline, timer));
     }
 
     fn begin(&mut self, operation: Operation, cx: &mut Cx<Self>) {
@@ -199,6 +263,12 @@ impl Devices {
     }
 }
 
+fn paired_date(device: &PairedDevice) -> Option<String> {
+    let at = device.paired_at.as_deref()?.parse::<jiff::Timestamp>().ok()?;
+    let day = olo_kit::when::local_day(at.as_second()).written(true, true);
+    Some(format!("{} · {day}", olo_kit::words::tr("Paired")))
+}
+
 impl View for Devices {
     type Message = Event;
 
@@ -207,11 +277,11 @@ impl View for Devices {
             Event::Refresh if self.busy => return,
             Event::Refresh => self.sync(),
             Event::Expire(deadline) => {
-                if self.invitation.as_ref().is_none_or(|i| i.expires != deadline) {
+                if self.state.open_until.as_ref() != Some(&deadline) {
                     return;
                 }
-                self.invitation = None;
-                self.problem = Some("The invitation expired. Create another one to try again.");
+                self.expiry = None;
+                self.expire(deadline);
             }
             Event::Done(issued, result) => {
                 self.busy = false;
@@ -224,21 +294,12 @@ impl View for Devices {
                         Ok((state, invitation)) => {
                             self.state = state;
                             self.invitation = invitation;
-                            if let Some(invite) = &self.invitation {
-                                let deadline = invite.expires.clone();
-                                let duration = deadline
-                                    .parse::<jiff::Timestamp>()
-                                    .ok()
-                                    .map(|end| Duration::from_millis((end.as_millisecond() - jiff::Timestamp::now().as_millisecond()).max(0) as u64))
-                                    .unwrap_or(Duration::ZERO)
-                                    .min(Duration::from_secs(300));
-                                cx.after_do(duration, move |v, cx| v.message(Event::Expire(deadline), cx));
-                            }
                         }
                     }
                 }
             }
         }
+        self.watch_expiry(cx);
         cx.invalidate();
     }
 
@@ -281,24 +342,25 @@ impl View for Devices {
             page = page.child(StringView::new("Paired devices").bold(true));
         }
         for device in &self.state.devices {
-            let id = device.id.clone();
-            let label = device.name.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| id.clone());
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(px(m::SPACING))
-                .child(div().flex_1().min_w_0().child(StringView::new(label).cut(true)))
-                .child(StringView::new(if device.connected { "Connected" } else { "Disconnected" }).dim(true));
-            if self.confirm_remove.as_ref() == Some(&id) {
+            let label = device.name.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| device.id.clone());
+            let mut identity = div().flex_1().min_w_0().flex().flex_col().child(StringView::new(label).cut(true));
+            if let Some(date) = paired_date(device) {
+                identity = identity.child(StringView::new(date).dim(true).wrap(true));
+            }
+            let mut row = div().flex().items_center().gap(px(m::SPACING)).child(identity).child(StringView::new(if device.connected { "Connected" } else { "Disconnected" }).dim(true));
+            if self.confirm_remove.as_ref().is_some_and(|chosen| same_pair(chosen, device)) {
                 row = row
                     .child(Button::new("Cancel").on_click(cx.listener(|v, _, cx| {
                         v.confirm_remove = None;
                         cx.invalidate()
                     })))
-                    .child(self.action("Remove", Operation::Remove(id), cx));
+                    .child(self.action("Remove", Operation::Remove(device.clone()), cx));
             } else {
-                row = row.child(Button::new("Remove…").enabled(!self.busy).on_click(cx.listener(move |v, _, cx| {
-                    v.confirm_remove = Some(id.clone());
+                let chosen = device.clone();
+                row = row.child(Button::new("Remove…").id(format!("rex-pairing-remove-{}", chosen.id)).enabled(!self.busy && !chosen.id.is_empty()).on_click(cx.listener(move |v, _, cx| {
+                    if still_paired(&chosen, &v.state) {
+                        v.confirm_remove = Some(chosen.clone());
+                    }
                     cx.invalidate()
                 })));
             }
@@ -310,7 +372,10 @@ impl View for Devices {
         page.child(div().flex().justify_end().child(Button::new("Done").on_click(|_, cx| cx.close_window())))
     }
 
-    fn window_closing(&mut self, _: &mut Cx<Self>) {
+    fn window_closing(&mut self, cx: &mut Cx<Self>) {
+        if let Some((_, timer)) = self.expiry.take() {
+            cx.cancel(timer);
+        }
         self.invitation = None;
         DIALOG.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
@@ -360,6 +425,170 @@ mod tests {
         assert!(Operation::Confirm("tablet".into(), "123456".into()).matches(&status));
         status.request = None;
         assert!(!Operation::Confirm("tablet".into(), "123456".into()).matches(&status));
+    }
+
+    #[test]
+    fn an_expired_invitation_cannot_still_offer_cancel() {
+        use olo_kit::lint;
+        let name = "ui::desktop_actions::pairing::tests::an_expired_invitation_cannot_still_offer_cancel";
+        if !crate::ui::client_tests::isolated(name, false) {
+            return;
+        }
+        let _lint = lint::Lint::new();
+        let hub = crate::hub::RexHub::test_offline(|_| {});
+        let (client, mut requests) = hub.rt.block_on(hub.test_requests_at(Some(75)));
+        let window = olo_kit::open_window(WindowOptions::new("Pair a Device", 460., 280.), move |_| {
+            let mut view = Devices::new();
+            let expires = "2026-06-04T15:00:00Z".to_owned();
+            view.client = Some(client.clone());
+            view.blocked = None;
+            view.state.open_until = Some(expires.clone());
+            view.invitation = Some(Invitation { expires, code: None, client });
+            view
+        });
+        lint::drawn(&window, |cx| {
+            cx.update_main_view(|view: &mut Devices, cx| {
+                view.message(Event::Expire("2026-06-04T14:55:00Z".into()), cx);
+                assert!(view.invitation.is_some());
+                view.message(Event::Expire("2026-06-04T15:00:00Z".into()), cx);
+            })
+            .unwrap()
+        });
+        lint::drawn(&window, |_| ());
+        let buttons = lint::nodes(&window).into_iter().filter(|node| node.role == "Button").filter_map(|node| node.name).collect::<Vec<_>>();
+        assert!(!buttons.iter().any(|name| name == olo_kit::words::tr("Cancel Invitation")), "{buttons:?}");
+        assert!(buttons.iter().any(|name| name == olo_kit::words::tr("Create Invitation")));
+        assert!(requests.try_recv().is_err());
+        window.close();
+    }
+
+    #[test]
+    fn a_new_pairing_with_the_same_device_id_needs_a_new_removal_choice() {
+        use olo_kit::lint;
+        let name = "ui::desktop_actions::pairing::tests::a_new_pairing_with_the_same_device_id_needs_a_new_removal_choice";
+        if !crate::ui::client_tests::isolated(name, false) {
+            return;
+        }
+        let _lint = lint::Lint::new();
+        let window = olo_kit::open_window(WindowOptions::new("Pair a Device", 460., 350.), |_| {
+            let mut view = Devices::new();
+            view.blocked = None;
+            view.state.devices.push(olo_rex_client::PairedDevice { id: "tablet".into(), name: Some("Desk".into()), paired_at: Some("2026-06-03T15:00:00Z".into()), connected: false });
+            view
+        });
+        let remove = || lint::nodes(&window).into_iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(olo_kit::words::tr("Remove…")));
+        lint::drawn(&window, |_| ());
+        let date = paired_date(&PairedDevice { paired_at: Some("2026-06-03T15:00:00Z".into()), ..Default::default() }).unwrap();
+        assert!(lint::nodes(&window).iter().any(|n| n.name.as_deref() == Some(date.as_str())));
+        let row = remove().unwrap();
+        let at = olo_kit::point(px(row.x + row.width / 2.), px(row.y + row.height / 2.));
+        // The first click only asks for confirmation. Never click Remove.
+        lint::drawn(&window, move |cx| cx.headless_click(at));
+        lint::until_drawn(&window, "inline device question", |v: &mut Devices, _| v.confirm_remove.is_some());
+        for connected in [true, false] {
+            lint::drawn(&window, move |cx| {
+                cx.update_main_view(|v: &mut Devices, cx| {
+                    v.state.devices[0].connected = connected;
+                    if !connected {
+                        v.state.devices[0].paired_at = Some("2026-06-04T15:00:00Z".into());
+                    }
+                    cx.invalidate();
+                })
+                .unwrap()
+            });
+            lint::drawn(&window, |_| ());
+            assert_eq!(remove().is_some(), !connected);
+        }
+        window.close();
+    }
+
+    #[test]
+    fn removal_rechecks_the_original_record_against_fresh_server_data() {
+        let known = PairedDevice { id: "tablet".into(), name: Some("Desk".into()), ..Default::default() };
+        let remove = Operation::Remove(known.clone());
+        let mut state = PairingStatus { devices: vec![known.clone()], ..Default::default() };
+        assert!(remove.matches(&state));
+        state.devices[0].connected = true;
+        assert!(remove.matches(&state));
+        state.devices[0].paired_at = Some("2026-06-04T15:00:00Z".into());
+        assert!(!remove.matches(&state));
+        state.devices[0] = PairedDevice { name: Some("Spare".into()), ..known.clone() };
+        assert!(!remove.matches(&state));
+        state.devices.push(known);
+        assert!(!remove.matches(&state));
+    }
+
+    #[test]
+    fn pairing_dates_use_the_local_day_and_require_a_valid_timestamp() {
+        let mut tablet = PairedDevice::default();
+        assert!(paired_date(&tablet).is_none());
+        tablet.paired_at = Some("unknown".into());
+        assert!(paired_date(&tablet).is_none());
+        tablet.paired_at = Some("2026-06-05T00:15:00+02:00".into());
+        let at = "2026-06-04T22:15:00Z".parse::<jiff::Timestamp>().unwrap();
+        let day = olo_kit::when::local_day(at.as_second()).written(true, true);
+        assert!(paired_date(&tablet).unwrap().ends_with(&day));
+    }
+
+    #[test]
+    fn pairing_commands_check_the_current_local_request_before_sending_a_choice() {
+        use crate::hub::{HostRuntime, RexHub};
+        let name = "ui::desktop_actions::pairing::tests::pairing_commands_check_the_current_local_request_before_sending_a_choice";
+        if !crate::ui::client_tests::isolated(name, false) {
+            return;
+        }
+        let hub = RexHub::test_offline(|_| {});
+        assert!(crate::ui::HUB.set(hub.clone()).is_ok());
+        hub.rt.block_on(async {
+            // Only the in-memory fixture can receive these requests.
+            let (client, mut peer) = hub.test_requests_at(Some(75)).await;
+            let (replacement, mut unused) = hub.test_requests_at(Some(75)).await;
+            let mut host = HostRuntime::test_connected("local", Default::default());
+            host.is_local = true;
+            host.server_socket = Some(Default::default());
+            host.server_status = Some(ServerStatus::default());
+            host.control = Some(client.clone());
+            hub.state.lock().unwrap().hosts.insert("local".into(), host);
+
+            let tablet = PairedDevice { id: "tablet".into(), name: Some("Desk".into()), paired_at: Some("2026-06-03T15:00:00Z".into()), connected: true };
+            let current = PairingStatus { devices: vec![tablet.clone()], ..Default::default() };
+            let waiting = PairingStatus { request: Some(olo_rex_client::PairingRequest { device_id: "tablet".into(), code: "123456".into(), ..Default::default() }), ..Default::default() };
+            let confirm = Operation::Confirm("tablet".into(), "123456".into());
+            let wrong = Operation::Confirm("tablet".into(), "654321".into());
+            let reject = Operation::Reject("tablet".into(), "123456".into());
+            let older = Operation::Remove(PairedDevice { paired_at: Some("2026-05-01T15:00:00Z".into()), ..tablet.clone() });
+            let changed = "The device list changed. Check the request again.";
+            for (op, state, allow, replace, expected) in [
+                (wrong, &waiting, true, false, Err(changed)),
+                (confirm.clone(), &waiting, false, false, Err("Pairing is turned off on this computer.")),
+                (confirm.clone(), &waiting, true, false, Ok("server.pairing.confirm")),
+                (reject, &waiting, true, false, Ok("server.pairing.reject")),
+                (older, &current, true, false, Err(changed)),
+                (Operation::Remove(tablet), &current, true, false, Ok("server.pairing.remove")),
+                (confirm, &waiting, true, true, Err("The local server changed. Try again.")),
+            ] {
+                let server = async {
+                    let (query, reply) = peer.recv().await.unwrap();
+                    assert_eq!(query["method"], "server.status");
+                    if replace {
+                        hub.state.lock().unwrap().hosts.get_mut("local").unwrap().control = Some(replacement.clone());
+                    }
+                    reply.send(json!({"pid":1,"instance_id":"test","pairing":state,"device_policy":{"pairing":{"allowed":allow}}})).unwrap();
+                    if let Ok(method) = expected {
+                        let (request, reply) = peer.recv().await.unwrap();
+                        assert_eq!(request["method"], method);
+                        assert_eq!(request["payload"], json!({"device_id":"tablet"}));
+                        reply.send(json!({"pairing":{"state":"answered"}})).unwrap();
+                    }
+                };
+                let (answer, ()) = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(op.apply(&client), server) }).await.unwrap();
+                match expected {
+                    Ok(_) => assert_eq!(answer.unwrap().pairing.state, "answered"),
+                    Err(problem) => assert_eq!(answer.err(), Some(problem)),
+                }
+                assert!(peer.try_recv().is_err() && unused.try_recv().is_err());
+            }
+        });
     }
 
     #[test]
