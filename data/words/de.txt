@@ -40422,3 +40422,9 @@ Der Inhalt der Zwischenablage ist zu groß zum Einsetzen.
 
 To connect later, choose Connect to Host… in Olo Rex Client.
 Um später eine Verbindung herzustellen, wählen Sie in Olo Rex Client „Mit Host verbinden …“.
+
+Saved locally. Shortcuts will apply when Rex reconnects.
+Lokal gespeichert. Die Tastenkürzel gelten, sobald Rex wieder verbunden ist.
+
+Shortcuts will apply when Rex reconnects.
+Die Tastenkürzel gelten, sobald Rex wieder verbunden ist.

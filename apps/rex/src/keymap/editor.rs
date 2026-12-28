@@ -706,8 +706,9 @@ impl Editor {
         ui::the_hub().rt.spawn(async move {
             static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
             let _guard = WRITER.lock().await;
+            let writing = layer.is_some();
             let saved = tokio::task::spawn_blocking(move || overrides::update(dir, &stored, layer)).await.unwrap_or_else(|e| Err(e.to_string()));
-            let refresh = if saved.is_ok() { overrides::refresh().await } else { Ok(()) };
+            let refresh = if saved.is_ok() { overrides::refresh(writing).await } else { Ok(()) };
             to.send(Msg::Saved(saved, refresh));
         });
     }

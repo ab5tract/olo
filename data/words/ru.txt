@@ -41157,3 +41157,9 @@ The clipboard item is too large to paste.
 
 To connect later, choose Connect to Host… in Olo Rex Client.
 Чтобы подключиться позже, выберите «Подключиться к узлу…» в Olo Rex Client.
+
+Saved locally. Shortcuts will apply when Rex reconnects.
+Сохранено локально. Сочетания клавиш вступят в силу при следующем подключении Rex.
+
+Shortcuts will apply when Rex reconnects.
+Сочетания клавиш вступят в силу при следующем подключении Rex.

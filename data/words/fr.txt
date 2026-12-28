@@ -40426,3 +40426,9 @@ Le contenu du presse-papiers est trop volumineux pour être collé.
 
 To connect later, choose Connect to Host… in Olo Rex Client.
 Pour vous connecter plus tard, choisissez « Se connecter à un hôte… » dans Olo Rex Client.
+
+Saved locally. Shortcuts will apply when Rex reconnects.
+Enregistré localement. Les raccourcis prendront effet à la reconnexion de Rex.
+
+Shortcuts will apply when Rex reconnects.
+Les raccourcis prendront effet à la reconnexion de Rex.

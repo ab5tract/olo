@@ -40056,3 +40056,9 @@ The clipboard item is too large to paste.
 
 To connect later, choose Connect to Host… in Olo Rex Client.
 後で接続するには、Olo Rex Client で「ホストに接続…」を選んでください。
+
+Saved locally. Shortcuts will apply when Rex reconnects.
+ローカルに保存しました。Rex の再接続時にショートカットが有効になります。
+
+Shortcuts will apply when Rex reconnects.
+Rex の再接続時にショートカットが有効になります。

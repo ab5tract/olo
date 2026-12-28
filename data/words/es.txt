@@ -40427,3 +40427,9 @@ El contenido del portapapeles es demasiado grande para pegarlo.
 
 To connect later, choose Connect to Host… in Olo Rex Client.
 Para conectarte más tarde, elige “Conectar a un host…” en Olo Rex Client.
+
+Saved locally. Shortcuts will apply when Rex reconnects.
+Guardado localmente. Los atajos se activarán cuando Rex vuelva a conectarse.
+
+Shortcuts will apply when Rex reconnects.
+Los atajos se activarán cuando Rex vuelva a conectarse.

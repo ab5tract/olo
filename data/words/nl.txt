@@ -40422,3 +40422,9 @@ De inhoud van het klembord is te groot om te plakken.
 
 To connect later, choose Connect to Host… in Olo Rex Client.
 Kies in Olo Rex Client ‘Verbinding maken met host…’ om later verbinding te maken.
+
+Saved locally. Shortcuts will apply when Rex reconnects.
+Lokaal opgeslagen. De sneltoetsen werken zodra Rex weer verbinding heeft.
+
+Shortcuts will apply when Rex reconnects.
+De sneltoetsen werken zodra Rex weer verbinding heeft.

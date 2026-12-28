@@ -40427,3 +40427,9 @@ O conteúdo da área de transferência é grande demais para ser colado.
 
 To connect later, choose Connect to Host… in Olo Rex Client.
 Para se conectar mais tarde, escolha “Conectar ao host…” no Olo Rex Client.
+
+Saved locally. Shortcuts will apply when Rex reconnects.
+Salvo localmente. Os atalhos entrarão em vigor quando o Rex se reconectar.
+
+Shortcuts will apply when Rex reconnects.
+Os atalhos entrarão em vigor quando o Rex se reconectar.

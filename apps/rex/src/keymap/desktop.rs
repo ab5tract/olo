@@ -152,7 +152,7 @@ pub(super) fn refresh_if_connected() {
         && let Some(hub) = crate::ui::app_hub()
     {
         hub.rt.spawn(async {
-            if let Err(error) = super::overrides::refresh().await {
+            if let Err(error) = super::overrides::refresh(false).await {
                 tracing::warn!("Could not refresh Rex keyboard shortcuts: {error}");
             }
         });

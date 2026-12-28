@@ -40427,3 +40427,9 @@ Il contenuto degli appunti è troppo grande per essere incollato.
 
 To connect later, choose Connect to Host… in Olo Rex Client.
 Per connetterti in seguito, scegli “Connetti a un host…” in Olo Rex Client.
+
+Saved locally. Shortcuts will apply when Rex reconnects.
+Salvataggio locale completato. Le abbreviazioni saranno attive quando Rex si riconnetterà.
+
+Shortcuts will apply when Rex reconnects.
+Le abbreviazioni saranno attive quando Rex si riconnetterà.

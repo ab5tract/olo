@@ -40056,3 +40056,9 @@ The clipboard item is too large to paste.
 
 To connect later, choose Connect to Host… in Olo Rex Client.
 若要稍後連線，請在 Olo Rex Client 中選擇「連線至主機…」。
+
+Saved locally. Shortcuts will apply when Rex reconnects.
+已儲存至本機。Rex 重新連線後，快速鍵就會生效。
+
+Shortcuts will apply when Rex reconnects.
+Rex 重新連線後，快速鍵就會生效。

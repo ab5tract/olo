@@ -222,7 +222,9 @@ fn offline_edits_leave_the_other_writer_alone_and_reconnect_above_the_script() {
     wait_for("sidebar shortcut", |nodes| named(nodes, "Label", SIDEBAR).is_some());
     insert("Key sequence", "f8");
     click("Save");
-    wait_for("deferred shortcut", |nodes| named(nodes, "Label", "Saved locally. Shortcuts will apply when Rex reconnects.").is_some());
+    let saved = olo_kit::words::tr("Saved locally. Shortcuts will apply when Rex reconnects.");
+    let deferred = olo_kit::words::tr("Shortcuts will apply when Rex reconnects.");
+    wait_for("deferred shortcut", |nodes| named(nodes, "Label", saved).is_some());
     let file = crate::alternate::profile().unwrap().join("shortcuts.json");
     let read = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
     let mut actual = read();
@@ -238,6 +240,13 @@ fn offline_edits_leave_the_other_writer_alone_and_reconnect_above_the_script() {
     wait_for("reload the other writer’s shortcut", |nodes| {
         named(nodes, "TextInput", "Key sequence").and_then(|n| n.value.as_ref()).is_some_and(|s| s.as_ref() == "f9") && named(nodes, "Button", olo_kit::words::tr("Save")).is_some_and(|n| n.enabled)
     });
+    let nodes = panel(|cx| cx.agent_nodes());
+    assert!(named(&nodes, "Label", saved).is_none(), "Reload incorrectly reported a save.");
+    assert!(named(&nodes, "Label", deferred).is_some(), "{nodes:?}");
+    if olo_kit::words::current().code == "de" {
+        assert_eq!(deferred, "Die Tastenkürzel gelten, sobald Rex wieder verbunden ist.");
+        assert_eq!(saved, format!("Lokal gespeichert. {deferred}"));
+    }
     panel(|cx| cx.close_window_seen()).recv_timeout(WAIT).unwrap();
 
     let (ctrl, mut requests) = desk.hub.rt.block_on(desk.hub.test_requests_at(Some(31)));

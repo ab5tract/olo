@@ -40423,3 +40423,9 @@ The clipboard item is too large to paste.
 
 To connect later, choose Connect to Host… in Olo Rex Client.
 बाद में कनेक्ट करने के लिए Olo Rex Client में “होस्ट से जुड़ें…” चुनें।
+
+Saved locally. Shortcuts will apply when Rex reconnects.
+स्थानीय रूप से सहेजा गया। Rex के दोबारा कनेक्ट होने पर शॉर्टकट लागू होंगे।
+
+Shortcuts will apply when Rex reconnects.
+Rex के दोबारा कनेक्ट होने पर शॉर्टकट लागू होंगे।

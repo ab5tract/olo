@@ -13351,3 +13351,5 @@ The copied text is unavailable. Copy it again.
 Choose a network address for a saved host.
 The clipboard item is too large to paste.
 To connect later, choose Connect to Host… in Olo Rex Client.
+Saved locally. Shortcuts will apply when Rex reconnects.
+Shortcuts will apply when Rex reconnects.

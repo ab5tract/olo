@@ -162,13 +162,14 @@ pub(super) fn save(dir: &Path, expected: &Stored, layer: KeymapLayer) -> Result<
 }
 
 /// A late reply cannot replace a newer config after a reconnect.
-pub(super) async fn refresh() -> Result<(), String> {
+pub(super) async fn refresh(wrote_file: bool) -> Result<(), String> {
     use crate::{hub::client::Source, ui};
     let hub = ui::app_hub().ok_or("The workspace closed.")?;
     let (source, layers) = {
         let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(source) = Source::capture(&state, "local") else {
-            return Err("Saved locally. Shortcuts will apply when Rex reconnects.".into());
+            let notice = if wrote_file { olo_kit::words::tr("Saved locally. Shortcuts will apply when Rex reconnects.") } else { olo_kit::words::tr("Shortcuts will apply when Rex reconnects.") };
+            return Err(notice.into());
         };
         (source, overrides("local", &state.settings.keymap_overrides))
     };
