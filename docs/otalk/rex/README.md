@@ -374,6 +374,41 @@ jato dev test -j 3 --locked --offline -p olo-rex-client --test managed_idle \
   -- --ignored --exact verified_personal_upgrade_activates_after_idle --nocapture
 ```
 
+### Replay a private terminal
+
+Use Linux with Bubblewrap and Python 3. Run as a normal user. Choose a
+trusted server from the private builds above. Export the library tests
+and the helper into fresh directories on disk.
+
+```sh
+scratch=$(mktemp -d /var/tmp/rex-check.XXXXXXXX)
+server="$builds/1.1.0-snapshot.3930/rex"
+jato dev test -j 3 --locked -p olo-rex --lib --no-run \
+  --export-executables "$scratch/tests"
+jato dev build -j 3 --locked -p olo-rex-link \
+  --export-executables "$scratch/programs"
+```
+
+Use the absolute `path` from each JSON report. Set `test_bin` to the library
+test executable and `helper` to `olo-rex-link`. Keep the export directories
+until you finish. Run the same case with each helper build.
+
+```sh
+tools/dev/otalk-rex-replay --test-bin "$test_bin" --server-bin "$server"
+tools/dev/otalk-rex-replay --test-bin "$test_bin" --server-bin "$server" --helper "$helper"
+tools/dev/otalk-rex-replay --test-bin "$test_bin" --server-bin "$server" --existing input_during_disconnect
+```
+
+Each invocation creates a private home under `/var/tmp` and isolates
+processes, sockets and network access. It removes the home on exit.
+One reader uses the app’s connection loop. A second feeds each terminal
+record to the decoder one byte at a time. The test compares their screens
+after a resize, a split accent, an alternate screen with a Kitty image
+and separate interruptions to data and control. It also checks the
+program’s input order and PID, rejects a partial download and verifies
+a fresh download through its final status. The runner fails if the
+selected test did not run. Use `--help` for the other reconnect cases.
+
 ## Open verification
 
 Shared service updates and recovery exercises, device consent,

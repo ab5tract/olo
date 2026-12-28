@@ -157,6 +157,50 @@ async fn pinned_browser_rename_prompt_targets_its_origin() -> Result {
 }
 
 #[tokio::test]
+#[ignore = "needs the verified preview and snapshots in OLO_REX_TEST_BUILDS"]
+async fn pinned_first_open_items_routes_a_file_without_viewer_open() -> Result {
+    for (version, maximum) in PINNED_BUILDS {
+        if maximum < 59 {
+            continue;
+        }
+        let server = start(version).await?;
+        timeout(Duration::from_secs(20), async {
+            let owner = pinned(&server, version, maximum).await?;
+            owner.block_creator_list().await?;
+            let (sid, source, items) = browser(&server, &owner).await?;
+            let _browser = attach_ui(&server, &owner, &sid, &source).await?;
+            let before = owner.session_view(&sid).await?.payload;
+            for revision in [58, 59] {
+                let sender = pinned(&server, version, revision).await?;
+                sender.session_attach(&sid).await?;
+                sender.block_creator_list().await?;
+                assert!(!sender.supports("com.superlogical.viewer.open"));
+                let result = sender.session_open_items(&sid, &source, &items[1..], 0).await;
+                if revision == 58 {
+                    assert!(matches!(result, Err(RexError::UnsupportedRevision { selected: 58, required: 59, .. })));
+                    assert_eq!(owner.session_view(&sid).await?.payload.revision, before.revision);
+                } else {
+                    let opened = result?.payload;
+                    assert_eq!(opened.flavor, VIEWER);
+                    assert!(opened.mime.starts_with("text/") && opened.revision > before.revision);
+                    let current = owner.session_view(&sid).await?.payload;
+                    assert!(current.revision >= opened.revision);
+                    let (tab, _, info) = current.find_block(&opened.block_id).ok_or("Missing API 59 viewer")?;
+                    assert!(tab.find_block(&source).is_some());
+                    assert!(!owner.capabilities().supports_block(info, "com.superlogical.terminal.write"));
+                    let _viewer = attach_ui(&server, &owner, &sid, &opened.block_id).await?;
+                    assert_eq!(fs::read(&items[1].path)?, items[1].name.as_bytes());
+                }
+                sender.close();
+            }
+            Ok::<(), Box<dyn std::error::Error>>(())
+        }).await??;
+        eprintln!("PASS {version} refused API 58 and opened one file from API 59");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "needs verified preview and snapshot builds in OLO_REX_TEST_BUILDS"]
 async fn pinned_file_provider_boundaries() -> Result {
     for (version, maximum) in PINNED_BUILDS {

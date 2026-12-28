@@ -20,8 +20,12 @@ struct Server {
 
 impl Server {
     fn start(dir: &Path) -> Self {
+        Self::with_binary(dir, Path::new("/usr/bin/rex"))
+    }
+
+    fn with_binary(dir: &Path, binary: &Path) -> Self {
         let addr = format!("unix://{}", dir.join("backend.sock").display());
-        let child = Command::new("/usr/bin/rex")
+        let child = Command::new(binary)
             .args(["-S", &addr, "server", "run", "--listen", &addr, "--restore=false", "--state-dir"])
             .arg(dir.join("state"))
             .current_dir(dir)
@@ -1345,9 +1349,25 @@ impl Drop for Children {
     }
 }
 
+mod trace;
+
+#[ignore = "private: bind a pinned test server and run inside the disposable trace namespace"]
+#[test]
+fn private_terminal_trace_direct() {
+    fixture("private_terminal_trace_direct")
+}
+
+#[ignore = "private: bind a pinned server and test helper inside the disposable trace namespace"]
+#[test]
+fn private_terminal_trace_helper() {
+    fixture("private_terminal_trace_helper")
+}
+
 fn fixture(case: &str) {
-    if !Path::new("/usr/bin/rex").is_file() {
-        eprintln!("not tried: /usr/bin/rex is missing");
+    let trace = matches!(case, "private_terminal_trace_direct" | "private_terminal_trace_helper");
+    let binary = if trace { Path::new("/fixture/rex") } else { Path::new("/usr/bin/rex") };
+    if !binary.is_file() || (trace && std::env::current_exe().unwrap() != Path::new("/fixture/tests")) {
+        eprintln!("not tried: the selected server or private test executable is missing");
         return;
     }
     if std::env::var("OLO_REX_RECONNECT_CASE").as_deref() != Ok(case) {
@@ -1406,7 +1426,7 @@ fn fixture(case: &str) {
     assert_eq!(std::env::var_os("REX_SERVER_SOCKET"), Some(dir.join("rex.sock").into_os_string()));
     assert_eq!(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), Some(dir.as_os_str()));
     let _children = Children::adopt();
-    let mut server = Server::start(&dir);
+    let mut server = Server::with_binary(&dir, binary);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let link = rt.block_on(Link::start(&dir));
     let clips = Arc::new(AtomicUsize::new(0));
@@ -1423,6 +1443,7 @@ fn fixture(case: &str) {
     rt.block_on(async {
         timeout(HANG_GUARD, async {
             match case {
+                "private_terminal_trace_direct" | "private_terminal_trace_helper" => trace::run(&hub, &link, &server, case.ends_with("_helper")).await,
                 "forward_restoration" => forwards(&hub, &link, &mut server).await,
                 "event_recovery" => events(&hub, &link, &mut server, &clips).await,
                 "input_during_disconnect" => input(&hub, &link, &mut server).await,
