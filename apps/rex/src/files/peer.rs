@@ -183,6 +183,8 @@ async fn browser_copy(hub: &RexHub, terminal: &Pane, folder: &str, root: &Path) 
     let bytes = vec![0x5a; 131_073];
     let name = "May notes.txt";
     fs::write(source.join(name), &bytes)?;
+    let written = std::time::UNIX_EPOCH + Duration::from_secs(1_710_000_000);
+    fs::File::open(source.join(name))?.set_modified(written)?;
     let (pane, at, stream) = Box::pin(browser(hub, terminal, &source, name)).await?;
     let drag = pane.begin_drag(at).await?;
     let (send, receive) = oneshot::channel();
@@ -202,6 +204,7 @@ async fn browser_copy(hub: &RexHub, terminal: &Pane, folder: &str, root: &Path) 
     pane.keep_drag(receive, folder, Instant::now() + Duration::from_secs(600)).await?;
     assert_eq!(fs::read(destination.join(name))?, bytes);
     assert_eq!(fs::read(source.join(name))?, bytes);
+    assert_eq!(fs::metadata(destination.join(name))?.modified()?, written);
     assert!(pane.job_id().is_none() && pane.block.lock().unwrap().upload_progress.is_none());
     println!("Verified browser drag bytes");
     if pane.ctrl.supports("com.superlogical.fs.drop") {
@@ -276,9 +279,12 @@ async fn folder_round_trip(pane: &Pane, folder: &str, root: &Path) -> scratch::R
     fs::create_dir_all(source.join("Notes"))?;
     fs::create_dir(source.join("Blank"))?;
     fs::write(source.join(name), contents)?;
+    let written = std::time::UNIX_EPOCH + Duration::from_secs(1_715_000_000);
+    fs::File::open(source.join(name))?.set_modified(written)?;
     pane.upload_tree(source, folder.to_owned()).await?;
     let remote = Path::new(folder).join("Site plans");
     assert_eq!(fs::read(remote.join(name))?, contents);
+    assert_eq!(fs::metadata(remote.join(name))?.modified()?, written);
     assert!(remote.join("Blank").is_dir());
 
     let to = root.join("Received");
@@ -288,6 +294,7 @@ async fn folder_round_trip(pane: &Pane, folder: &str, root: &Path) -> scratch::R
     let copy = to.join("Site plans");
     assert!(copy.join("Blank").is_dir());
     assert_eq!(fs::read(copy.join(name))?, contents);
+    assert_eq!(fs::metadata(copy.join(name))?.modified()?, written);
     fs::write(copy.join(name), b"Local edit")?;
     let error = pane.download_tree(path.to_owned(), true, to).await.unwrap_err();
     assert_eq!(error, "That name is already in the destination folder.");

@@ -6,6 +6,9 @@ use olo_rex_client::{BytesDataStream, RexStream};
 use std::os::unix::fs::MetadataExt as _;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
+#[path = "archive_time.rs"]
+mod times;
+
 pub(super) type Stream = BytesDataStream<RexStream>;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_NAMES: usize = 16 << 20;
@@ -48,35 +51,49 @@ fn header(name: &str, dir: bool, size: u64) -> Result<tar::Header, String> {
     Ok(h)
 }
 
-// Long and non-ASCII paths need a POSIX extended header. Ignore timestamps
-// when receiving a file, and never restore ownership or extended attributes.
-fn wire_header(name: &str, directory: bool, size: u64) -> Result<Vec<u8>, String> {
-    if !safe_name(name) {
-        return Err(INVALID.into());
-    }
-    if name.is_ascii()
-        && let Ok(h) = header(name, directory, size)
-    {
-        return Ok(h.as_bytes().to_vec());
-    }
-    let body = format!(" path={name}\n");
+fn pax_field(key: &str, value: &str) -> String {
+    let body = format!(" {key}={value}\n");
     let mut length = body.len() + 1;
     while length != body.len() + length.to_string().len() {
         length = body.len() + length.to_string().len();
     }
-    let record = format!("{length}{body}");
+    format!("{length}{body}")
+}
+
+// Rebuild the path and time only. Never pass a host's ownership,
+// permissions or extended attributes through to another machine.
+fn wire_header(name: &str, directory: bool, size: u64, modified: SystemTime) -> Result<Vec<u8>, String> {
+    if !safe_name(name) {
+        return Err(INVALID.into());
+    }
+    let mut record = String::new();
+    let mut h = if name.is_ascii()
+        && let Ok(h) = header(name, directory, size)
+    {
+        h
+    } else {
+        record.push_str(&pax_field("path", name));
+        header("entry", directory, size)?
+    };
+    times::write(&mut h, modified, &mut record);
+    h.set_cksum();
+    if record.is_empty() {
+        return Ok(h.as_bytes().to_vec());
+    }
+    let length = record.len();
     let mut ext = header("PaxHeaders/path", false, length as u64)?;
     ext.set_entry_type(tar::EntryType::XHeader);
     ext.set_cksum();
     let mut bytes = ext.as_bytes().to_vec();
     bytes.extend_from_slice(record.as_bytes());
     bytes.extend_from_slice(&END[..padding(length as u64)]);
-    bytes.extend_from_slice(header("entry", directory, size)?.as_bytes());
+    bytes.extend_from_slice(h.as_bytes());
     Ok(bytes)
 }
 
-fn extended_path(mut records: &[u8]) -> Result<Option<String>, String> {
+fn extended_path(mut records: &[u8]) -> Result<(Option<String>, Option<SystemTime>), String> {
     let mut name = None;
+    let mut modified = None;
     while !records.is_empty() {
         let boundary = records.iter().position(|&b| b == b' ').ok_or(INVALID)?;
         let n = std::str::from_utf8(&records[..boundary]).map_err(message)?.parse::<usize>().map_err(message)?;
@@ -84,12 +101,14 @@ fn extended_path(mut records: &[u8]) -> Result<Option<String>, String> {
         let (key, value) = std::str::from_utf8(field).map_err(message)?.split_once('=').ok_or(INVALID)?;
         match key {
             "path" if name.is_none() && safe_name(value.trim_end_matches('/')) => name = Some(value.to_owned()),
-            "mtime" | "atime" | "ctime" | "uid" | "gid" | "uname" | "gname" => {}
+            "mtime" if modified.is_none() => modified = Some(times::parse(value).ok_or(INVALID)?),
+            "atime" | "ctime" if times::parse(value).is_some() => {}
+            "uid" | "gid" | "uname" | "gname" => {}
             _ => return Err(INVALID.into()),
         }
         records = &records[n..];
     }
-    Ok(name)
+    Ok((name, modified))
 }
 
 fn padding(size: u64) -> usize {
@@ -100,6 +119,7 @@ struct Member {
     path: PathBuf,
     name: String,
     file: Option<Stamp>,
+    modified: SystemTime,
     identity: (u64, u64, i64, i64),
 }
 
@@ -141,7 +161,7 @@ impl Tree {
                     work.push((child.path(), relative));
                 }
             }
-            tree.members.push(Member { path, name, file: stamp, identity: identity(&m) });
+            tree.members.push(Member { path, name, file: stamp, modified: m.modified().map_err(message)?, identity: identity(&m) });
         }
         Ok(tree)
     }
@@ -154,7 +174,7 @@ impl Tree {
         pane.progress(said.clone(), 0, self.count.size);
         for member in &self.members {
             let size = member.file.map_or(0, |s| s.size);
-            let h = wire_header(&member.name, member.file.is_none(), size)?;
+            let h = wire_header(&member.name, member.file.is_none(), size, member.modified)?;
             stream.write_all(&h).await.map_err(message)?;
             let Some(stamp) = member.file else { continue };
             let mut file = upload::open(&member.path, stamp).await?;
@@ -188,7 +208,7 @@ impl Tree {
 
 pub(super) async fn send_data(stream: &mut Stream, name: &str, data: &[u8]) -> Result<(), String> {
     let size = data.len() as u64;
-    let h = wire_header(name, false, size)?;
+    let h = wire_header(name, false, size, SystemTime::now())?;
     stream.write_all(&h).await.map_err(message)?;
     stream.write_all(data).await.map_err(message)?;
     stream.write_all(&END[..padding(size)]).await.map_err(message)?;
@@ -237,6 +257,7 @@ async fn unpack(
     mut check: impl FnMut(u64) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut seen = HashMap::new();
+    let mut folders = Vec::new();
     let mut count = Count::default();
     let mut names = 0usize;
     let mut buf = vec![0u8; 65536];
@@ -250,7 +271,7 @@ async fn unpack(
             }
             break;
         }
-        let mut path = None;
+        let mut extra = (None, None);
         if raw[156] == b'x' {
             let ext = checked_header(&raw)?;
             let len = usize::try_from(ext.size().map_err(message)?).map_err(message)?;
@@ -262,10 +283,11 @@ async fn unpack(
             if buf[len..padded].iter().any(|&b| b != 0) {
                 return Err(INVALID.into());
             }
-            path = extended_path(&buf[..len])?;
+            extra = extended_path(&buf[..len])?;
             input.read_exact(&mut raw).await.map_err(message)?;
         }
-        let (name, directory, bytes) = decode(&raw, path.as_deref())?;
+        let (name, directory, bytes) = decode(&raw, extra.0.as_deref())?;
+        let modified = times::read(&raw, extra.1)?;
         names = names.saturating_add(name.len());
         count.include(bytes)?;
         let valid_parent = match name.rsplit_once('/') {
@@ -280,13 +302,16 @@ async fn unpack(
             let path = stage.join(&name);
             if directory {
                 let mut dir = tokio::fs::DirBuilder::new();
-                dir.mode(0o700).create(path).await.map_err(message)?;
+                dir.mode(0o700).create(&path).await.map_err(message)?;
+                if let Some(time) = modified {
+                    folders.push(times::Folder::created(path, time).await?);
+                }
             } else {
                 file = Some(tokio::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).await.map_err(message)?);
             }
         }
         if let Some(t) = &mut relay {
-            let h = wire_header(&name, directory, bytes)?;
+            let h = wire_header(&name, directory, bytes, modified.unwrap_or_else(SystemTime::now))?;
             t.write_all(&h).await.map_err(message)?;
         }
         let mut remaining = bytes;
@@ -304,6 +329,10 @@ async fn unpack(
         }
         if let Some(mut file) = file {
             file.flush().await.map_err(message)?;
+            if let Some(time) = modified {
+                let file = file.into_std().await;
+                tokio::task::spawn_blocking(move || file.set_modified(time)).await.map_err(message)?.map_err(message)?;
+            }
         }
         let pad = &mut buf[..padding(bytes)];
         input.read_exact(pad).await.map_err(message)?;
@@ -331,6 +360,9 @@ async fn unpack(
     }
     if let Some(t) = &mut relay {
         t.write_all(&END).await.map_err(message)?;
+    }
+    if !folders.is_empty() {
+        tokio::task::spawn_blocking(move || times::finish(folders)).await.map_err(message)??;
     }
     Ok(())
 }
@@ -407,9 +439,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unpack_keeps_mtime_after_writing_a_file_and_its_parent() {
+        use std::time::UNIX_EPOCH;
+        let time = 1_710_000_000;
+        let mut folder = header("root", true, 0).unwrap();
+        folder.set_mtime(time);
+        folder.set_cksum();
+        let mut data = folder.as_bytes().to_vec();
+        let fields = b"26 mtime=1710000002.12500\n";
+        let mut ext = header("PaxHeaders/path", false, fields.len() as u64).unwrap();
+        ext.set_entry_type(tar::EntryType::XHeader);
+        ext.set_cksum();
+        data.extend_from_slice(ext.as_bytes());
+        data.extend_from_slice(fields);
+        data.resize(BLOCK * 3, 0);
+        let mut child = header("root/May", false, 4).unwrap();
+        child.set_mtime(time + 1);
+        child.set_cksum();
+        data.extend_from_slice(child.as_bytes());
+        data.extend_from_slice(&file()[BLOCK..]);
+
+        let home = tempfile::tempdir().unwrap();
+        let want = Expected { name: "root", directory: true, entries: Some(2), size: Some(4) };
+        unpack(&mut &data[..], want, Some(home.path()), None, |_| Ok(())).await.unwrap();
+        let modified = |p: &str| std::fs::metadata(home.path().join(p)).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
+        assert_eq!(modified("root/May"), Duration::new(time + 2, 125_000_000));
+        assert_eq!(modified("root"), Duration::from_secs(time));
+    }
+
+    #[test]
+    fn malformed_archive_timestamps_are_refused() {
+        for record in [b"13 mtime=NaN\n".as_slice(), b"12 mtime=1.\n", b"11 mtime=1\n11 mtime=2\n"] {
+            assert!(extended_path(record).is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn names_in_extended_headers_preserve_unicode_and_stay_below_the_destination() {
         let name = "站点照片🌲".repeat(12);
-        let mut bytes = wire_header(&name, false, 4).unwrap();
+        let mut bytes = wire_header(&name, false, 4, SystemTime::UNIX_EPOCH).unwrap();
         bytes.extend_from_slice(&file()[BLOCK..]);
         read(&bytes, &name, None).await.unwrap();
         assert!(extended_path(b"18 path=../escape\n").is_err());

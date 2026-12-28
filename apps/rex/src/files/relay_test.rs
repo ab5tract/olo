@@ -29,13 +29,14 @@ pub(super) async fn exercise(hub: &RexHub, root: &Path, source: &Pane, from: (u1
     }
     let shell = hub.file_pane(&key)?;
     let home = server.dir.join("home/Receiving");
-    let subfolder = home.join("Inbox");
+    let inbox = home.join("Inbox");
+    let subfolder = inbox.join("Parcel");
     fs::create_dir_all(&subfolder)?;
-    let (target, to, stream) = Box::pin(browser(hub, &shell, &home, "Inbox")).await?;
+    let (target, to, stream) = Box::pin(browser(hub, &shell, &inbox, "Parcel")).await?;
     assert!(!target.local && target.can_drop() && !target.ctrl.same_connection(&source.ctrl));
     // The browser accepts the drop in its open folder, even over a
     // subfolder row. Tracker handles a drop on that row differently.
-    let result = home.join(original.file_name().unwrap());
+    let result = inbox.join(original.file_name().unwrap());
     for cut_source in [true, false] {
         let drag = source.begin_drag(from).await?;
         let (mut left, mut right) = (source.clone(), target.clone());
@@ -53,21 +54,54 @@ pub(super) async fn exercise(hub: &RexHub, root: &Path, source: &Pane, from: (u1
         assert!(source.job_id().is_none() && target.job_id().is_none());
         assert!(source.block.lock().unwrap().upload_progress.is_none());
         assert!(target.block.lock().unwrap().upload_progress.is_none());
-        assert!(uploaded(&home, "May notes.txt")?.is_none() && fs::read(original)? == data);
-        println!("Interrupted the {} data stream", if cut_source { "source" } else { "destination" });
+        let side = if cut_source { "source" } else { "destination" };
+        assert!(fs::read(original)? == data, "the {side} cut changed the source");
+        clean_after_cut(&home, &inbox, &subfolder, &result, side).await?;
+        println!("Interrupted the {side} data stream");
     }
 
     let drag = source.begin_drag(from).await?;
     Box::pin(target.drop_from(source.clone(), drag, to)).await?;
     assert_eq!(fs::read(&result)?, data);
+    assert_eq!(fs::metadata(&result)?.modified()?, fs::metadata(original)?.modified()?);
     assert_eq!(fs::read(original)?, data);
-    assert_eq!(home.read_dir()?.count(), 2, "the drop left extra files beside Inbox");
+    assert_eq!(home.read_dir()?.count(), 1, "the drop left extra files beside Inbox");
+    assert_eq!(inbox.read_dir()?.count(), 2, "the drop left extra files inside Inbox");
     assert!(subfolder.read_dir()?.next().is_none());
     assert!(source.job_id().is_none() && target.job_id().is_none());
     stream.close_clean().await;
     ctrl.session_destroy(&sid).await?;
     println!("Checked interrupted data streams and a fresh drop");
     Ok(())
+}
+
+// The peer observes EOF independently of the client. It must never publish
+// the name, and must remove its staging folder before we offer another file.
+async fn clean_after_cut(home: &Path, inbox: &Path, parcel: &Path, result: &Path, side: &str) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut reported = false;
+    loop {
+        let mut extra = Vec::new();
+        for dir in [home, inbox, parcel] {
+            assert!(dir.symlink_metadata()?.is_dir(), "the {side} cut replaced {dir:?}");
+            for entry in dir.read_dir()? {
+                let path = entry?.path();
+                assert_ne!(path.file_name(), result.file_name(), "the {side} cut published {path:?}");
+                if path != inbox && path != parcel {
+                    extra.push(path);
+                }
+            }
+        }
+        if extra.is_empty() {
+            return Ok(());
+        }
+        if !reported {
+            println!("Waiting for the receiver after the {side} cut: {extra:?}");
+            reported = true;
+        }
+        assert!(Instant::now() < deadline, "the {side} cut left {extra:?}");
+        sleep(Duration::from_millis(10)).await;
+    }
 }
 
 async fn cut_stream(listener: UnixListener, peer: PathBuf, cut_source: bool) -> io::Result<()> {
