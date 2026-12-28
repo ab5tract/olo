@@ -509,7 +509,7 @@ fn bind(text: &str, offset: u32, program: &Program, english: &Words, language: &
         .filter_map(|(i, arg)| {
             let property = arg.name.as_deref().or_else(|| definition.args.get(i).map(|p| p.name.as_ref()))?;
             if matches!(parts.as_slice(), [Part::Plain(_)])
-                && matches!((definition.name.as_ref(), property), ("Text", "content") | ("Button", "label") | ("Choices", "options"))
+                && matches!((definition.name.as_ref(), property), ("Text", "content") | ("Button" | "CommandMenu", "label") | ("Choices", "options"))
                 && let Some(binding) = cases::bind(&arg.value, &format!("{prefix}.{property}"), offset, program, english, language, layers)
             {
                 return Some(binding);

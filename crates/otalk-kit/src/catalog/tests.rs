@@ -118,6 +118,48 @@ fn german_demo(id: &str) -> Result<(Runtime, Catalog)> {
 }
 
 #[test]
+fn german_rex_keeps_the_same_role_in_the_color_picker_and_swatch_menu() -> Result<()> {
+    let (mut vm, mut words) = german_demo("rex")?;
+    vm.advance(0)?;
+    let mut node = |vm: &mut Runtime, id: &str, small: bool| -> Result<otalk_runtime::Node> {
+        let mut view = if small { vm.render(346., 220.)? } else { vm.render(760., 540.)? };
+        words.translate(&mut view, vm.program());
+        Ok(view.walk().find(|n| n.key == id).unwrap().clone())
+    };
+    let open = node(&mut vm, "theme-colors", false)?;
+    vm.invoke(open.callbacks["press"], &[])?;
+    let load = node(&mut vm, "load-theme", false)?;
+    let reply = json!({"draft": {"colors": vec!["#212121"; 262]}});
+    vm.invoke(load.callbacks["change"], &[reply.to_string().into()])?;
+    let roles = node(&mut vm, "color-role", false)?;
+    assert_eq!(roles.props["options"], json!(["Hintergrund", "Text", "Cursor", "Cursortext", "Auswahl", "Text der Auswahl"]));
+    vm.invoke(roles.callbacks["change"], &[json!(5)])?;
+    let pages = node(&mut vm, "colors-page", false)?;
+    let index = pages.props["options"].as_array().unwrap().iter().position(|s| s == "Farbfelder").unwrap();
+    vm.invoke(pages.callbacks["change"], &[json!(index)])?;
+    assert_eq!(node(&mut vm, "swatch-title", false)?.text(), "Text der Auswahl");
+    let menu = node(&mut vm, "swatch-actions", true)?;
+    assert_eq!(menu.label(), "Text der Auswahl");
+    let swap = menu.children.iter().find(|n| n.key == "swap-ink").unwrap();
+    assert_eq!(swap.label(), "Tauschen");
+    vm.invoke(swap.callbacks["press"], &[])?;
+    let page = node(&mut vm, "swatch-page", true)?;
+    vm.invoke(page.callbacks["change"], &[json!(32)])?;
+    let menu = node(&mut vm, "swatch-actions", true)?;
+    assert_eq!(menu.label(), "Text der Auswahl");
+    let cancel = menu.children.iter().find(|n| n.key == "swap-ink").unwrap();
+    assert_eq!(cancel.label(), "Abbrechen");
+    vm.invoke(cancel.callbacks["press"], &[])?;
+    assert_eq!(node(&mut vm, "swatch-actions", true)?.label(), "Index 248");
+    let edit = node(&mut vm, "edit-index", true)?;
+    vm.invoke(edit.callbacks["press"], &[])?;
+    let indexed = node(&mut vm, "color-role", true)?;
+    assert_eq!(indexed.props["options"][5], "Text der Auswahl");
+    assert_eq!(indexed.props["options"][6], "Index 248");
+    Ok(())
+}
+
+#[test]
 fn german_rex_uses_page_captions_without_renaming_commands_or_themes() -> Result<()> {
     let (mut vm, mut words) = german_demo("rex")?;
     vm.advance(0)?;
@@ -138,6 +180,48 @@ fn german_rex_uses_page_captions_without_renaming_commands_or_themes() -> Result
     assert_eq!(load.props["name"], "Thema laden");
     assert_eq!(active.walk().find(|n| n.key == "close-colors").unwrap().label(), "Fertig");
     Ok(())
+}
+
+#[test]
+fn command_menus_translate_fixed_captions_and_keep_user_titles() {
+    let mut vm = runtime(
+        r#"fn role(first: Bool) -> Text {
+                if first { return "Background" }
+                "Selection"
+            }
+            app Captions {
+                state first = true
+                state user = "Background"
+                view {
+                    CommandMenu(role(first), id: "role") {
+                        Button("Next", id: "next", press: () => first = !first)
+                    }
+                    CommandMenu(if first { "Background" } else { user }, id: "user") {
+                        Button("Next", id: "other", press: () => first = !first)
+                    }
+                    CommandMenu("Page", id: "page") {
+                        Button("Next", id: "last", press: () => first = !first)
+                    }
+                }
+            }"#,
+    );
+    let mut words = catalog(
+        "de",
+        json!({"role.label.case.0":"Background", "role.label.case.1":"Selection", "user.label.case.0":"Background", "page.label":"Page"}),
+        json!({"role.label.case.0":"Hintergrund", "role.label.case.1":"Auswahl", "user.label.case.0":"Hintergrund", "page.label":"Seite"}),
+    );
+    for caption in ["Hintergrund", "Auswahl"] {
+        let mut view = vm.render(520., 380.).unwrap();
+        words.translate(&mut view, vm.program());
+        let menu = &view.nodes[0];
+        assert_eq!(menu.label(), caption);
+        assert_eq!(menu.key, "role");
+        assert_eq!(view.nodes[1].label(), "Background");
+        assert_eq!(view.nodes[2].label(), "Seite");
+        let next = &menu.children[0];
+        assert_eq!(next.key, "next");
+        vm.invoke(next.callbacks["press"], &[]).unwrap();
+    }
 }
 
 #[test]

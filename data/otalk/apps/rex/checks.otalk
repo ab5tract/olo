@@ -335,10 +335,16 @@ check rex.colors "Swap the last two colors and revert both." {
     given hexDraft = "#e0c030"
     resize(346, 220)
     expect screen.has("Color 248")
-    expect screen.has("Swatch page")
+    expect screen.text("Swatch page") == "32"
+    expect screen.text("swatch-actions") == "Index 255"
+    expect screen.text("Color 255") == "#e0c030"
+    click("Swap")
+    expect screen.text("swap-ink") == "Cancel"
+    click("swap-ink")
     expect screen.text("Color 255") == "#e0c030"
     click("Swap")
     click("Color 254")
+    expect screen.text("swatch-actions") == "Index 255 ↔ 254"
     click("Swap here")
     expect screen.text("Color 254") == "#e0c030"
     expect screen.text("Color 255") == "#111111"
@@ -346,6 +352,30 @@ check rex.colors "Swap the last two colors and revert both." {
     expect screen.text("Color 254") == "#111111"
     expect screen.text("Color 255") == "#e0c030"
     expect screen.count("workspace") == 1
+}
+
+check rex.colors "Page numbers start at one. Keep the current column when turning a page." {
+    given themePage = "Swatches"
+    given savedColors = ColorDraft(colors: filled(261, with: "#111111").with("#e0c030"))
+    given colorDraft = ColorDraft(colors: filled(261, with: "#111111").with("#e0c030"))
+    given hexDraft = "#111111"
+    resize(760, 540)
+    expect screen.text("Current swatch") == "Background #111111"
+    expect screen.text("Swatch page") == "1"
+    fill("Swatch page", with: "32")
+    expect screen.text("Current swatch") == "Index 248 #111111"
+    press("Shift+Tab")
+    press("Space")
+    expect screen.text("Current swatch") == "Index 255 #e0c030"
+    click("Swap")
+    fill("Swatch page", with: "1")
+    expect screen.text("Current swatch") == "Index 255 ↔ 7 #111111"
+    click("Swap here")
+    expect screen.text("Current swatch") == "Index 7 #e0c030"
+    click("Undo")
+    expect screen.text("Current swatch") == "Index 7 #111111"
+    click("Edit")
+    expect screen.text("Configuration") == "palette = 7=#111111"
 }
 
 check rex.colors "Keep the saved theme actions and preview together on a short tile." {

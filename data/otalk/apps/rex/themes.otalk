@@ -127,6 +127,7 @@ action receiveColors(text: Text) for line rex.colors {
 action undoColors() for line rex.colors {
     let old = themeChanges.pop() else { return }
     colorDraft = old
+    swapSlot = -1
     selectInk(colorSlot)
 }
 
@@ -172,6 +173,7 @@ action editPlane(value: Color) for line rex.colors {
 
 action colorPage(page: Text) for line rex.colors {
     themePage = page
+    if page != "Swatches" { swapSlot = -1 }
     if page == "HSL" { readChannels() }
 }
 
@@ -187,10 +189,10 @@ action swapColors(a: Int, b: Int) for line rex.colors {
     swapSlot = -1
 }
 
-action pickSwap() for line rex.colors {
-    if swapSlot == -1 { swapSlot = colorSlot; return }
-    if swapSlot == colorSlot { swapSlot = -1; return }
-    swapColors(swapSlot, colorSlot)
+action turnSwatches(page: Int) for line rex.colors {
+    if page < 1 || page > 32 || page == swatchPage + 1 { return }
+    let column = if colorSlot < 6 { 0 } else { (colorSlot - 6) % 8 }
+    selectInk(6 + (page - 1) * 8 + column)
 }
 
 action nameColors(text: Text) for line rex.colors {
@@ -214,8 +216,15 @@ fn paletteChoices() -> List<ThemeChoice> for line rex.colors {
     options.filter(o => o.label.lower.contains(find) || o.key.lower.contains(find))
 }
 
-fn roleNames() -> List<Text> for line rex.colors {
-    ["Background", "Text", "Cursor", "Cursor text", "Selection", "Selected text"]
+fn colorRole(slot: Int) -> Text for line rex.colors {
+    match slot {
+        0 => "Background"
+        1 => "Text"
+        2 => "Cursor"
+        3 => "Cursor text"
+        4 => "Selection"
+        _ => "Selected text"
+    }
 }
 
 fn colorLine(slot: Int) -> Text for line rex.colors {
@@ -259,12 +268,15 @@ view themeBrowser() for line rex.colors {
 }
 
 view themeColor() for line rex.colors {
-    var roles = roleNames()
-    var current = colorSlot
-    if colorSlot >= 6 { roles.add("Index {colorSlot - 6}"); current = 6 }
     Toolbar(density: .compact) {
-        Choices(roles, current, presentation: .menu, name: "Color role", id: "color-role",
-            change: i => selectInk(if i == 6 { colorSlot } else { i }))
+        // Keep the six role names in the catalog. The last entry follows the chosen index.
+        if colorSlot < 6 {
+            Choices(["Background", "Text", "Cursor", "Cursor text", "Selection", "Selected text"],
+                colorSlot, presentation: .menu, name: "Color role", id: "color-role", change: selectInk)
+        } else {
+            Choices(["Background", "Text", "Cursor", "Cursor text", "Selection", "Selected text", "Index {colorSlot - 6}"],
+                6, presentation: .menu, name: "Color role", id: "color-role", change: i => selectInk(if i == 6 { colorSlot } else { i }))
+        }
         Field(hexDraft, name: "Hex color", mono: true, id: "hex-{colorSlot}", hint: "#rrggbb", change: changeInk)
     }
     if !window.short {
@@ -315,24 +327,56 @@ view themeHsl() for line rex.colors {
     }
 }
 
+view swatchActions() for line rex.colors {
+    if swapSlot < 0 {
+        Button("Edit", id: "edit-index", press: () => colorPage("Color"))
+    } else {
+        Button("Swap here", id: "finish-swap", disabled: swapSlot == colorSlot, press: () => swapColors(swapSlot, colorSlot))
+    }
+    Button(if swapSlot < 0 { "Swap" } else { "Cancel" }, id: "swap-ink",
+        press: () => swapSlot = if swapSlot < 0 { colorSlot } else { -1 })
+}
+
 view themeSwatches() for line rex.colors {
     let width = min(35.0, (window.width - 2 * 12 - 7 * 6) / 8)
-    Row(gap: 6, align: .center) {
+    let source = if swapSlot < 0 { colorSlot } else { swapSlot }
+    let label = if source < 6 { colorRole(source) } else { "Index {source - 6}" }
+    let target = if swapSlot < 0 { "" } else if colorSlot == swapSlot { "↔ …" } else { "↔ {colorSlot - 6}" }
+    let title = if target.is_empty { label } else { "{label} {target}" }
+    let current = colorDraft.colors[colorSlot]
+    let compact = window.width < 560
+    Row(gap: 6, align: .center, name: "Current swatch", value: "{title} {current}", id: "swatch-set") {
         for j in 0..<8 {
             let index = swatchPage * 8 + j
             let slot = index + 6
             let hex = colorDraft.colors[slot]
-            Text("{index}", id: "swatch-{index}", name: "Color {index}", role: "button", value: hex,
-                color: swatchText(hex),
-                fill: read_color(hex) ?? theme.text, width: width, height: 24, align: .center,
-                border: if colorSlot == slot { theme.accent } else { theme.text2 }, border_width: if colorSlot == slot { 2 } else { 1 },
-                press: () => selectInk(slot), drag: "{slot}", drop: other => swapColors(other.int ?? -1, slot))
+            // Keep keyboard focus on the rim so it never covers the color.
+            Column(id: "swatch-{index}", name: "Color {index}", role: "button", value: hex, tip: hex,
+                width: width, height: 24, pad: 2, hover: theme.text,
+                press: () => selectInk(slot), drag: "{slot}", drop: other => swapColors(other.int ?? -1, slot)) {
+                Text("{index}", id: "swatch-face-{index}", hidden: true, color: swatchText(hex),
+                    fill: read_color(hex) ?? theme.text, grow: 1, align: .center,
+                    border: if colorSlot == slot { theme.accent } else { theme.text2 }, border_width: if colorSlot == slot { 2 } else { 1 })
+            }
+        }
+        if !compact {
+            if source < 6 {
+                Text(colorRole(source), emphasis: true, id: "swatch-title")
+                if !target.is_empty { Text(target, emphasis: true) }
+            } else { Text(title, emphasis: true, id: "swatch-title") }
+            Text(current, mono: true, id: "swatch-hex")
         }
     }
     Toolbar(density: .compact) {
-        Stepper(swatchPage, from: 0, to: 31, name: "Swatch page", id: "swatch-page", change: i => swatchPage = i)
-        Button("Edit", id: "edit-index", press: () => themePage = "Color")
-        Button(if swapSlot < 0 { "Swap" } else { "Swap here" }, id: "swap-ink", press: pickSwap)
+        Text("Page", id: "swatch-page-label")
+        Stepper(swatchPage + 1, from: 1, to: 32, name: "Swatch page", id: "swatch-page", change: turnSwatches)
+        if !window.narrow || swapSlot < 0 { Text("of 32", id: "swatch-total") }
+        if compact {
+            if source < 6 {
+                CommandMenu(colorRole(source), id: "swatch-actions") { swatchActions() }
+                if !target.is_empty { Text(target) }
+            } else { CommandMenu(title, id: "swatch-actions") { swatchActions() } }
+        } else { swatchActions() }
     }
 }
 
