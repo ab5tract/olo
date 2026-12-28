@@ -179,7 +179,7 @@ impl fmt::Debug for NetworkPlugin {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct PairingRequest {
     pub device_id: String,
     pub name: Option<String>,
@@ -187,7 +187,7 @@ pub struct PairingRequest {
     pub requested_at: String,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct PairedDevice {
     pub id: String,
     pub name: Option<String>,
@@ -196,7 +196,7 @@ pub struct PairedDevice {
     pub connected: bool,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct GuestDevice {
     pub id: String,
     pub client_id: String,
@@ -205,7 +205,7 @@ pub struct GuestDevice {
     pub connected: bool,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct PairingStatus {
     pub state: String,
     pub error: Option<String>,
