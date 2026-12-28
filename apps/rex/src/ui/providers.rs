@@ -298,6 +298,9 @@ impl RexWindow {
         {
             return Some(result);
         }
+        if remote.is_none() && provider == "app.view_activity" && crate::alternate::profile().is_some() && crate::settings::otalk::current().new_quick_switcher() {
+            return Some(self.choose_workspace(provider, cx));
+        }
         if let Some(result) = self.preferences_action(provider, args, cx) {
             return Some(result);
         }

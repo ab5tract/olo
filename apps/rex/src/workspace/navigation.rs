@@ -169,7 +169,7 @@ impl RexWindow {
         rows
     }
 
-    pub(super) fn choose_workspace(&self, provider: &str, cx: &mut olo_kit::Cx<Self>) -> ProviderRun {
+    pub(in crate::ui) fn choose_workspace(&self, provider: &str, cx: &mut olo_kit::Cx<Self>) -> ProviderRun {
         if self.presentation.pinned.is_some() {
             return ProviderRun::refused("Return the tab to its workspace to change sessions.");
         }

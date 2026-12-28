@@ -1,18 +1,22 @@
 //! Search a snapshot of connected workspaces. A row names the original
 //! connection, session, tab and pane even if a later update reorders them.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
 
 use olo_kit::{
     Child, Cx, Element, InteractiveElement as _, KeyDownEvent, ParentElement as _, Styled as _, View, WindowOptions, div, metrics as m, px,
     widgets::{Button, Column, ColumnListView, ListModel, SegmentedControl, StringView, TextControl, TextField, TextFieldEvent, text_field},
 };
-use olo_rex_client::{ControlClient, SessionView};
+use olo_rex_client::{ControlClient, ProcessOwner, ProgramStatusRecord, SessionView};
+use olo_sync::Mutex;
 use tokio::sync::oneshot;
 
 use crate::{
     agent::AgentActivity,
-    hub::{BlockKey, HubState, client::Source},
+    hub::{BlockKey, BlockRuntime, HubState, client::Source},
     ui,
 };
 
@@ -41,10 +45,18 @@ impl Scope {
     fn new(provider: &str, combined: bool) -> Result<Self, String> {
         match provider {
             "session.new.on_host" => Ok(Self::Hosts),
-            "session.switch" | "pane.go_to" if combined => Ok(Self::Combined),
+            "session.switch" | "pane.go_to" | "app.view_activity" if combined => Ok(Self::Combined),
             "session.switch" => Ok(Self::Sessions),
             "pane.go_to" => Ok(Self::Panes),
             _ => Err("Unknown workspace picker.".into()),
+        }
+    }
+
+    fn initial_section(self, provider: &str) -> Section {
+        match (self, provider) {
+            (Self::Combined, "session.switch") => Section::Sessions,
+            (Self::Combined, "app.view_activity") => Section::Activity,
+            _ => Section::All,
         }
     }
 
@@ -82,7 +94,7 @@ impl Section {
         match self {
             Self::All => true,
             Self::Sessions => row.address.session.is_some() && row.address.tab.is_none(),
-            Self::Panes => row.address.pane.is_some(),
+            Self::Panes => row.address.pane.is_some() && row.report.is_none(),
             Self::Activity => row.activity.is_some(),
             Self::Tabs => row.address.tab.is_some() && row.address.pane.is_none(),
         }
@@ -111,6 +123,15 @@ impl Address {
     }
 }
 
+// A pane can have several reporting processes. Keep only their public
+// labels and enough identity to reject a choice after the process leaves.
+struct Report {
+    block: Weak<Mutex<BlockRuntime>>,
+    id: Option<String>,
+    owner: Option<ProcessOwner>,
+    updated_at: String,
+}
+
 struct Row {
     address: Address,
     name: String,
@@ -118,6 +139,7 @@ struct Row {
     program: String,
     activity: Option<u8>,
     search: String,
+    report: Option<Box<Report>>,
 }
 
 impl Row {
@@ -130,7 +152,44 @@ impl Row {
             address.pane.as_deref().unwrap_or_default()
         )
         .to_lowercase();
-        Self { address, name, location, program, activity: None, search }
+        Self { address, name, location, program, activity: None, search, report: None }
+    }
+
+    fn with_activity(address: Address, name: String, location: String, program: String, activity: Option<AgentActivity>) -> Self {
+        let Some(activity) = activity else { return Self::new(address, name, location, program) };
+        let (rank, text) = match activity {
+            AgentActivity::Blocked => (0, "Waiting"),
+            AgentActivity::Error => (1, "Error"),
+            AgentActivity::Working => (2, "Working"),
+            AgentActivity::Done => (3, "Done"),
+            AgentActivity::Idle => (4, "Idle"),
+        };
+        let text = olo_kit::words::tr(text);
+        let mut row = Self::new(address, name, location, if program.is_empty() { text.into() } else { format!("{text} · {program}") });
+        row.activity = Some(rank);
+        row
+    }
+
+    fn reporting(block: &Arc<Mutex<BlockRuntime>>, record: &ProgramStatusRecord, address: &Address, place: &str, pane: &str) -> Self {
+        let label = |s: &str| olo_kit::style::one_line(s.trim()).chars().take(80).collect::<String>();
+        let app = record.effective_app.as_deref().or(record.app.as_deref()).map(label).unwrap_or_default();
+        let owner = record.owner.as_ref().map(|p| format!("{} {}", label(&p.name), p.pid)).unwrap_or_default();
+        let title = record.title.as_deref().map(label).unwrap_or_default();
+        let fallback = olo_kit::words::tr("Activity");
+        let name = [title.as_str(), app.as_str(), owner.as_str(), pane].into_iter().find(|s| !s.is_empty()).unwrap_or(fallback);
+        let program = [app.as_str(), owner.as_str()].into_iter().filter(|s| !s.is_empty() && *s != name).collect::<Vec<_>>().join(" · ");
+        let activity = AgentActivity::from_records(std::slice::from_ref(record)).map(|(activity, _)| activity);
+        let mut row = Self::with_activity(address.clone(), name.into(), place.into(), program, activity);
+        row.report = Some(Box::new(Report { block: Arc::downgrade(block), id: record.id.clone(), owner: record.owner.clone(), updated_at: record.updated_at.clone() }));
+        row
+    }
+
+    fn report_current(&self, state: &HubState) -> bool {
+        let Some(report) = &self.report else { return true };
+        let (Some(session), Some(pane)) = (&self.address.session, &self.address.pane) else { return false };
+        let key = BlockKey { host_key: self.address.host.clone(), session_id: session.clone(), block_id: pane.clone() };
+        let Some(block) = state.blocks.get(&key).filter(|block| report.block.ptr_eq(&Arc::downgrade(block))) else { return false };
+        block.lock().unwrap_or_else(|e| e.into_inner()).program_statuses.iter().any(|r| r.id == report.id && r.owner == report.owner && (r.owner.is_some() || r.updated_at == report.updated_at))
     }
 
     fn matches(&self, query: &str) -> bool {
@@ -138,7 +197,14 @@ impl Row {
     }
 }
 
-fn add_session(rows: &mut Vec<Row>, scope: Scope, host: &str, host_title: &str, session: &SessionView, title: &str, describe: impl Fn(&BlockKey) -> Option<(String, String, Option<AgentActivity>)>) {
+struct PaneInfo {
+    name: String,
+    program: String,
+    activity: Option<AgentActivity>,
+    reports: Vec<Row>,
+}
+
+fn add_session(rows: &mut Vec<Row>, scope: Scope, host: &str, host_title: &str, session: &SessionView, title: &str, describe: impl Fn(&BlockKey, &Address, &str) -> Option<PaneInfo>) {
     let session_name = if title.is_empty() { &session.session_id } else { title };
     let address = Address { host: host.into(), session: Some(session.session_id.clone()), tab: None, pane: None };
     if scope != Scope::Panes {
@@ -159,26 +225,19 @@ fn add_session(rows: &mut Vec<Row>, scope: Scope, host: &str, host_title: &str, 
                 continue;
             }
             let key = BlockKey { host_key: host.into(), session_id: session.session_id.clone(), block_id: pane.block_id.clone() };
-            let (name, mut program, activity) = describe(&key).unwrap_or_else(|| (pane.label.clone(), String::new(), None));
+            let address = Address { tab: Some(tab.window_id.clone()), pane: Some(pane.block_id.clone()), ..address.clone() };
+            let PaneInfo { name, mut program, activity, reports } =
+                describe(&key, &address, &place).unwrap_or_else(|| PaneInfo { name: pane.label.clone(), program: String::new(), activity: None, reports: Vec::new() });
             let name = if name.is_empty() { format!("Pane {}", number + 1) } else { name };
             if scope != Scope::Combined {
                 program.clear();
             }
-            let status = activity.filter(|_| scope == Scope::Combined).map(|value| match value {
-                AgentActivity::Blocked => (0, "Waiting"),
-                AgentActivity::Error => (1, "Error"),
-                AgentActivity::Working => (2, "Working"),
-                AgentActivity::Done => (3, "Done"),
-                AgentActivity::Idle => (4, "Idle"),
-            });
-            if let Some((_, text)) = status {
-                let text = olo_kit::words::tr(text);
-                program = if program.is_empty() { text.into() } else { format!("{text} · {program}") };
+            let mut pane = Row::with_activity(address, name, place.clone(), program, activity.filter(|_| scope == Scope::Combined));
+            if !reports.is_empty() {
+                pane.activity = None;
             }
-            let address = Address { tab: Some(tab.window_id.clone()), pane: Some(pane.block_id.clone()), ..address.clone() };
-            let mut row = Row::new(address, name, place.clone(), program);
-            row.activity = status.map(|(rank, _)| rank);
-            rows.push(row);
+            rows.push(pane);
+            rows.extend(reports);
         }
     }
 }
@@ -204,13 +263,15 @@ fn snapshot(state: &HubState, scope: Scope) -> Choices {
         }
         for summary in &host.session_summaries {
             let Some(session) = host.sessions.get(&summary.session_id) else { continue };
-            add_session(&mut rows, scope, &host.key, &title, session, &summary.label, |key| {
-                let block = state.blocks.get(key)?.lock().unwrap_or_else(|e| e.into_inner());
+            add_session(&mut rows, scope, &host.key, &title, session, &summary.label, |key, address, place| {
+                let runtime = state.blocks.get(key)?;
+                let block = runtime.lock().unwrap_or_else(|e| e.into_inner());
                 let program = block.program_title();
                 let name = crate::hub::pane_title(&block.title, &block.label, program.as_deref(), "");
                 let state_of_pane = block.display_activity();
                 let activity = (state_of_pane != AgentActivity::Idle || block.runs_agent() || state.settings.activity_include_idle).then_some(state_of_pane);
-                Some((name, program.unwrap_or_default(), activity))
+                let reports = if scope == Scope::Combined { block.program_statuses.iter().map(|r| Row::reporting(runtime, r, address, place, &name)).collect() } else { Vec::new() };
+                Some(PaneInfo { name, program: program.unwrap_or_default(), activity, reports })
             });
         }
     }
@@ -224,7 +285,7 @@ pub(crate) fn workspace_choice(provider: &str) -> Result<oneshot::Receiver<Works
     let permit = ui::automation::Permit::current();
     let decision = permit.clone();
     let options = WindowOptions::new(scope.title(), 560., 392.).min_size(380., 260.).floating();
-    let section = if scope == Scope::Combined && provider == "session.switch" { Section::Sessions } else { Section::All };
+    let section = scope.initial_section(provider);
     let handle = olo_kit::open_window(options, move |cx| Picker::new(scope, section, answer, decision, cx));
     if let Some(permit) = permit {
         permit.prompt(&handle)?;
@@ -321,7 +382,7 @@ impl Picker {
         let Some(source) = self.choices.as_ref().and_then(|c| c.sources.get(&address.host)) else { return };
         let current = {
             let state = ui::the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
-            source.current(&state) && address.session.as_ref().is_none_or(|id| state.hosts[&address.host].sessions.get(id).is_some_and(|session| address.exists(session)))
+            source.current(&state) && row.report_current(&state) && address.session.as_ref().is_none_or(|id| state.hosts[&address.host].sessions.get(id).is_some_and(|session| address.exists(session)))
         };
         if !current {
             self.error = Some("This destination is no longer available.".into());

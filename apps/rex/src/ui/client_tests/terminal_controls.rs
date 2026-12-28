@@ -463,6 +463,69 @@ fn copy_and_copy_id_keep_the_source_when_the_tab_switches_before_the_next_draw()
     assert_eq!(clipboard_text(), "second");
 }
 
+#[test]
+fn copy_pane_id_keeps_the_original_target_until_the_display_answers() {
+    let Some((desk, _)) = shell("copy_pane_id_keeps_the_original_target_until_the_display_answers") else { return };
+    let (first, second) = input_split(&desk);
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    let binding = olo_rex_client::KeymapBinding { action: "pane.copy_id".into(), keys: vec!["f8".into()], source: Some("olo-user".into()), ..Default::default() };
+    app().keymap.rebuild(&[binding], &[], &[]);
+    let mut writes = desk.hub.test_terminal_writes(&first.host_key);
+    let focused = |key: &BlockKey| {
+        let key = key.clone();
+        redraw(&desk);
+        olo_kit::lint::until_drawn(&desk.window, "the selected terminal in the split", move |view: &mut RexWindow, cx| {
+            let Some(center) = cx.window_state::<PaneVisuals>().0.get(&key).map(|v| v.bounds.get().center()) else { return false };
+            view.focus.is_focused(cx)
+                && view.current_destination().and_then(|d| d.block()).as_ref() == Some(&key)
+                && cx.agent_nodes().iter().any(|n| n.role == "Terminal" && n.focused && n.bounds.contains(&center))
+        });
+    };
+    fn select(key: &BlockKey) {
+        let mut state = the_hub().state.lock().unwrap();
+        let session = state.hosts.get_mut(&key.host_key).unwrap().sessions.get_mut(&key.session_id).unwrap();
+        session.windows[0].focused_block_id = Some(key.block_id.clone());
+    }
+    focused(&first);
+    desk.key("f8");
+    assert_eq!(clipboard_text(), first.block_id);
+    select(&second);
+    focused(&second);
+
+    // Pause the isolated display queue before the write. The
+    // window can still post the copy and receive a change of focus.
+    let (sent, queued) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let window = desk.window.clone();
+    let back = first.clone();
+    olo_kit::clipboard::replace_own(move |_| {
+        window.update(move |view, cx| {
+            let run = view.run_command("pane.copy_id", None, cx);
+            select(&back);
+            let _ = sent.send((run, view.focused_block_key()));
+        });
+        let _ = held.recv_timeout(WAIT);
+        None
+    });
+    let (run, after) = queued.recv_timeout(WAIT).unwrap();
+    assert_eq!(after.as_ref(), Some(&first));
+    desk.hub.rt.block_on(async {
+        let mut result = Box::pin(run.finish());
+        tokio::select! {
+            biased;
+            _ = &mut result => panic!("Copy Pane ID answered before the display took the copy"),
+            _ = tokio::task::yield_now() => {}
+        }
+        release.send(()).unwrap();
+        let copied = tokio::time::timeout(WAIT, result).await.unwrap().unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(copied, second.block_id);
+    });
+    focused(&first);
+    assert_eq!(clipboard_text(), second.block_id);
+    desk.key("f8");
+    assert_eq!(clipboard_text(), first.block_id);
+    assert!(writes().is_empty());
+}
 fn do_copy(desk: &Desk, id: &'static str) -> Result<Value, String> {
     let run = drawn(&desk.window, move |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.run_command(id, None, cx)).unwrap());
     desk.hub.rt.block_on(async { tokio::time::timeout(WAIT, run.finish()).await.unwrap().map_err(|e| e.message) })

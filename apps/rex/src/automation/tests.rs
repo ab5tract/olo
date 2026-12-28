@@ -112,6 +112,26 @@ fn automation_steps_the_focused_find_field_without_enabling_terminal_input() {
 }
 
 #[test]
+fn a_single_copy_pane_id_intent_returns_the_bare_id_or_the_display_refusal() {
+    use olo_kit::{clipboard, lint::drawn};
+    let name = "ui::automation::tests::a_single_copy_pane_id_intent_returns_the_bare_id_or_the_display_refusal";
+    let Some(desk) = client_tests::Desk::open_otalk(name) else { return };
+    client_tests::select_copy_test_pane(&desk);
+    drawn(&desk.window, |_| ());
+    let id = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap().block_id).unwrap());
+    let copy = || request(&desk, json!({"intent":"RunRexActionIntent","action":"pane.copy_id"}));
+    let Outcome::Actions { results } = copy().unwrap() else { panic!("expected one result") };
+    assert_eq!(results, [json!(id)]);
+    let (sent, pasted) = std::sync::mpsc::channel();
+    clipboard::paste_item(move |item| sent.send(item.and_then(|i| i.text())).unwrap());
+    assert_eq!(pasted.recv_timeout(Duration::from_secs(5)).unwrap(), Some(id));
+    clipboard::headless_refuse(true);
+    let refusal = copy();
+    clipboard::headless_refuse(false);
+    assert_eq!(refusal.unwrap_err(), "The display did not accept the copy.");
+}
+
+#[test]
 fn an_action_batch_waits_for_each_real_sidebar_change_and_stops_at_the_first_failure() {
     let Some(desk) = crate::ui::client_tests::Desk::open("ui::automation::tests::an_action_batch_waits_for_each_real_sidebar_change_and_stops_at_the_first_failure") else { return };
     let shown = || olo_kit::lint::drawn(&desk.window, |cx| cx.update_main_view(|view: &mut RexWindow, _| !view.side_pane.collapsed()).unwrap());

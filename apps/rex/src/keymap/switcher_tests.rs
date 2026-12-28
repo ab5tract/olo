@@ -21,8 +21,13 @@ fn rows(scope: Scope) -> Vec<Row> {
     let view = session();
     let mut rows = Vec::new();
     for host in ["local", "shared"] {
-        add_session(&mut rows, scope, host, host, &view, &view.label, |key| {
-            Some(("Logs".into(), if key.block_id == "b" { "tail" } else { "watch" }.into(), (key.block_id == "c").then_some(AgentActivity::Working)))
+        add_session(&mut rows, scope, host, host, &view, &view.label, |key, _, _| {
+            Some(PaneInfo {
+                name: "Logs".into(),
+                program: if key.block_id == "b" { "tail" } else { "watch" }.into(),
+                activity: (key.block_id == "c").then_some(AgentActivity::Working),
+                reports: Vec::new(),
+            })
         });
     }
     rows
@@ -49,6 +54,18 @@ fn a_process_match_identifies_one_exact_host_session_tab_and_pane() {
         assert!(!address.exists(&next));
         assert!(!rows.iter().any(|r| r.matches("stopped")));
     }
+}
+
+#[test]
+fn only_view_activity_opens_the_activity_section_of_combined_search() {
+    for (id, section) in [("pane.go_to", Section::All), ("session.switch", Section::Sessions), ("pane.view_activity", Section::Activity), ("app.view_activity", Section::Activity)] {
+        let provider = crate::keymap::action_spec(id).unwrap().provider;
+        let scope = Scope::new(provider, true).unwrap();
+        assert_eq!(scope, Scope::Combined);
+        assert_eq!(scope.initial_section(provider), section);
+    }
+    assert!(Scope::new("app.view_activity", false).is_err());
+    assert!(Scope::new("client.sidebar.activity.toggle", true).is_err());
 }
 
 #[test]
@@ -104,4 +121,53 @@ fn control_digits_switch_sections_without_taking_command_or_composed_input() {
         event.keystroke.composing = true;
         assert_eq!(Section::shortcut(&event, false), None);
     }
+}
+
+#[test]
+fn go_to_anything_finds_each_report_in_one_pane_without_searching_message_bodies() {
+    use crate::hub::{BlockRuntime, HostRuntime, RexHub};
+    use olo_rex_client::{ProgramStatusRecord, SessionSummary};
+    let hub = RexHub::test_offline(|_| {});
+    let (ctrl, _wire) = hub.rt.block_on(hub.test_requests_at(Some(31)));
+    let mut host = HostRuntime::test_connected("shared", HashMap::from([("s".into(), session())]));
+    host.session_summaries.push(SessionSummary { session_id: "s".into(), label: "Build".into() });
+    host.control = Some(ctrl);
+    let mut state = hub.state.lock().unwrap();
+    state.hosts.insert("shared".into(), host);
+    let key = BlockKey { host_key: "shared".into(), session_id: "s".into(), block_id: "b".into() };
+    let mut block = BlockRuntime::new(40, 10, &state.active_theme());
+    block.program_statuses = [("lint", "Checking", "working", 40), ("deploy", "Publishing", "blocked", 41)]
+        .map(|(id, title, status, pid)| ProgramStatusRecord {
+            id: Some(id.into()),
+            state: status.into(),
+            app: Some("Buildbot".into()),
+            title: Some(title.into()),
+            owner: Some(olo_rex_client::ProcessOwner { pid, name: "worker".into() }),
+            msg: Some("Internal message".into()),
+            ..Default::default()
+        })
+        .into();
+    state.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
+    let items = snapshot(&state, Scope::Combined).rows;
+    assert_eq!(items.iter().filter(|r| Section::Panes.accepts(r)).count(), 2);
+    assert_eq!(items.iter().filter(|r| Section::Activity.accepts(r)).count(), 2);
+    for query in ["buildbot checking", "publishing shared", "worker 41"] {
+        let mut hits = items.iter().filter(|r| r.matches(query));
+        let row = hits.next().unwrap();
+        assert_eq!(row.address.pane.as_deref(), Some("b"));
+        assert_eq!(row.address.tab.as_deref(), Some("w"));
+        assert!(hits.next().is_none());
+    }
+    let chosen = items.iter().find(|r| r.matches("checking")).unwrap();
+    let other = items.iter().find(|r| r.matches("publishing")).unwrap();
+    assert!(chosen.report_current(&state));
+    state.blocks[&key].lock().unwrap().program_statuses[0].owner.as_mut().unwrap().pid += 10;
+    assert!(!chosen.report_current(&state));
+    assert!(other.report_current(&state));
+    let mut replacement = BlockRuntime::new(40, 10, &state.active_theme());
+    replacement.program_statuses = state.blocks[&key].lock().unwrap().program_statuses.clone();
+    state.blocks.insert(key, Arc::new(Mutex::new(replacement)));
+    assert!(!other.report_current(&state));
+    assert!(!items.iter().any(|r| r.matches("internal")));
+    assert!(!snapshot(&state, Scope::Panes).rows.iter().any(|r| r.matches("buildbot")));
 }
