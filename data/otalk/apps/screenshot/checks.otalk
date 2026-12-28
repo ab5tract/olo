@@ -46,6 +46,7 @@ check screenshot.save "Keep a typed name when changing format and remember the f
 check screenshot.preview "Keep the preview and actions beside the current settings in a tile." {
     resize(840, 560)
     expect screen.has("Last screenshot")
+    expect !screen.has("missing-name")
     fill("Name", with: "Overview")
     resize(330, 207)
     expect screen.has("Last screenshot")
@@ -55,4 +56,26 @@ check screenshot.preview "Keep the preview and actions beside the current settin
     resize(1260, 204)
     expect screen.has("Last screenshot")
     expect screen.has("Screenshot actions")
+}
+
+check screenshot.save "Explain a name that is too long with the WebP extension." {
+    given filename = "a".repeated(times: 251)
+    given format = 4
+    given nameIssue = "long"
+    resize(330, 207)
+    expect screen.checked("WebP image")
+    expect screen.has("long-name")
+    expect !screen.has("invalid-name")
+}
+
+check screenshot.save "Explain control characters without repeating the name." {
+    given filename = "New\nshot"
+    given nameIssue = "control"
+    expect screen.text("control-name") == "Use a single line of printable text."
+}
+
+check screenshot.save "Ask for a name if the suggestion was cleared." {
+    given proposal = "screenshot1"
+    given nameIssue = "empty"
+    expect screen.has("missing-name")
 }

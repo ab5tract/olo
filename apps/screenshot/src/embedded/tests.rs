@@ -148,3 +148,31 @@ fn a_pending_form_holds_the_capture_buttons_and_menu() {
     });
     w.close();
 }
+
+#[test]
+fn a_format_change_reports_only_the_new_name_issue() {
+    let mut shot = CaptureSession::empty();
+    let typed = format!("Private{}", "x".repeat(244));
+    assert_eq!(typed.len(), 251);
+    assert!(shot.configure_name(&typed, 0));
+    assert_eq!(shot.name_issue, None);
+    assert!(shot.configure_name(&typed, 4));
+    assert_eq!(shot.name_issue, Some(work::NameIssue::Long));
+    assert!(!shot.configure_name(&typed, 3));
+    assert!(!shot.configure_name(&format!("{typed}x"), 3));
+    let report: serde_json::Value = serde_json::from_str(&shot.report().0).unwrap();
+    assert_eq!(report["nameIssue"], "long");
+    assert!(!report.to_string().contains("Private"));
+    assert!(shot.configure_name(&typed, 0));
+    assert_eq!(shot.name, typed);
+    assert_eq!(shot.name_issue, None);
+    let report: serde_json::Value = serde_json::from_str(&shot.report().0).unwrap();
+    assert!(report["nameIssue"].is_null());
+    assert!(!report.to_string().contains("Private"));
+    assert!(!shot.configure_name(&typed, -1));
+    assert!(!shot.valid_format);
+    assert!(shot.configure_name("A\tB", 0));
+    assert_eq!(shot.name_issue, Some(work::NameIssue::Control));
+    assert!(shot.configure_name("  ", 0));
+    assert_eq!(shot.name_issue, Some(work::NameIssue::Empty));
+}

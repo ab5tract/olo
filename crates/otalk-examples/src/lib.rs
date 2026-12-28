@@ -46,9 +46,7 @@ macro_rules! standalone {
                 $($id => package!($id, "app.otalk", "checks.otalk", "spec.md" $(, $($extra),+)?),)+
                 _ => anyhow::bail!("Choose a demo from {}.", DEMOS.join(", ")),
             };
-            let m = &package.manifest;
-            ensure!(m.id == id && m.dependencies.is_empty() && m.access.is_empty() && m.operations.is_empty(), "Check the standalone manifest for {id}.");
-            Ok(package)
+            checked_demo(id, package)
         }
     };
 }
@@ -63,6 +61,29 @@ standalone!(
         "treasures.otalk", "assets/sir-samwise.png",
     ],
 );
+
+fn checked_demo(id: &str, package: Package) -> Result<Package> {
+    let m = &package.manifest;
+    ensure!(m.id == id && m.dependencies.is_empty() && m.access.is_empty() && m.operations.is_empty(), "Check the standalone manifest for {id}.");
+    Ok(package)
+}
+
+/// Compare the complete installed base to the release shipped for its version.
+/// The desktop decides which demos may host a native component.
+pub fn matches_demo_base(id: &str, base: &Package) -> Result<bool> {
+    if base.manifest.id != id || !DEMOS.contains(&id) {
+        return Ok(false);
+    }
+    let archived = match (id, base.manifest.version) {
+        ("activity", 1) => package!(@from "../history/activity-v1", "app.otalk", "checks.otalk", "spec.md"),
+        ("calculator", 1) => package!(@from "../history/calculator-v1", "app.otalk", "checks.otalk", "spec.md"),
+        ("diskusage", 1) => package!(@from "../history/diskusage-v1", "app.otalk", "checks.otalk", "spec.md"),
+        ("screenshot", 1) => package!(@from "../history/screenshot-v1", "app.otalk", "checks.otalk", "spec.md"),
+        ("tracker", 1) => package!(@from "../history/tracker-v1", "app.otalk", "checks.otalk", "spec.md"),
+        _ => return Ok(*base == demo(id)?),
+    };
+    Ok(*base == checked_demo(id, archived)?)
+}
 
 /// The samples command exports both the shared profile and the standalone demos.
 pub fn samples() -> Result<Vec<Package>> {

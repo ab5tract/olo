@@ -9,7 +9,7 @@ app Tracker {
         effect "New windows use the {n} view."
     }
 
-    state layout = Layout(mode: initialView)
+    state layout = Layout(mode: initialView, navigator: initialNavigator(initialView))
 
     view for lines tracker.view, tracker.navigator {
         FolderView(mode: layout.mode, navigator: layout.navigator, id: "folder",
@@ -18,6 +18,10 @@ app Tracker {
 }
 
 record Layout { mode: Text, navigator: Bool = true }
+
+// @id initial-navigator
+fn initialNavigator(mode: Text) -> Bool for line tracker.navigator { true }
+// @end
 
 fn changed(current: Layout, event: Text) -> Layout for lines tracker.view, tracker.navigator {
     match event {

@@ -8,13 +8,20 @@ app Activity {
     state back: List<Text> = []
     state forward: List<Text> = []
 
+    // @id page-order
+    fn pageOrder() -> List<Text> for line activity.pages { [] }
+    // @end
+
     fn sections() -> List<Text> for line activity.pages {
-        [
+        let pages = [
             "Overview", "Processes", "Supervisor",
             "CPU", "Memory", "Disks", "Network", "GPU",
             "Displays", "Inputs", "AI", "Sensors",
             "System", "Graphs"
         ]
+        let first = pageOrder()
+        if first.count == 0 { return pages }
+        (first.filter(name => pages.contains(name)) + pages).unique()
     }
 
     action choose(next: Text) for lines activity.pages, activity.history {

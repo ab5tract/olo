@@ -184,6 +184,7 @@ pub struct CaptureSession {
     pending_form: bool,
     valid_delay: bool,
     valid_format: bool,
+    name_issue: Option<work::NameIssue>,
     name: String,
     proposal: String,
     folder: Option<Folder>,
@@ -243,6 +244,7 @@ impl CaptureSession {
             pending_form: false,
             valid_delay: false,
             valid_format: false,
+            name_issue: Some(work::NameIssue::Empty),
             name: String::new(),
             proposal: String::new(),
             folder: None,
@@ -275,16 +277,25 @@ impl CaptureSession {
         self.settings.pointer = pointer;
         self.valid_delay = (0..=60).contains(&delay);
         self.settings.delay = delay.clamp(0, 60) as u32;
+        if self.configure_name(name, format) {
+            self.changed(cx);
+        } else if was != self.allowed() {
+            self.controls(cx);
+        }
+    }
+
+    // Changing the extension can put a name over the byte limit.
+    // Report the issue when it changes. The field keeps the user's edit.
+    fn configure_name(&mut self, name: &str, format: i64) -> bool {
         let format = usize::try_from(format).ok().and_then(|i| Format::ALL.get(i)).copied();
         self.valid_format = format.is_some();
         self.settings.format = format.unwrap_or(Format::Png);
+        let issue = work::leaf(name, self.settings.format).err();
         self.name.clear();
-        if name.len() <= 255 {
+        if issue.is_none() {
             self.name.push_str(name);
         }
-        if was != self.allowed() {
-            self.controls(cx);
-        }
+        std::mem::replace(&mut self.name_issue, issue) != issue
     }
 
     /// A field can already show an edit that the host hasn't applied.
@@ -302,7 +313,7 @@ impl CaptureSession {
     fn allowed(&self) -> Allowed {
         let idle = !self.busy && !self.pending_form;
         let copy = idle && self.picture.is_some();
-        let save = copy && self.folder.is_some() && self.valid_format && work::leaf(&self.name, self.settings.format).is_some();
+        let save = copy && self.folder.is_some() && self.valid_format && work::leaf(&self.name, self.settings.format).is_ok();
         Allowed { idle, copy, save, capture: idle && self.valid_delay }
     }
 
@@ -363,14 +374,18 @@ impl CaptureSession {
         });
     }
 
-    fn changed(&self, cx: &mut Cx<Self>) {
-        self.controls(cx);
+    fn report(&self) -> CaptureChanged {
         let (width, height) = self.picture.as_ref().map(|p| p.image.dimensions()).unwrap_or_default();
         let state = serde_json::json!({
-            "filename": self.proposal, "busy": self.busy, "status": self.status, "loaded": self.picture.is_some(),
+            "filename": self.proposal, "nameIssue": self.name_issue, "busy": self.busy, "status": self.status, "loaded": self.picture.is_some(),
             "width": width, "height": height, "saved": self.saved, "recorded": self.recorded
         });
-        cx.emit(CaptureChanged(state.to_string()));
+        CaptureChanged(state.to_string())
+    }
+
+    fn changed(&self, cx: &mut Cx<Self>) {
+        self.controls(cx);
+        cx.emit(self.report());
         cx.invalidate();
     }
 

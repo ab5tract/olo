@@ -30,7 +30,7 @@ fn foundation(id: &str, base: &otalk_package::Package) -> Result<Foundation> {
         "calculator" => Foundation::Calculator,
         _ => return Ok(Foundation::None),
     };
-    Ok(if *base == otalk_examples::demo(id)? { kind } else { Foundation::None })
+    Ok(if otalk_examples::matches_demo_base(id, base)? { kind } else { Foundation::None })
 }
 
 pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
@@ -218,6 +218,23 @@ mod tests {
             base.files.get_mut("app.otalk").unwrap().push(b' ');
             assert!(foundation(id, &base)? == Foundation::None);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn installed_native_demos_keep_their_own_components_after_an_upgrade() -> Result<()> {
+        let history = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/otalk-examples/history");
+        for (id, expected) in
+            [("activity", Foundation::Activity), ("calculator", Foundation::Calculator), ("diskusage", Foundation::Storage), ("screenshot", Foundation::Capture), ("tracker", Foundation::Files)]
+        {
+            let prior = otalk_package::Package::open(history.join(format!("{id}-v1")))?;
+            for mut base in [prior, otalk_examples::demo(id)?] {
+                assert!(foundation(id, &base)? == expected);
+                base.files.get_mut("catalogs/en.json").unwrap().push(b' ');
+                assert!(foundation(id, &base)? == Foundation::None);
+            }
+        }
+        assert!(foundation("fieldbook", &otalk_examples::demo("fieldbook")?)? == Foundation::None);
         Ok(())
     }
 

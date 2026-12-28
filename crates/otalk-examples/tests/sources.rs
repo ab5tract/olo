@@ -32,8 +32,16 @@ fn verify(package: &Package, layers: &[Layer], options: &Options) -> Result<Arc<
 fn packed_apps_match_the_editable_sources() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/otalk/apps");
     let temp = tempfile::tempdir()?;
+    let mut editable = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(&root)? {
+        let path = entry?.path();
+        if path.join("manifest.json").is_file() {
+            editable.insert(path);
+        }
+    }
     for package in samples()? {
         let id = &package.manifest.id;
+        assert!(editable.remove(&root.join(id)), "Missing or duplicate editable app {id}.");
         let disk = Package::open(root.join(id))?;
         // A failed assertion must not print the contents of a photograph.
         assert_eq!(disk.manifest, package.manifest);
@@ -50,6 +58,7 @@ fn packed_apps_match_the_editable_sources() -> Result<()> {
         package.pack(&path)?;
         assert!(Package::open(&path)? == disk, "Packing changed the {id} package.");
     }
+    assert!(editable.is_empty(), "The executable omits {editable:?}.");
     Ok(())
 }
 
@@ -68,6 +77,64 @@ fn standalone_demos_run_without_dependencies_or_requests() -> Result<()> {
         let view = runtime.render(720., 560.)?;
         assert!(view.walk().count() > 1 || view.nodes.first().is_some_and(|n| matches!(n.kind.as_str(), "FolderView" | "ActivityBrowser")), "{id}");
     }
+    Ok(())
+}
+
+#[test]
+fn activity_page_priorities_keep_the_other_sections_and_window_history() -> Result<()> {
+    use otalk_runtime::Runtime;
+
+    fn browser(app: &mut Runtime, page: &str, order: &[&str]) -> Result<u64> {
+        let view = app.render(900., 620.)?;
+        let pane = view.walk().find(|n| n.key == "browser").context("Missing Activity browser")?;
+        assert_eq!(pane.props["section"], page);
+        assert_eq!(pane.props["sections"], serde_json::json!(order));
+        Ok(pane.callbacks["change"])
+    }
+
+    let activity = demo("activity")?;
+    let base = Arc::new(activity.effective(&[])?.compile(&[])?);
+    let layer = Layer::parse(
+        r#"// @layer {"id":"priority","name":"Priority pages","app":"activity","origin":"local","version":1,"host":[1,1],"base":[2,2]}
+// @replace page-order
+fn pageOrder() -> List<Text> for line activity.pages {
+    ["Graphs", "Unknown", "Graphs", "Memory"]
+}
+"#,
+    )?;
+    let reordered = verify(&activity, &[layer], &Options::default())?;
+    let normal = ["Overview", "Processes", "Supervisor", "CPU", "Memory", "Disks", "Network", "GPU", "Displays", "Inputs", "AI", "Sensors", "System", "Graphs"];
+    let priority = ["Graphs", "Memory", "Overview", "Processes", "Supervisor", "CPU", "Disks", "Network", "GPU", "Displays", "Inputs", "AI", "Sensors", "System"];
+
+    let mut app = Runtime::new(base.clone())?;
+    app.open()?;
+    let change = browser(&mut app, "Overview", &normal)?;
+    app.invoke(change, &["Processes".into()])?;
+    let change = browser(&mut app, "Processes", &normal)?;
+    app.invoke(change, &["Graphs".into()])?;
+    for down in [true, false] {
+        app.key("Alt+Left", down)?;
+    }
+
+    let mut edited = Runtime::new(reordered)?;
+    edited.transfer_window(&app)?;
+    assert_eq!(edited.state(), app.state());
+    browser(&mut edited, "Processes", &priority)?;
+    for down in [true, false] {
+        edited.key("Alt+Right", down)?;
+    }
+    let change = browser(&mut edited, "Graphs", &priority)?;
+    edited.invoke(change, &["CPU".into()])?;
+    browser(&mut edited, "CPU", &priority)?;
+
+    let mut restored = Runtime::new(base)?;
+    restored.restore_window(&edited.window_state())?;
+    assert_eq!(restored.state(), edited.state());
+    browser(&mut restored, "CPU", &normal)?;
+    for down in [true, false] {
+        restored.key("Alt+Left", down)?;
+    }
+    browser(&mut restored, "Graphs", &normal)?;
     Ok(())
 }
 

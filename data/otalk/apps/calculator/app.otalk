@@ -23,6 +23,9 @@ app Calculator {
         result = !expression.is_empty
     }
     on close for line calculator.display { remember() }
+    on updated for line calculator.history {
+        if recall >= 0 { recall = history.index_of(expression) ?? -1 }
+    }
 
     on key(k) for lines calculator.keys, calculator.history, calculator.errors {
         if k.ctrl || k.alt || k.super || k.shift { return }
@@ -47,6 +50,13 @@ app Calculator {
             Line()
             Button("Radians", id: "radians", selected: !degrees, press: () => angle(false))
             Button("Degrees", id: "degrees", selected: degrees, press: () => angle(true))
+            if !extras.is_empty {
+                Line()
+                for command in extras {
+                    Button(command.label, id: "result-{command.id}", disabled: !result || worked.is_empty,
+                        press: () => applyToResult(command.suffix)) for line calculator.keys
+                }
+            }
         }
         Panel {
             let previous = if !problem.is_empty { expression } else if result && !worked.is_empty { "{worked} =" } else { "" }
@@ -62,6 +72,21 @@ app Calculator {
 
 enum Mode { basic, scientific, compact }
 record Display { text: Text = "", worked: Text = "" }
+
+record ResultCommand { id: Text, label: Text, suffix: Text }
+
+// @id result-commands
+fn resultCommands() -> List<ResultCommand> for line calculator.keys { [] }
+// @end
+
+// DeskCalc already uses five buttons and two separators out of 32 app items.
+let extras = resultCommands().take(25)
+
+action applyToResult(suffix: Text) for line calculator.keys {
+    if !result || worked.is_empty { return }
+    expression = "({expression}){suffix}"
+    evaluate()
+}
 
 view keys() for lines calculator.keys, calculator.modes {
     Keypad(columns: 5, id: "keys", name: "Keypad") {

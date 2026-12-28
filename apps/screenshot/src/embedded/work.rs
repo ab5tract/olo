@@ -147,13 +147,35 @@ pub(super) fn folder_file() -> PathBuf {
     olo_xdg::config_dir().join("otalk-screenshot-folder.json")
 }
 
-pub(super) fn leaf(name: &str, format: Format) -> Option<String> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum NameIssue {
+    Empty,
+    Invalid,
+    Control,
+    Long,
+}
+
+pub(super) fn leaf(name: &str, format: Format) -> std::result::Result<String, NameIssue> {
+    // Check both the form's input and the name after replacing its extension.
+    if name.len() > 255 {
+        return Err(NameIssue::Long);
+    }
     let name = name.trim();
-    if name.is_empty() || name.starts_with('.') || name.contains('/') || name.contains(char::is_control) || name.len() > 255 {
-        return None;
+    if name.is_empty() {
+        return Err(NameIssue::Empty);
+    }
+    if name.starts_with('.') || name.contains('/') {
+        return Err(NameIssue::Invalid);
+    }
+    if name.contains(char::is_control) {
+        return Err(NameIssue::Control);
     }
     let result = capture::file_name(name, format);
-    (result.len() <= 255).then_some(result)
+    if result.len() > 255 {
+        return Err(NameIssue::Long);
+    }
+    Ok(result)
 }
 
 pub(super) struct Destination {
@@ -164,7 +186,7 @@ pub(super) struct Destination {
 
 impl Destination {
     pub fn open(folder: Folder, name: &str, format: Format) -> Result<Self> {
-        let name = leaf(name, format).ok_or("Enter a file name without a folder.")?;
+        let name = leaf(name, format).map_err(|_| "Enter a file name without a folder.")?;
         let entry = Entry::leaf(&folder.path, name.as_ref()).map_err(|_| SAVE)?;
         if Self::folder_changed(&entry, &folder)? {
             return Err("Choose the folder again. It has changed.");
@@ -459,9 +481,49 @@ mod tests {
     }
 
     #[test]
+    fn the_filename_limit_counts_utf8_and_the_actual_image_extension() {
+        for format in Format::ALL {
+            let count = 255 - 1 - format.extension().len();
+            let stem = "x".repeat(count);
+            assert_eq!(leaf(&stem, format).unwrap(), format!("{stem}.{}", format.extension()));
+            assert_eq!(leaf(&format!("{stem}x"), format), Err(NameIssue::Long));
+        }
+        let name = format!("{}ab", "鳥".repeat(83));
+        assert_eq!(leaf(&name, Format::Png).unwrap().len(), 255);
+        assert_eq!(leaf(&"鳥".repeat(84), Format::Png), Err(NameIssue::Long));
+        assert_eq!(leaf(&"🦆".repeat(63), Format::Png), Err(NameIssue::Long));
+    }
+
+    #[test]
+    fn switching_format_replaces_the_extension_before_checking_the_limit() {
+        let stem = "x".repeat(251);
+        let input = format!("{stem}.JPG");
+        assert_eq!(leaf(&input, Format::Png).unwrap(), format!("{stem}.png"));
+        assert_eq!(leaf(&input, Format::WebP), Err(NameIssue::Long));
+        assert_eq!(leaf(&input, Format::Tiff), Err(NameIssue::Long));
+        assert_eq!(leaf(&input, Format::Jpeg).unwrap(), format!("{stem}.jpg"));
+        assert_eq!(leaf(&format!("{stem}.jpeg"), Format::Png), Err(NameIssue::Long));
+        assert_eq!(leaf("  Snow.jpeg  ", Format::WebP).unwrap(), "Snow.webp");
+        assert_eq!(leaf("Snow.notes", Format::Bmp).unwrap(), "Snow.notes.bmp");
+    }
+
+    #[test]
+    fn filename_errors_distinguish_empty_names_paths_and_control_characters() {
+        for input in ["", " ", "\t\n"] {
+            assert_eq!(leaf(input, Format::Png), Err(NameIssue::Empty));
+        }
+        for input in [".", " .. ", ".draft", "north/south"] {
+            assert_eq!(leaf(input, Format::Png), Err(NameIssue::Invalid));
+        }
+        for input in ["A\0B", "A\nB", "A\tB", "A\u{7f}B"] {
+            assert_eq!(leaf(input, Format::Png), Err(NameIssue::Control));
+        }
+    }
+
+    #[test]
     fn a_filename_cannot_pick_another_folder_and_close_aborts_an_unstarted_save() {
         for name in ["", " ", ".", "..", "/", "../here", "/absolute", "a/b", "a\0b", "a\nb", ".hidden", &"x".repeat(252)] {
-            assert!(leaf(name, Format::Png).is_none(), "{name:?}");
+            assert!(leaf(name, Format::Png).is_err(), "{name:?}");
         }
         assert_eq!(leaf("café123.JPG", Format::WebP).unwrap(), "café123.webp");
         let dir = crate::test_dir::new("otalk-closed-");

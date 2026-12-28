@@ -30,6 +30,7 @@ check diskusage.explore "Keep navigation and the list visible in a subfolder." {
 
 check diskusage.details "Toggle the Collector without leaving the scan." {
     given stage = "ready"
+    given collector = true
     expect screen.checked("Collector")
     click("Collector")
     expect !screen.checked("Collector")

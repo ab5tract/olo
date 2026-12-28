@@ -6,7 +6,7 @@ app DiskUsage {
 
     state stage = "volumes"
     state pending = ""
-    state collector = true
+    state collector = initialCollector()
 
     on updated for line diskusage.measure {
         pending = ""
@@ -35,6 +35,10 @@ app DiskUsage {
         }
     }
 }
+
+// @id initial-collector
+fn initialCollector() -> Bool for line diskusage.details { true }
+// @end
 
 fn inside() -> Bool for line diskusage.explore {
     stage == "scanning-inside" || stage == "ready-inside"
