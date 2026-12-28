@@ -101,17 +101,70 @@ fn a_short_preview_centres_the_thumbnail_and_dimensions_side_by_side() {
 }
 
 #[test]
+fn the_preview_reports_its_own_resize_and_keeps_the_last_thumbnail() {
+    let _lint = olo_kit::lint::Lint::new();
+    let w = olo_kit::open_window(olo_kit::WindowOptions::new("Preview", 360., 210.), |_| CaptureSession::empty());
+    let image = || {
+        let nodes = olo_kit::lint::drawn(&w, |cx| olo_kit::agent::tree(cx).nodes);
+        let mut images = nodes.into_iter().filter(|n| n.role == "Image" && !n.offscreen);
+        let image = images.next().unwrap();
+        assert!(images.next().is_none());
+        image
+    };
+    let empty = image();
+    assert!(!empty.busy);
+    let wanted = olo_kit::lint::drawn(&w, |cx| {
+        cx.update_main_view(|s: &mut CaptureSession, cx| {
+            let source = Arc::new(Picture { image: image::RgbaImage::new(640, 400), png: vec![] });
+            let old = preview_of(&source.image, 480, 300).unwrap();
+            let shown = (1, (480, 300));
+            let size = preview_fit(s.room, cx.scale_factor(), source.image.dimensions(), "640 × 400 px").unwrap().size;
+            let wanted = (1, size);
+            s.picture = Some(source);
+            s.taken = 1;
+            s.preview = Some((shown, old.clone()));
+            // Hold the worker reply until the intermediate frame is visible.
+            assert_eq!(s.previews.want(wanted, Some(shown)), Some(wanted));
+            let (key, retained) = s.image(size, cx).unwrap();
+            assert!(Arc::ptr_eq(&old, &retained));
+            assert_eq!(s.preview_look(Some(key)), PreviewLook::Resizing { shown, wanted });
+            s.set_preview_name("Letztes Bildschirmfoto", cx);
+            wanted
+        })
+        .unwrap()
+    });
+    let resizing = image();
+    assert_eq!(resizing.name.as_deref(), Some("Letztes Bildschirmfoto"));
+    assert_eq!((resizing.width, resizing.height), (empty.width, empty.height));
+    assert!(resizing.busy);
+    olo_kit::lint::drawn(&w, move |cx| {
+        cx.update_main_view(|s: &mut CaptureSession, cx| {
+            let (_, (width, height)) = wanted;
+            let ready = preview_of(&s.picture.as_ref().unwrap().image, width, height).unwrap();
+            s.message(CaptureMessage(Event::Preview(wanted, Some(ready))), cx);
+            s.set_preview_name(" ", cx);
+            assert_eq!(s.preview_look(s.preview.as_ref().map(|p| p.0)), PreviewLook::Image(wanted));
+        })
+        .unwrap();
+    });
+    let ready = image();
+    assert!(!ready.busy);
+    assert_eq!(ready.name, empty.name);
+    w.close();
+}
+
+#[test]
 fn a_capture_replaces_the_drawing_before_the_preview_is_ready() {
     let _lint = olo_kit::lint::Lint::new();
     let w = olo_kit::open_window(olo_kit::WindowOptions::new("Preview", 360., 210.), |_| CaptureSession::empty());
     olo_kit::lint::drawn(&w, |cx| {
         cx.update_main_view(|s: &mut CaptureSession, cx| {
-            assert_eq!(s.caption(), "No screenshot yet");
+            assert_eq!(s.caption(), olo_kit::words::tr("No screenshot yet"));
             assert_eq!(s.preview_look(None), PreviewLook::Empty);
             s.begin("Taking a screenshot…");
             s.pending = Some(Pending::First(Settings::default()));
             s.answer(s.serial, false, cx);
-            assert_eq!(s.caption(), "Cancelled");
+            assert_eq!(s.caption(), olo_kit::words::tr("Cancelled"));
             assert!(!s.failed && !s.approved);
             assert_eq!(s.preview_look(None), PreviewLook::Empty);
 
@@ -135,10 +188,19 @@ fn a_capture_replaces_the_drawing_before_the_preview_is_ready() {
             assert!(!s.failed);
             s.pending = Some(Pending::Countdown(Settings::default()));
             s.answer(s.serial, false, cx);
-            assert_eq!(s.caption(), "Cancelled");
+            assert_eq!(s.caption(), olo_kit::words::tr("Cancelled"));
             assert!(!s.failed);
             assert!(Arc::ptr_eq(&s.image(key.1, cx).unwrap().1, &image));
             assert!(Arc::ptr_eq(s.picture.as_ref().unwrap(), &source));
+
+            // The previous worker can finish before the new picture has
+            // asked for its first thumbnail.
+            let late = (s.taken, (4, 2));
+            assert_eq!(s.previews.want(late, Some(key)), Some(late));
+            s.message(CaptureMessage(Event::Taken(Ok(source.clone()))), cx);
+            s.message(CaptureMessage(Event::Preview(late, preview_of(&source.image, 4, 2))), cx);
+            assert!(s.preview.is_none() && !s.previews.making);
+            assert_eq!(s.preview_look(None), PreviewLook::Pending);
         })
         .unwrap();
     });

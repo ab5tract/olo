@@ -159,17 +159,22 @@ impl Platform {
                     }
                 }
             }
-            Session::Capture(p) => p.session.update(cx, |p, cx| {
-                p.configure(
-                    n.flag("window"),
-                    n.flag("border"),
-                    n.flag("pointer"),
-                    n.props.get("delay").and_then(Value::as_i64).unwrap_or(0),
-                    n.string("filename"),
-                    n.props.get("format").and_then(Value::as_i64).unwrap_or(0),
-                    cx,
-                )
-            }),
+            Session::Capture(parts) => {
+                let name = view.walk().find(|c| c.kind == "CaptureDestination").map_or("", |c| c.string("name"));
+                parts.set_folder_name(name, cx);
+                parts.session.update(cx, |p, cx| {
+                    p.set_preview_name(n.string("name"), cx);
+                    p.configure(
+                        n.flag("window"),
+                        n.flag("border"),
+                        n.flag("pointer"),
+                        n.props.get("delay").and_then(Value::as_i64).unwrap_or(0),
+                        n.string("filename"),
+                        n.props.get("format").and_then(Value::as_i64).unwrap_or(0),
+                        cx,
+                    )
+                })
+            }
         }
     }
 
@@ -191,8 +196,7 @@ impl Platform {
             (Some(Session::Capture(p)), "CaptureActions") => return p.actions(),
             _ => return div().flex().items_center().justify_center().child(StringView::new("Open this component in its installed desktop app.").lines(3)),
         };
-        let wrapper = div().flex().flex_col().flex_1().min_h_0().min_w_0().overflow_hidden().child(body);
-        if n.kind == "CapturePreview" { wrapper.agent("Image", n.string("name").to_owned()) } else { wrapper }
+        div().flex().flex_col().flex_1().min_h_0().min_w_0().overflow_hidden().child(body)
     }
 
     pub(crate) fn menus(&self, cx: &WindowCx) -> Vec<Menu> {

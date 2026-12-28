@@ -12749,3 +12749,14 @@ Enable OTalk
 New App…
 With the OTalk pilot installed, you can run its apps and choose New App… from the Deskbar menu.
 Close all OTalk windows before turning off OTalk.
+Copied to the clipboard
+Couldn’t read recording settings.
+Couldn’t start the recorder.
+No screenshot yet
+Reading recording settings…
+Recording finished
+Recording…
+Saved and copied to the clipboard
+Saved. Couldn’t copy to the clipboard.
+Take a screenshot first.
+Taking a screenshot…

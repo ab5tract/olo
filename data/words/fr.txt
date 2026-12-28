@@ -38620,3 +38620,36 @@ Avec la version pilote d’OTalk installée, vous pouvez lancer ses apps et choi
 
 Close all OTalk windows before turning off OTalk.
 Fermez toutes les fenêtres d’OTalk avant de le désactiver.
+
+Copied to the clipboard
+Copié dans le presse-papiers
+
+Couldn’t read recording settings.
+Impossible de lire les réglages d’enregistrement.
+
+Couldn’t start the recorder.
+Impossible de démarrer l’enregistrement.
+
+No screenshot yet
+Aucune capture pour le moment
+
+Reading recording settings…
+Lecture des réglages d’enregistrement…
+
+Recording finished
+Enregistrement terminé
+
+Recording…
+Enregistrement en cours…
+
+Saved and copied to the clipboard
+Enregistré et copié dans le presse-papiers
+
+Saved. Couldn’t copy to the clipboard.
+Enregistré. Impossible de copier dans le presse-papiers.
+
+Take a screenshot first.
+Faites d’abord une capture d’écran.
+
+Taking a screenshot…
+Capture de l’écran…

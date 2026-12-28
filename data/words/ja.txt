@@ -38250,3 +38250,36 @@ OTalk の試験版をインストールすると、OTalk アプリを実行で�
 
 Close all OTalk windows before turning off OTalk.
 OTalk を無効にする前に、OTalk の全ウィンドウを閉じてください。
+
+Copied to the clipboard
+クリップボードにコピーしました
+
+Couldn’t read recording settings.
+録画設定を読み込めませんでした。
+
+Couldn’t start the recorder.
+録画を開始できませんでした。
+
+No screenshot yet
+まだスクリーンショットはありません
+
+Reading recording settings…
+録画設定を読み込み中…
+
+Recording finished
+録画が終了しました
+
+Recording…
+録画中…
+
+Saved and copied to the clipboard
+保存してクリップボードにコピーしました
+
+Saved. Couldn’t copy to the clipboard.
+保存しました。クリップボードにコピーできませんでした。
+
+Take a screenshot first.
+先にスクリーンショットを撮影してください。
+
+Taking a screenshot…
+スクリーンショットを撮影中…

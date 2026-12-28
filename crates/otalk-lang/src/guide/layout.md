@@ -7,7 +7,10 @@ and keeps their identities when they move.
 
 Leave out `width` and `height` to let Olo choose the opening size. A
 workspace starts wide enough to put the panes beside each other. A
-single reading and its action fit in a small window. A saved window
+single reading and its action fit in a small window. For a picture
+with settings beside it, put a `Preview` and a `Form` in an even
+`Split`. Olo uses the rows, captions and footer to size the window.
+It leaves room for an inline warning when the form has one. A saved window
 keeps its size through a live change. If you give only one dimension,
 Olo still chooses the other one.
 

@@ -38616,3 +38616,36 @@ Als de pilotversie van OTalk is geïnstalleerd, kunt u de apps starten en in het
 
 Close all OTalk windows before turning off OTalk.
 Sluit alle OTalk-vensters voordat u OTalk uitschakelt.
+
+Copied to the clipboard
+Naar het klembord gekopieerd
+
+Couldn’t read recording settings.
+De opname-instellingen konden niet worden gelezen.
+
+Couldn’t start the recorder.
+De opname kon niet worden gestart.
+
+No screenshot yet
+Nog geen schermafbeelding
+
+Reading recording settings…
+Opname-instellingen lezen…
+
+Recording finished
+Opname voltooid
+
+Recording…
+Bezig met opnemen…
+
+Saved and copied to the clipboard
+Opgeslagen en naar het klembord gekopieerd
+
+Saved. Couldn’t copy to the clipboard.
+Opgeslagen. Kopiëren naar het klembord is mislukt.
+
+Take a screenshot first.
+Maak eerst een schermafbeelding.
+
+Taking a screenshot…
+Schermafbeelding maken…

@@ -226,6 +226,42 @@ class PilotTest(unittest.TestCase):
             self.assertFalse(errors("oldest", dict(line, value="2+10")))
             self.assertTrue(errors("oldest", dict(line, value="1+10")))
 
+    def test_a_preview_border_and_caption_do_not_count_as_a_capture(self):
+        from PIL import Image, ImageDraw
+
+        painted = script("otalk-layouts")["preview_painted"]
+        for scale in (1, 1.25, 1.5, 1.75, 2):
+            window = dict(content=dict(x=45, y=62), frame=dict(x=40, y=36))
+            well = dict(role="Image", x=16, y=16, width=150, height=112)
+            frame = Image.new("RGB", (round(192 * scale), round(184 * scale)), "#1a2b36")
+            drawing = ImageDraw.Draw(frame)
+            box = tuple(round(x * scale) for x in (21, 42, 171, 132))
+            drawing.rectangle(box, outline="white", width=round(scale))
+            drawing.text((round(54 * scale), round(136 * scale)), "2560 × 1600 px")
+            self.assertFalse(painted(frame, window, [well], scale))
+            drawing.rectangle(box, fill="#5395fe")
+            self.assertFalse(painted(frame, window, [dict(well, busy=True)], scale))
+            self.assertTrue(painted(frame, window, [well], scale))
+            self.assertFalse(painted(frame, window, [dict(well, x=110)], scale))
+
+    def test_screenshot_opening_fits_both_the_destination_and_actions(self):
+        fit = script("otalk-layouts")["screenshot_fit_errors"]
+        area = dict(width=676, height=322)
+        folder = dict(role="ComboBox", name="Save in", x=400, y=208, width=260, height=24)
+        names = ("Copy to Clipboard", "Record…", "New Screenshot", "Save")
+        buttons = [dict(folder, role="Button", name=name, x=16 + 160 * i, y=282, width=130) for i, name in enumerate(names)]
+
+        def errors(*items):
+            return list(fit(items, area, lambda s: s))
+
+        self.assertFalse(errors(folder, *buttons))
+        self.assertFalse(errors(dict(folder, y=247), *buttons))
+        self.assertTrue(errors(dict(folder, y=120), *buttons))
+        self.assertTrue(errors(dict(folder, y=270), *buttons))
+        self.assertTrue(errors(folder, dict(buttons[0], y=246), *buttons[1:]))
+        self.assertTrue(errors(folder, *buttons, dict(folder, role="ScrollBar", enabled=True)))
+        self.assertTrue(errors(*buttons))
+
     def test_screenshot_save_tracks_the_name_and_extension_in_both_languages(self):
         layouts = script("otalk-layouts")
         area = dict(width=840, height=560)
@@ -1302,6 +1338,9 @@ else:
             return {"ready": calls[-2] == request}
 
         def wait_for(_, ready, seconds):
+            waiting = dict(surface=1, frame={"width": 1200}, content=review)
+            self.assertFalse(ready(waiting, [dict(role="Image", busy=True)]))
+            self.assertFalse(calls)
             for turn in range(8):
                 window = dict(surface=1 if turn == 0 else 2, frame={"width": 1200}, content=review)
                 nodes = [dict(name="Start" if turn < 2 else "Resume")]

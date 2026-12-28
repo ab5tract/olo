@@ -38250,3 +38250,36 @@ With the OTalk pilot installed, you can run its apps and choose New App… from 
 
 Close all OTalk windows before turning off OTalk.
 停用 OTalk 前，請先關閉所有 OTalk 視窗。
+
+Copied to the clipboard
+已拷貝到剪貼板
+
+Couldn’t read recording settings.
+無法讀取錄影設定。
+
+Couldn’t start the recorder.
+無法開始錄影。
+
+No screenshot yet
+還沒有螢幕截圖
+
+Reading recording settings…
+正在讀取錄影設定…
+
+Recording finished
+錄影已結束
+
+Recording…
+正在錄影…
+
+Saved and copied to the clipboard
+已儲存並拷貝到剪貼板
+
+Saved. Couldn’t copy to the clipboard.
+已儲存。無法拷貝到剪貼板。
+
+Take a screenshot first.
+請先擷取螢幕畫面。
+
+Taking a screenshot…
+正在擷取螢幕畫面…

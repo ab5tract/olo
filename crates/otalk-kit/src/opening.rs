@@ -6,8 +6,12 @@ use otalk_lang::{
     Program,
     ast::Sort,
     bindings::Control,
-    emit::{Code, Op},
+    emit::{Code, ElementUse, Op},
 };
+
+mod preview;
+
+const WIDE: (f32, f32) = (840., 560.);
 
 /// Choose a resizable window for the controls in the compiled view.
 /// Read only view instructions. Running a second copy of the app here
@@ -39,7 +43,7 @@ pub fn opening_size(program: &Program) -> (f32, f32) {
             }
         }
     }
-    if let Some((width, height)) = plan.preferred() {
+    if let Some((width, height)) = plan.preferred(program) {
         if !about.width_given {
             size.0 = width.max(about.min_width as f32);
         }
@@ -59,6 +63,7 @@ pub fn opening_size(program: &Program) -> (f32, f32) {
 struct Plan {
     wide: bool,
     matrix: bool,
+    preview: bool,
     lists: usize,
     captions: usize,
     actions: usize,
@@ -71,6 +76,10 @@ impl Plan {
         use Control::*;
         match control {
             Workspace | Split | Editor | Table | DataTable | Playfield => self.wide = true,
+            Preview | CapturePreview => {
+                self.preview = true;
+                self.other += 1;
+            }
             ToggleMatrix => {
                 self.matrix = true;
                 self.other += 1;
@@ -86,9 +95,9 @@ impl Plan {
 
     // Reserve room for both panes before the renderer picks which one
     // would have to fold. Short lists and single readings can start small.
-    fn preferred(&self) -> Option<(f32, f32)> {
+    fn preferred(&self, program: &Program) -> Option<(f32, f32)> {
         if self.wide {
-            Some((840., 560.))
+            Some(if self.preview { preview::size(program).unwrap_or(WIDE) } else { WIDE })
         } else if (1..=3).contains(&self.sliders) {
             Some((480., 348.))
         } else if self.other == 0 && self.lists == 0 && self.captions == 1 && self.actions == 1 {
@@ -101,14 +110,9 @@ impl Plan {
     }
 }
 
-// A matrix caps each row at the width of one cell. Allocate one column
-// for row headings and one line for the toolbar. Leave other layouts,
-// repeated views and computed headings at the normal opening size.
-fn matrix_height(program: &Program, width: f32) -> Option<f32> {
-    use Control::*;
-    let mut panel = false;
-    let mut toolbar = false;
-    let mut matrix = None;
+// Follow each view helper once, carrying the control that contains it.
+// Repeated, looping and explicitly sized layouts need the usual room.
+fn automatic_view(program: &Program, mut measure: impl FnMut(Option<Control>, Control, &[Op], &ElementUse) -> Option<()>) -> Option<()> {
     let mut seen = vec![false; program.funcs.len()];
     let mut pending = vec![(program.view?, None)];
     while let Some((index, parent)) = pending.pop() {
@@ -121,6 +125,10 @@ fn matrix_height(program: &Program, width: f32) -> Option<f32> {
             let owner = stack.last().copied().or(parent);
             match *op {
                 Op::Call(f) if program.funcs[f as usize].sort == Some(Sort::View) => pending.push((f, owner)),
+                Op::Jump(target) if target as usize <= at => return None,
+                // A split can show a preview or a form in different
+                // branches. Only size panes that can appear together.
+                Op::JumpFalse(_) | Op::JumpNone(_) | Op::NotCase(..) if owner == Some(Control::Split) => return None,
                 Op::NextInt(..) | Op::NextItem(..) | Op::NextEntry(..) => return None,
                 Op::Close => {
                     stack.pop()?;
@@ -135,19 +143,34 @@ fn matrix_height(program: &Program, width: f32) -> Option<f32> {
                     }) {
                         return None;
                     }
-                    match (owner, control) {
-                        (None, Panel) if !panel => panel = true,
-                        (Some(Panel), Toolbar) if !toolbar => toolbar = true,
-                        (Some(Panel), ToggleMatrix) if matrix.is_none() && usage.args.starts_with(&[0, 1]) => matrix = Some(matrix_axes(code, at)?),
-                        (Some(Toolbar), Button | Choices | CommandMenu) | (Some(CommandMenu), Button) => {}
-                        _ => return None,
-                    }
+                    measure(owner, control, arguments(code, at), usage)?;
                     stack.push(control);
                 }
                 _ => {}
             }
         }
     }
+    Some(())
+}
+
+// A matrix caps each row at the width of one cell. Allocate one column
+// for row headings and one line for the toolbar. Leave other layouts,
+// repeated views and computed headings at the normal opening size.
+fn matrix_height(program: &Program, width: f32) -> Option<f32> {
+    use Control::*;
+    let mut panel = false;
+    let mut toolbar = false;
+    let mut matrix = None;
+    automatic_view(program, |owner, control, values, usage| {
+        match (owner, control) {
+            (None, Panel) if !panel => panel = true,
+            (Some(Panel), Toolbar) if !toolbar => toolbar = true,
+            (Some(Panel), ToggleMatrix) if matrix.is_none() && usage.args.starts_with(&[0, 1]) => matrix = Some(matrix_axes(values)?),
+            (Some(Toolbar), Button | Choices | CommandMenu) | (Some(CommandMenu), Button) => {}
+            _ => return None,
+        }
+        Some(())
+    })?;
     let (rows, columns) = matrix?;
     let available = width - 2. * m::WINDOW_INSET;
     if !toolbar || columns * (m::SMALL_BUTTON_HEIGHT + m::TIGHT) > available * 2. / 3. - m::STACK {
@@ -158,11 +181,15 @@ fn matrix_height(program: &Program, width: f32) -> Option<f32> {
 }
 
 // The emitter writes the arguments in source order before Element.
-// Limit the scan to this call so a preceding local list cannot supply an axis.
-fn matrix_axes(code: &Code, at: usize) -> Option<(f32, f32)> {
+// Limit the scan to this call so a preceding local cannot supply a value.
+fn arguments(code: &Code, at: usize) -> &[Op] {
     let span = code.spans[at];
     let first = code.spans[..at].iter().rposition(|s| s.start < span.start || s.end > span.end).map_or(0, |i| i + 1);
-    let mut ops = code.ops[first..at].iter();
+    &code.ops[first..at]
+}
+
+fn matrix_axes(values: &[Op]) -> Option<(f32, f32)> {
+    let mut ops = values.iter();
     let mut headings = || {
         let mut count = 0;
         loop {
@@ -177,64 +204,4 @@ fn matrix_axes(code: &Code, at: usize) -> Option<(f32, f32)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn initial(source: &str) -> (f32, f32) {
-        let program = otalk_lang::compile(otalk_lang::Inputs { app: source, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show()));
-        opening_size(&program)
-    }
-
-    #[test]
-    fn only_the_main_view_and_reachable_view_helpers_set_the_opening_size() {
-        let source = r#"app Harbour {
-            view { Panel { summary() } }
-        }
-        view summary() { Text("3", style: .figure); ActionBar { Button("Load") } }
-        view details() { DataTable(["Name"], [["Beacon"]]) }"#;
-        assert_eq!(initial(source), (320., 240.));
-        assert_eq!(initial(&source.replace("Panel { summary() }", "Panel { details() }")), (840., 560.));
-        assert_eq!(initial(&source.replace("Harbour", "Workshop")), initial(source));
-        let minimum = source.replace("app Harbour {", "app Harbour {\n    min_width 460\n    min_height 400");
-        assert_eq!(initial(&minimum), (460., 400.));
-    }
-
-    #[test]
-    fn leave_each_explicit_dimension_alone_even_at_the_old_default() {
-        let content = r#"app Jobs { view { Workspace { Pane(.list) { ItemList {} } } } }"#;
-        let with = |hint: &str| initial(&content.replace("view", &format!("{hint}\nview")));
-        assert_eq!(with(""), (840., 560.));
-        assert_eq!(with("width 480"), (480., 560.));
-        assert_eq!(with("height 480"), (840., 480.));
-        assert_eq!(with("width 660\nheight 648"), (660., 648.));
-        assert_eq!(initial("app Weather { view { Panel { ItemList {} } } }"), (400., 280.));
-        assert_eq!(initial(r#"app Lamp { view { Panel { Slider(0.5, name: "Light") } } }"#), (480., 348.));
-        assert_eq!(initial("app NoteBook { view { Panel { Form {} } } }"), (480., 480.));
-    }
-
-    #[test]
-    fn only_a_single_automatic_matrix_and_toolbar_set_the_height() {
-        let source = r#"app Schedule {
-            state staff = ["Ian","Ava","Jo"]
-            view { Panel { Toolbar { Button("Edit") }; grid() } }
-        }
-        view grid() {
-            let days = ["Mon","Tue","Wed"]
-            ToggleMatrix(["Ian","Ava","Jo"],["Monday","Tuesday","Wednesday"],filled(3, with: filled(3, with: false)),name:"Duty",short_columns:days)
-        }"#;
-        let (width, height) = initial(source);
-        assert_eq!(width, 480.);
-        assert!(height < 480.);
-        assert_eq!(initial(&source.replace("state staff", "height 480\nstate staff")), (480., 480.));
-        assert_eq!(initial(&source.replace("state staff", "min_height 440\nstate staff")), (480., 440.));
-        for custom in [
-            source.replace("ToggleMatrix([\"Ian\",\"Ava\",\"Jo\"]", "ToggleMatrix(staff"),
-            source.replace("short_columns:days", "short_columns:days, height:350"),
-            source.replace("; grid()", "; grid(); grid()"),
-            source.replace("; grid()", "; Button(\"Save\"); grid()"),
-            source.replace("; grid()", "; grid(); Text(\"Changes\")"),
-        ] {
-            assert_eq!(initial(&custom), (480., 480.), "{custom}");
-        }
-    }
-}
+mod tests;

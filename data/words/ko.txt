@@ -38250,3 +38250,36 @@ OTalk 시범 버전을 설치하면 OTalk 앱을 실행하고 Deskbar 메뉴에�
 
 Close all OTalk windows before turning off OTalk.
 OTalk을 끄기 전에 OTalk 창을 모두 닫으세요.
+
+Copied to the clipboard
+클립보드에 복사했습니다
+
+Couldn’t read recording settings.
+녹화 설정을 읽을 수 없습니다.
+
+Couldn’t start the recorder.
+녹화를 시작할 수 없습니다.
+
+No screenshot yet
+아직 스크린샷이 없습니다
+
+Reading recording settings…
+녹화 설정을 읽는 중…
+
+Recording finished
+녹화를 마쳤습니다
+
+Recording…
+녹화 중…
+
+Saved and copied to the clipboard
+저장하고 클립보드에 복사했습니다
+
+Saved. Couldn’t copy to the clipboard.
+저장했습니다. 클립보드에 복사할 수 없습니다.
+
+Take a screenshot first.
+먼저 스크린샷을 찍으세요.
+
+Taking a screenshot…
+스크린샷을 찍는 중…

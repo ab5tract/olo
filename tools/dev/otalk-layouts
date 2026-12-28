@@ -207,15 +207,13 @@ def captions(app, language):
         "fieldbook": ("Decrease {}", "Increase {}", "Calendar for {}"),
         "upkeep": ("Decrease {}", "Increase {}", "Calendar for {}", *SHORT_MONTHS, "{0} {1} {2}"),
         "calculator": ("Undo", "Redo", "Copy", "Paste"),
-        "screenshot": ("Record…", "New Screenshot", "Save", "Copy to Clipboard"),
+        "screenshot": ("Record…", "New Screenshot", "Save", "Copy to Clipboard", "Cancelled",
+                       "Copied to the clipboard", "Saved and copied to the clipboard"),
     }
     if app in native:
         words = (otalk["ROOT"] / "data/words" / f"{language}.txt").read_text().splitlines()
         for label in native[app]:
             labels[label] = words[words.index(label) + 1]
-    if app == "screenshot":
-        # The native folder picker supplies its own name. The app labels the row.
-        labels.pop("Save in", None)
     return labels
 
 
@@ -646,11 +644,62 @@ def calculator_display_errors(nodes, content, text, state, opening):
             yield "DeskCalc display lines should align on the right."
 
 
+def preview_painted(image, window, nodes, scale):
+    """Look for a patch of the captured desktop inside the preview.
+
+    The kit reports the same bounds for a picture and an empty well.
+    A border or a line of text alone should never pass this check.
+    """
+    well = next((n for n in nodes if n["role"] == "Image"), None)
+    if not well or well.get("busy"):
+        return False
+    left, top = (round((window["content"][a] - window["frame"][a] + well[a]) * scale) for a in ("x", "y"))
+    width, height = (round(well[a] * scale) for a in ("width", "height"))
+    margin = round(6 * scale)
+    if left < margin or top < 0 or left + width > image.width or top + height > image.height:
+        return False
+    pixels = image.load()
+    paper = pixels[left - margin, top][:3]
+    step = round(4 * scale)
+
+    def ink(x, y):
+        return max(abs(a - b) for a, b in zip(pixels[x, y][:3], paper)) > 16
+
+    for y in range(top + step, top + height - 3 * step, 2 * step):
+        for x in range(left + step, left + width - 3 * step, 2 * step):
+            if all(ink(x + i * step, y + j * step) for i in range(3) for j in range(3)):
+                return True
+    return False
+
+
+def screenshot_fit_errors(nodes, content, text):
+    """At launch the settings and the footer should fit without scrolling."""
+    def find(role, name):
+        return next((n for n in nodes if n["role"] == role and n.get("name") == text(name)), None)
+
+    folder = find("ComboBox", "Save in")
+    actions = [find("Button", name) for name in ("Copy to Clipboard", "Record…", "New Screenshot", "Save")]
+    if not all(visible(n, content) for n in (folder, *actions)):
+        yield "The destination and all four actions should fit at the opening size."
+        return
+    if any(n["role"] == "ScrollBar" and n["enabled"] and visible(n, content) for n in nodes):
+        yield "The opening size should show the whole settings form without scrolling."
+    top = min(n["y"] for n in actions)
+    if any(n["y"] > top + 1 for n in actions):
+        yield "The opening size should let the action buttons share a row."
+    # Allow the ordinary stack gap and a two-line filename warning.
+    gap = top - folder["y"] - folder["height"]
+    if gap < 8 or gap > 2.5 * folder["height"]:
+        yield f"Unexpected space below the destination at the opening size ({gap:g} points)."
+
+
 def screenshot_errors(nodes, content, text, state, opening=False):
     def named(role, label):
         return next((n for n in nodes if n["role"] == role and n.get("name") == text(label)), None)
 
     problem = SHOT_NAMES[state][2] if state in SHOT_NAMES else None
+    if opening and not visible(named("Label", "Cancelled"), content):
+        yield "The cancelled capture should show its status in the desktop language."
     for name, enabled in (("Copy to Clipboard", not opening), ("Save", not opening and not problem)):
         button = named("Button", name)
         if not visible(button, content) or button["enabled"] != enabled or bool(button.get("clickable")) != enabled:
@@ -1389,6 +1438,9 @@ class Layouts(otalk["Session"]):
 
         def ready(window, nodes):
             nonlocal previous, pending
+            if any(n.get("role") == "Image" and n.get("busy") for n in nodes):
+                previous = pending = None
+                return False
             actual = {axis: window[box][axis] for axis in target}
             fits = actual == target
             if not fits and time.monotonic() - started < 1:
@@ -1795,7 +1847,7 @@ class Layouts(otalk["Session"]):
         path = self.scratch / "home" / "screenshot1.png"
         if path.exists():
             raise RuntimeError("Cancel should leave the screenshot folder empty.")
-        window, nodes = self.settled("840x560", mode, self.scale)
+        window, nodes = self.settled("opening", mode, self.scale)
         click(control(nodes, "Button", self.text("New Screenshot")), window)
         self.screenshot_question(True)
 
@@ -1808,12 +1860,12 @@ class Layouts(otalk["Session"]):
             raise RuntimeError("Taking a screenshot saved it before Save.")
         click(control(nodes, "Button", self.text("Copy to Clipboard")), window)
         window, nodes = self.wait_for("Copy to Clipboard", lambda w, n:
-            ready(n, "screenshot1") and any(item.get("name") == "Copied to the clipboard" for item in n))
+            ready(n, "screenshot1") and any(item.get("name") == self.text("Copied to the clipboard") for item in n))
         if path.exists():
             raise RuntimeError("Copy to Clipboard wrote a screenshot file.")
         self.kit("key", 28)  # Return saves the current preview.
         self.wait_for("the saved picture and clipboard", lambda w, n:
-            ready(n, "screenshot1") and any(item.get("name") == "Saved and copied to the clipboard" for item in n),
+            ready(n, "screenshot1") and any(item.get("name") == self.text("Saved and copied to the clipboard") for item in n),
             seconds=20)
         with Image.open(path) as image:
             if image.format != "PNG":
@@ -1854,7 +1906,7 @@ class Layouts(otalk["Session"]):
                     and control(tree, "Button", self.text("Copy to Clipboard"))
                     and any(n["role"] == "Error" for n in tree) == invalid)
 
-        sizes = ["840x560", "360x560"]
+        sizes = list(dict.fromkeys((self.capture_size, "840x560", "360x560")))
         if small:
             sizes.extend(("330x207", "408x204"))
         for state, (name, image_type, problem) in SHOT_NAMES.items():
@@ -1869,7 +1921,7 @@ class Layouts(otalk["Session"]):
                 else:
                     self.kit("key", 14)
             self.wait_for(state, lambda w, n: ready(n, name, image_type, bool(problem)))
-            capture(state, sizes if state in ("screenshot-long", "screenshot-restored") else ["840x560"])
+            capture(state, sizes if state in ("screenshot-long", "screenshot-restored") else [self.capture_size])
 
     def diskusage(self, click, mode):
         window, nodes = self.settled("840x560", mode, self.scale)
@@ -2366,6 +2418,7 @@ class Layouts(otalk["Session"]):
                 finally:
                     image.close()
         crop.save(self.out / f"{name}.png")
+        return crop
 
     def record(self, app, layout, mode, scale, picture):
         name = f"{mode}-{scale:g}-{layout}"
@@ -2392,6 +2445,8 @@ class Layouts(otalk["Session"]):
         # for its controls. At 1.25× a 330 point tile spans 413 pixels.
         content = next((n for n in nodes if n["role"] == "Window"), window["content"])
         errors = self.geometry + list(check_controls(app, nodes, content, self.text, opening=layout == "opening"))
+        if (app == "screenshot" or app in SHOT_NAMES) and layout in ("opening", "preview", getattr(self, "capture_size", None)):
+            errors.extend(screenshot_fit_errors(nodes, content, self.text))
         errors.extend(collapsed_collection_errors(nodes))
         if app in ("quiz", "quiz-reviewed", "quiz-complete"):
             cards = quiz_cards(nodes, content, self.text)
@@ -2411,7 +2466,9 @@ class Layouts(otalk["Session"]):
             if expected not in report.splitlines():
                 errors.append("tsession review did not match the settled window.")
             self.wait_for_picture(window["surface"], time.monotonic() + 25, name)
-            self.frame_picture(name, window, mode, scale)
+            frame = self.frame_picture(name, window, mode, scale)
+            if (app == "screenshot" or app in SHOT_NAMES) and layout != "opening" and not preview_painted(frame, window, nodes, scale):
+                errors.append("The captured desktop is missing from the preview.")
             if app.startswith("roster-locked") or app == "roster-disabled":
                 errors.extend(roster_contrast(self.out / f"{name}.png", window, nodes, scale, self.text, app))
             if mode == "night" and app in ("calculator", "calculator-scientific"):
@@ -2483,6 +2540,8 @@ class Layouts(otalk["Session"]):
         self.wait_for(app, opened, seconds=20)
         window, nodes = self.record(app, "opening", modes[0], scales[0], True)
         native = "{width}x{height}".format(**window["content"])
+        if app == "screenshot":
+            self.capture_size = native
         if app not in DEMOS:
             window, nodes = self.settled("840x560", modes[0], scales[0])
         requested = "%dx%d" % args.size
@@ -2496,13 +2555,15 @@ class Layouts(otalk["Session"]):
             layouts.extend(TILES)
 
         def capture_cases(state, sizes):
-            for scale in scales:
-                if self.scale != scale:
-                    self.kit("scale", scale)
-                    self.scale = scale
-                for mode in modes:
+            # Each night-light transition takes 1.5 seconds. Finish the
+            # scales in one theme before starting the next transition.
+            for index, mode in enumerate(modes):
+                self.appearance(mode)
+                for scale in (reversed(scales) if index % 2 else scales):
+                    if self.scale != scale:
+                        self.kit("scale", scale)
+                        self.scale = scale
                     print(f"{state}  {mode}  {scale:g}×", flush=True)
-                    self.appearance(mode)
                     for layout in sizes:
                         window, nodes = self.record(state, layout, mode, scale, args.all_sizes or layout == requested or len(sizes) == 1)
                         if state == "quiz" and layout in ("330x207", "408x204"):

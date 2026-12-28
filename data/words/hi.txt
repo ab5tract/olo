@@ -38617,3 +38617,36 @@ OTalk का पायलट संस्करण इंस्टॉल हो�
 
 Close all OTalk windows before turning off OTalk.
 OTalk बंद करने से पहले उसकी सभी विंडो बंद करें।
+
+Copied to the clipboard
+क्लिपबोर्ड पर कॉपी किया गया
+
+Couldn’t read recording settings.
+रिकॉर्डिंग की सेटिंग पढ़ी नहीं जा सकीं।
+
+Couldn’t start the recorder.
+रिकॉर्डिंग शुरू नहीं हो सकी।
+
+No screenshot yet
+अभी कोई स्क्रीनशॉट नहीं है
+
+Reading recording settings…
+रिकॉर्डिंग की सेटिंग पढ़ी जा रही हैं…
+
+Recording finished
+रिकॉर्डिंग पूरी हुई
+
+Recording…
+रिकॉर्डिंग जारी है…
+
+Saved and copied to the clipboard
+सहेजा गया और क्लिपबोर्ड पर कॉपी किया गया
+
+Saved. Couldn’t copy to the clipboard.
+सहेजा गया। क्लिपबोर्ड पर कॉपी नहीं हो सका।
+
+Take a screenshot first.
+पहले स्क्रीनशॉट लें।
+
+Taking a screenshot…
+स्क्रीनशॉट लिया जा रहा है…

@@ -6,7 +6,7 @@ mod work;
 
 use super::*;
 use olo_kit::{
-    InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, ViewRef, WindowCx, icons, palette,
+    ContentMask, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, ViewRef, WindowCx, icons, palette,
     widgets::alert::{Alert, open_protected_alert},
 };
 use std::{
@@ -40,7 +40,7 @@ impl CaptureParts {
     fn open(cx: &mut WindowCx, ask: bool) -> Self {
         let session = cx.new_view(move |cx| CaptureSession::open(cx, ask));
         let owner = session.downgrade();
-        let folder = cx.new_view(|_| DestinationMenu { owner, menu: None, enabled: false });
+        let folder = cx.new_view(|_| DestinationMenu { owner, menu: None, name: None, enabled: false });
         let actions = cx.new_view(|_| Buttons { owner, allowed: Allowed::default() });
         session.update(cx, |s, _| s.parts = Some((folder.downgrade(), actions.downgrade())));
         Self { session, folder, actions }
@@ -48,6 +48,18 @@ impl CaptureParts {
 
     pub fn preview(&self) -> Element {
         self.session.element()
+    }
+
+    /// The host supplies the translated name. An unnamed picker uses
+    /// Screenshot's own label in the desktop language.
+    pub fn set_folder_name(&self, name: &str, cx: &mut WindowCx) {
+        let name = (!name.trim().is_empty()).then_some(name);
+        if self.folder.read(cx).name.as_ref().map(SharedString::as_str) != name {
+            self.folder.update(cx, |f, cx| {
+                f.name = name.map(|s| s.to_owned().into());
+                cx.invalidate();
+            });
+        }
     }
 
     // A child lays out its own root. Keep the form's width and the gap
@@ -148,6 +160,7 @@ impl View for Buttons {
 struct DestinationMenu {
     owner: ViewRef<CaptureSession>,
     menu: Option<FolderMenu>,
+    name: Option<SharedString>,
     enabled: bool,
 }
 
@@ -157,7 +170,7 @@ impl View for DestinationMenu {
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
         let Some(menu) = self.menu.clone() else { return div().h(px(m::CONTROL_HEIGHT)) };
         menu.field("capture-folder")
-            .name("Save in")
+            .name(self.name.clone().unwrap_or_else(|| "Save in".into()))
             .enabled(self.enabled)
             .on_change(cx.listener(move |s: &mut DestinationMenu, i: &usize, cx| {
                 if !olo_kit::agent::invoking() && s.enabled && s.menu.as_ref() == Some(&menu) {
@@ -204,6 +217,7 @@ pub struct CaptureSession {
     taken: u64,
     previews: Previews,
     preview: Option<(Wanted, Arc<RenderImage>)>,
+    preview_name: Option<SharedString>,
     room: (f32, f32),
 }
 
@@ -264,6 +278,7 @@ impl CaptureSession {
             taken: 0,
             previews: Default::default(),
             preview: None,
+            preview_name: None,
             room: (0., 0.),
         }
     }
@@ -627,29 +642,41 @@ fn empty_well(p: &palette::Palette) -> palette::Rgba {
     if p.is_dark() { palette::mix(p.document_background, p.status_bar, 0.04) } else { palette::mix(p.panel_background, p.status_bar, 0.09) }
 }
 
-// The placeholder disappears as soon as the capture arrives, even if
-// the worker is still making its preview.
+// A resize can change the frame while the same thumbnail is on screen.
+// Both sizes belong in the paint key until the worker catches up.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum PreviewLook {
     Empty,
     Pending,
+    Resizing { shown: Wanted, wanted: Wanted },
     Image(Wanted),
 }
 
 impl CaptureSession {
-    fn preview_look(&self, ready: Option<Wanted>) -> PreviewLook {
-        match ready {
-            Some(key) => PreviewLook::Image(key),
-            None if self.picture.is_some() => PreviewLook::Pending,
-            None => PreviewLook::Empty,
+    /// The host supplies the translated name on each revision.
+    pub fn set_preview_name(&mut self, name: &str, cx: &mut Cx<Self>) {
+        let name = (!name.trim().is_empty()).then_some(name);
+        if self.preview_name.as_ref().map(SharedString::as_str) != name {
+            self.preview_name = name.map(|s| s.to_owned().into());
+            cx.invalidate();
+        }
+    }
+
+    fn preview_look(&self, shown: Option<Wanted>) -> PreviewLook {
+        match (shown, self.previews.asked) {
+            (Some(shown), Some(wanted)) if shown != wanted => PreviewLook::Resizing { shown, wanted },
+            (Some(key), _) => PreviewLook::Image(key),
+            (None, _) if self.picture.is_some() => PreviewLook::Pending,
+            (None, _) => PreviewLook::Empty,
         }
     }
 
     fn caption(&self) -> String {
         match &self.picture {
             Some(p) if self.status.is_empty() => format!("{} × {} px", p.image.width(), p.image.height()),
-            None if self.status.is_empty() => "No screenshot yet".to_owned(),
-            _ => self.status.clone(),
+            None if self.status.is_empty() => olo_kit::words::tr("No screenshot yet").to_owned(),
+            // The VM receives the original status. Translate only the caption.
+            _ => olo_kit::words::lookup(&self.status).unwrap_or(&self.status).to_owned(),
         }
     }
 
@@ -661,7 +688,7 @@ impl CaptureSession {
             let picture = picture.clone();
             cx.work(move || preview_of(&picture.image, size.0, size.1), move |image| CaptureMessage(Event::Preview(wanted, image)));
         }
-        self.preview.as_ref().filter(|p| p.0 == wanted).cloned()
+        self.preview.as_ref().filter(|((taken, _), _)| *taken == self.taken).cloned()
     }
 }
 
@@ -725,6 +752,7 @@ impl View for CaptureSession {
             }
             Event::Preview(wanted, image) => {
                 if self.previews.made(wanted, image.is_some())
+                    && wanted.0 == self.taken
                     && let Some(image) = image
                 {
                     self.preview = Some((wanted, image));
@@ -784,32 +812,39 @@ impl View for CaptureSession {
         let fit = self.picture.as_ref().and_then(|p| preview_fit(self.room, scale, p.image.dimensions(), &text));
         let preview = fit.and_then(|f| self.image(f.size, cx));
         let look = self.preview_look(preview.as_ref().map(|(key, _)| *key));
+        let wanted = fit.map(|f| (self.taken, f.size));
+        let busy = wanted.is_some() && wanted != self.previews.unmade && !matches!(look, PreviewLook::Image(_));
         let picture = canvas(move |g, area| {
             let p = theme::palette();
-            let frame = if let Some(((_, (width, height)), image)) = &preview {
+            let frame = if let Some(PreviewFit { size: (width, height), .. }) = fit {
                 let scale = g.scale_factor();
                 let edge = 4. * style::line_pixels(scale);
-                let frame = style::snap_centred(g, area.center(), (*width as f32 + edge) / scale, (*height as f32 + edge) / scale);
-                let _ = g.paint_image(style::inset(g, frame, 2.), Corners::default(), image.clone(), 0, false);
-                frame
+                style::snap_centred(g, area.center(), (width as f32 + edge) / scale, (height as f32 + edge) / scale)
             } else {
-                let frame = style::snap(g, area);
-                let inner = style::inset(g, frame, 2.);
-                if inner.size.width <= px(0.) || inner.size.height <= px(0.) {
-                    return;
-                }
-                if look == PreviewLook::Empty {
-                    style::fill_rect(g, inner, style::c(empty_well(&p)));
-                    if let Some(side) = drawing_size(inner.size.width.into(), inner.size.height.into()) {
-                        let rect = style::snap_centred(g, inner.center(), side, side);
-                        icons::paint(g, rect, "screenshot");
-                    }
-                }
-                frame
+                style::snap(g, area)
             };
+            let inner = style::inset(g, frame, 2.);
+            if inner.size.width <= px(0.) || inner.size.height <= px(0.) {
+                return;
+            }
+            if let Some(((_, (width, height)), image)) = &preview {
+                // Retain one texel per device pixel even across a scale
+                // change. The new well clips any excess until replacement.
+                let scale = g.scale_factor();
+                let bounds = style::snap_centred(g, inner.center(), *width as f32 / scale, *height as f32 / scale);
+                g.with_content_mask(Some(ContentMask { bounds: inner }), |g| {
+                    let _ = g.paint_image(bounds, Corners::default(), image.clone(), 0, false);
+                });
+            } else if look == PreviewLook::Empty {
+                style::fill_rect(g, inner, style::c(empty_well(&p)));
+                if let Some(side) = drawing_size(inner.size.width.into(), inner.size.height.into()) {
+                    let rect = style::snap_centred(g, inner.center(), side, side);
+                    icons::paint(g, rect, "screenshot");
+                }
+            }
             style::sunken(g, frame, &p, false);
         })
-        .paint_key(style::key(look))
+        .paint_key(style::key((look, wanted)))
         .size_full();
         let caption = StringView::new(text).height(m::LABEL_ROW).centred(true).cut(true);
         let caption = if self.failed {
@@ -829,7 +864,8 @@ impl View for CaptureSession {
             let slot = if let Some(f) = fit { slot.h(frame(f.size.1)) } else { slot.flex_1() };
             area.flex_col().child(slot.child(picture)).child(caption)
         };
-        area.on_bounds_changed(cx.listener(|s: &mut Self, bounds: &Bounds<Pixels>, cx| {
+        let name = self.preview_name.clone().unwrap_or_else(|| olo_kit::words::of("Screenshot"));
+        area.agent("Image", name).agent_busy(busy).on_bounds_changed(cx.listener(|s: &mut Self, bounds: &Bounds<Pixels>, cx| {
             let room = (f32::from(bounds.size.width), f32::from(bounds.size.height));
             if s.room != room {
                 s.room = room;

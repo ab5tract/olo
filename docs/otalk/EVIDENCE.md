@@ -88,6 +88,26 @@ controls in the main view and the other views it calls. The host can
 read those instructions without running the app twice. A saved window
 keeps its size.
 
+- Screenshot has no width or height hint. At launch the renderer chose
+  804 × 322 points for the preview, seven settings, a divider, a
+  [two-line warning](../journal/2026-12-27/205048-the-warning-fits-above-screenshot-s-buttons.png)
+  and the four actions. The layout driver also forces 840 × 560 to
+  check manual resizing. At the opening size it checks the destination,
+  the space above the buttons and the absence of a scrollbar.
+- A [blank preview](../journal/2026-12-27/205047-a-resize-left-screenshot-s-preview-blank.png)
+  passed geometry review in nine pictures. During a resize Screenshot
+  now [keeps the picture](../journal/2026-12-27/205047-screenshot-keeps-the-picture-during-a-resize.png)
+  from the same capture, clipped at the new frame. The Image node
+  reports `busy` until its new thumbnail arrives. The driver checks
+  the pixels inside the frame too. All 392 English and 392 German
+  cases passed across five scales and three themes. Both opening
+  cases show the cancelled capture. All 782 other pictures contained
+  the expected preview.
+- The final caption pass checked cancellation, copying and saving in
+  English and German. The capture session translates the displayed
+  status and keeps the original event value for OTalk. The checks
+  read the translated captions at all five scales in light, dark and
+  night mode. All twelve desktop translations include these messages.
 - In [Hours](../journal/2026-12-26/210504-a-week-in-hours.png), the
   weekday labels, day strips and totals form three columns. A strip
   with an action moves below the label in a narrow row. Decorative

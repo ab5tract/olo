@@ -6,6 +6,30 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### The warning fits above Screenshot’s buttons
+
+*20:50*
+
+OTalk fits the preview beside the settings and leaves room for a wrapped filename warning. The German labels and all four buttons fit without a scrollbar.
+
+![The warning fits above Screenshot’s buttons](2026-12-27/205048-the-warning-fits-above-screenshot-s-buttons.png)
+
+### Screenshot keeps the picture during a resize
+
+*20:50*
+
+The preview holds the current capture at its original pixel scale until the next thumbnail arrives. Its Image node tells agents when the new picture is ready.
+
+![Screenshot keeps the picture during a resize](2026-12-27/205047-screenshot-keeps-the-picture-during-a-resize.png)
+
+### A resize left Screenshot’s preview blank
+
+*20:50*
+
+The settings and frame had settled, but the worker was still preparing the new thumbnail. The layout check missed the empty picture.
+
+![A resize left Screenshot’s preview blank](2026-12-27/205047-a-resize-left-screenshot-s-preview-blank.png)
+
 ### Four complete days fit in the short list
 
 *18:36*

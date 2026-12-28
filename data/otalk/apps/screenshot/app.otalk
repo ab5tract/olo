@@ -1,8 +1,6 @@
 app Screenshot {
     title "Screenshot (otalk)"
     icon "screenshot"
-    width 580
-    height 304
 
     keep active = false "Capture the active window"
     keep border = true "Include the window border"

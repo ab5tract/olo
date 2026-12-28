@@ -38621,3 +38621,36 @@ Al instalar la versión piloto de OTalk, podrás usar sus aplicaciones y elegir 
 
 Close all OTalk windows before turning off OTalk.
 Cierra todas las ventanas de OTalk antes de desactivarlo.
+
+Copied to the clipboard
+Se copió al portapapeles
+
+Couldn’t read recording settings.
+No se pudieron leer los ajustes de grabación.
+
+Couldn’t start the recorder.
+No se pudo iniciar la grabación.
+
+No screenshot yet
+Aún no hay captura
+
+Reading recording settings…
+Leyendo los ajustes de grabación…
+
+Recording finished
+Grabación finalizada
+
+Recording…
+Grabando…
+
+Saved and copied to the clipboard
+Se guardó y se copió al portapapeles
+
+Saved. Couldn’t copy to the clipboard.
+Se guardó. No se pudo copiar al portapapeles.
+
+Take a screenshot first.
+Primero haz una captura de pantalla.
+
+Taking a screenshot…
+Capturando la pantalla…

@@ -39351,3 +39351,36 @@ With the OTalk pilot installed, you can run its apps and choose New App… from 
 
 Close all OTalk windows before turning off OTalk.
 Перед отключением OTalk закройте все его окна.
+
+Copied to the clipboard
+Скопировано в буфер обмена
+
+Couldn’t read recording settings.
+Не удалось прочитать настройки записи.
+
+Couldn’t start the recorder.
+Не удалось начать запись.
+
+No screenshot yet
+Снимка экрана пока нет
+
+Reading recording settings…
+Чтение настроек записи…
+
+Recording finished
+Запись завершена
+
+Recording…
+Идёт запись…
+
+Saved and copied to the clipboard
+Сохранено и скопировано в буфер обмена
+
+Saved. Couldn’t copy to the clipboard.
+Сохранено. Не удалось скопировать в буфер обмена.
+
+Take a screenshot first.
+Сначала сделайте снимок экрана.
+
+Taking a screenshot…
+Создание снимка экрана…
