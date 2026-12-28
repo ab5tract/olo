@@ -469,15 +469,32 @@ impl Request {
             if !adjusted.insert(split.clone()) || self.allowed(ctrl).is_err() {
                 return;
             }
+            let (send, mut drag) = tokio::sync::watch::channel(ratio);
             {
-                let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                let local = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).and_then(|h| h.sessions.get(sid));
-                if local.is_none_or(|v| v.revision > expected) {
+                let mut state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(local) = state.hosts.get_mut(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))) else { return };
+                if local.sessions.get(sid).is_none_or(|v| v.revision > expected) {
                     return;
                 }
+                local.closing_divider = Some((sid.clone(), split.clone(), send));
             }
-            let Ok(resized) = ctrl.session_resize_in_view(&view, pane, &split, ratio).await else { return };
-            if changes.len() == 0 {
+            let resize = ctrl.session_resize_in_view(&view, pane, &split, ratio).await;
+            let mut dragged = false;
+            loop {
+                let next = {
+                    let mut state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(local) = state.hosts.get_mut(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))) else { return };
+                    if !drag.has_changed().unwrap_or(false) {
+                        local.closing_divider = None;
+                        break;
+                    }
+                    *drag.borrow_and_update()
+                };
+                dragged = true;
+                let _ = ctrl.session_resize_pane(sid, &split, next).await;
+            }
+            let Ok(resized) = resize else { return };
+            if dragged || changes.len() == 0 {
                 return;
             }
             previous = expected;

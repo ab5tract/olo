@@ -2871,6 +2871,8 @@ pub struct HostRuntime {
     pub control: Option<ControlClient>,
     input_tx: Option<tokio::sync::mpsc::UnboundedSender<HostInputOp>>,
     window_tx: Option<tokio::sync::mpsc::UnboundedSender<HostWindowOp>>,
+    /// A drag on this exact divider wins over an in-flight adjustment.
+    closing_divider: Option<(String, String, tokio::sync::watch::Sender<f64>)>,
 }
 
 // Only the ordered lifecycle events and bootstrap own list membership.
@@ -3135,6 +3137,7 @@ impl HostRuntime {
             control: None,
             input_tx: None,
             window_tx: None,
+            closing_divider: None,
         }
     }
 
@@ -3200,6 +3203,7 @@ impl HostRuntime {
             control: None,
             input_tx: None,
             window_tx: None,
+            closing_divider: None,
         }
     }
 }
@@ -5019,6 +5023,7 @@ impl RexHub {
                 control: None,
                 input_tx: None,
                 window_tx: None,
+                closing_divider: None,
             },
         );
         host_order.push("local".to_owned());
@@ -5087,6 +5092,7 @@ impl RexHub {
                         control: None,
                         input_tx: None,
                         window_tx: None,
+                        closing_divider: None,
                     },
                 );
                 host_order.push(sh.id.clone());
@@ -5924,6 +5930,7 @@ impl RexHub {
             control: None,
             input_tx: None,
             window_tx: None,
+            closing_divider: None,
         };
         // (`OLO_REX_DEMO_LONG_NAME=1`: the host under a long name, as
         // real ones have: every window that says the host's name is
@@ -6333,6 +6340,7 @@ impl RexHub {
                     control: None,
                     input_tx: None,
                     window_tx: None,
+                    closing_divider: None,
                 },
             );
             let old_inst = if let Some(mut old) = replaced {
@@ -6479,6 +6487,7 @@ impl RexHub {
             }
             host.input_tx = None;
             host.window_tx = None;
+            host.closing_divider = None;
             host.tailscale = None;
             host.clear_protocol();
             host.sessions.clear();
@@ -7365,9 +7374,22 @@ impl RexHub {
     }
 
     pub fn set_split_ratio(&self, host_key: &str, session_id: &str, split_id: &str, ratio: f64) {
+        let ctrl = {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(host) = state.hosts.get(host_key).filter(|h| h.endpoint.is_some()) else { return };
+            if let Some((session, split, pending)) = &host.closing_divider
+                && session == session_id
+                && split == split_id
+                && pending.send(ratio).is_ok()
+            {
+                return;
+            }
+            let Some(ctrl) = host.control.clone() else { return };
+            ctrl
+        };
         let sid = session_id.to_owned();
         let spid = split_id.to_owned();
-        self.with_control(host_key, move |ctrl, _, _| async move {
+        self.rt.spawn(async move {
             let _ = ctrl.session_resize_pane(&sid, &spid, ratio).await;
         });
     }
@@ -12298,7 +12320,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             h.verified_ssh = None;
                             h.input_tx = None;
                             h.window_tx = None;
-                            h.window_tx = None;
+                            h.closing_divider = None;
                             let prev_conn_id = h.screens_conn_id;
                             h.screens_conn_id = 0;
                             h.screens_state_seq += 1;
@@ -12354,6 +12376,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             h.verified_ssh = None;
                             h.input_tx = None;
                             h.window_tx = None;
+                            h.closing_divider = None;
                             h.screens_conn_id = 0;
                             h.screens_state_seq += 1;
                             if manual {

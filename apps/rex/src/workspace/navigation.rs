@@ -418,6 +418,92 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_move_keeps_the_source_and_shows_which_tabs_to_check() {
+        use olo_kit::lint::drawn;
+        let Some(desk) = crate::ui::client_tests::Desk::open_otalk("ui::workspace_actions::navigation::tests::an_interrupted_move_keeps_the_source_and_shows_which_tabs_to_check") else { return };
+        let (ctrl, mut wire) = desk.hub.rt.block_on(desk.hub.test_requests_at(Some(31)));
+        let worker = desk.hub.test_workspace_request(&ctrl);
+        let owner = ctrl.client_id().unwrap();
+        let tab = |name: &str, block: &str| {
+            json!({
+                "window_id":name,"focused_block_id":block,
+                "layers":[{"layer_id":name,"kind":"tiled","blocks":[{"block_id":block,"creator_name":"fixture","owner":owner}]}]
+            })
+        };
+        let old = tab("original", "shell");
+        let initial = json!({"session_id":"s","revision":1,"active_window_id":"original","windows":[old]});
+        let partial = json!({"session_id":"s","revision":2,"active_window_id":"original","windows":[old,tab("extra","anchor")]});
+        {
+            let mut st = desk.hub.state.lock().unwrap();
+            let local = st.hosts.get_mut("local").unwrap();
+            local.session_summaries.push(olo_rex_client::SessionSummary { session_id: "s".into(), label: "Move".into() });
+            local.sessions.insert("s".into(), serde_json::from_value(initial).unwrap());
+        }
+        drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession("local".into(), "s".into()), cx)).unwrap());
+        drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, cx| {
+                v.run_command("pane.move_to_new_tab", None, cx).local(v.id);
+            })
+            .unwrap()
+        });
+        desk.hub.rt.block_on(async {
+            let server = async {
+                for method in ["session.new_window", "com.superlogical.terminal.process", "session.view", "session.move_block", "session.view"] {
+                    let (call, reply) = wire.recv().await.unwrap();
+                    assert_eq!(call["method"], method);
+                    let args = &call["payload"];
+                    assert_eq!(args["session_id"], "s");
+                    let value = match method {
+                        "session.new_window" => {
+                            assert_eq!(args["focus"], false);
+                            assert_eq!(args["layout"]["block"]["options"]["command"], json!(["/bin/true"]));
+                            json!({"window_id":"extra","block_ids":["anchor"],"revision":2})
+                        }
+                        "com.superlogical.terminal.process" => {
+                            assert_eq!(args["block_id"], "anchor");
+                            json!({"last_exit":{"exit_code":0}})
+                        }
+                        "session.move_block" => {
+                            assert_eq!(args["block_id"], "shell");
+                            assert_eq!(args["anchor_block_id"], "anchor");
+                            json!({"$test_rpc_error":{"code":"conflict","message":"Layout changed","status":409}})
+                        }
+                        _ => partial.clone(),
+                    };
+                    reply.send(value).unwrap();
+                }
+            };
+            let check = async {
+                tokio::join!(worker, server);
+                loop {
+                    let shown = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.problem.is_some()).unwrap());
+                    if shown {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), check).await.unwrap();
+        });
+        assert!(wire.try_recv().is_err());
+        let detail = drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, cx| {
+                assert!(!v.retrying && v.retry.is_none());
+                v.problem.as_ref().unwrap().1.as_ref().unwrap().0.read(cx).text().to_owned()
+            })
+            .unwrap()
+        });
+        assert!(detail.contains("Check both tabs") && detail.contains("Layout changed"), "{detail}");
+        let st = desk.hub.state.lock().unwrap();
+        let live = &st.hosts["local"].sessions["s"];
+        assert_eq!(live.active_window_id.as_deref(), Some("original"));
+        let (tab, _, pane) = live.find_block("shell").unwrap();
+        assert_eq!(tab.window_id, "original");
+        assert_eq!(pane.owner.as_deref(), Some(owner));
+        assert_eq!(live.find_block("anchor").unwrap().0.window_id, "extra");
+    }
+
+    #[test]
     fn a_new_workspace_requires_the_requested_tab_and_focused_pane() {
         let mut view: SessionView = serde_json::from_value(json!({
             "revision":1, "session_id":"s", "active_window_id":"one",

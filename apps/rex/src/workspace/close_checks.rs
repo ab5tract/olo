@@ -159,7 +159,7 @@ fn bulk_close_never_expands_its_scope_after_the_first_reply_and_keeps_partial_un
 fn balance_after_close_yields_to_a_newer_drag() {
     let Some(hub) = crate::ui::workspace_actions::transfer_fixture("hub::workspace_dispatch::close_checks::balance_after_close_yields_to_a_newer_drag") else { return };
     hub.rt.block_on(async {
-        for case in ["off", "drag", "event", "wrong-id", "replaced", "balanced"] {
+        for case in ["off", "drag", "event", "wrong-id", "replaced", "balanced", "pending"] {
             tokio::time::timeout(Duration::from_secs(4), close_middle(&hub, case)).await.unwrap();
         }
     });
@@ -173,6 +173,7 @@ async fn close_middle(hub: &Arc<RexHub>, case: &str) {
     let ep = RexEndpoint::Unix(PathBuf::new());
     let mut host = HostRuntime::test_connected("lab", HashMap::new());
     host.control = Some(ctrl.clone());
+    host.endpoint = Some(ep.clone());
     host.window_tx = Some(tx);
     host.session_summaries.push(SessionSummary { session_id: "s".into(), label: "Test".into() });
     hub.state.lock().unwrap().hosts.insert("lab".into(), host);
@@ -212,11 +213,20 @@ async fn close_middle(hub: &Arc<RexHub>, case: &str) {
                 json!({"revision":2,"block_id":if case == "wrong-id" { "gone" } else { "a" }})
             }
             "session.resize_pane" => {
-                assert_eq!(case, "balanced");
-                assert_eq!(server.revision, 2);
-                assert_eq!(args, &json!({"session_id":"s","before_block_id":"k","after_block_id":"b","direction":"horizontal","ratio":0.5}));
-                server = layout(1, 3, 0.5);
-                json!({"revision":3})
+                let ratio = match (case, server.revision) {
+                    ("balanced", 2) => 0.5,
+                    ("pending", 2) => {
+                        // The server has not yet answered the automatic resize.
+                        hub.set_split_ratio("lab", "s", "split-b", 0.71);
+                        hub.set_split_ratio("lab", "s", "split-b", 0.74);
+                        0.5
+                    }
+                    ("pending", 3) => 0.74,
+                    _ => panic!("Unexpected resize during {case}"),
+                };
+                assert_eq!(args, &json!({"session_id":"s","before_block_id":"k","after_block_id":"b","direction":"horizontal","ratio":ratio}));
+                server = layout(1, server.revision + 1, ratio);
+                json!({"revision":server.revision})
             }
             _ => panic!("Unexpected request {call}"),
         };
@@ -230,6 +240,7 @@ async fn close_middle(hub: &Arc<RexHub>, case: &str) {
         live.windows[0].layers[0].layout.as_ref().unwrap().split.as_ref().unwrap().ratio,
         match case {
             "balanced" => 0.5,
+            "pending" => 0.74,
             "drag" | "event" => 0.72,
             _ => 2. / 3.,
         }
