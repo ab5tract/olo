@@ -71,6 +71,47 @@ fn request(desk: &crate::ui::client_tests::Desk, request: Value) -> Result<Outco
 }
 
 #[test]
+fn automation_steps_the_focused_find_field_without_enabling_terminal_input() {
+    use olo_kit::lint::drawn;
+    let Some(desk) = client_tests::Desk::open_otalk("ui::automation::tests::automation_steps_the_focused_find_field_without_enabling_terminal_input") else { return };
+    let block = client_tests::select_copy_test_pane(&desk);
+    drawn(&desk.window, |_| ());
+    {
+        let mut b = block.lock().unwrap();
+        b.terminal.vt_write(b"jade north\r\n");
+        b.terminal.vt_write(&b"sample\r\n".repeat(320));
+        b.terminal.vt_write(b"jade south\r\nready");
+    }
+    let run = |action: Value| request(&desk, json!({"intent":"RunRexActionIntent","action":action}));
+    run(json!("client.find.open")).unwrap();
+    drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert("jade".into())));
+    let hit = |index| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !drawn(&desk.window, move |cx| {
+            let label = find_said("jade", 2, Some(index), None);
+            let nodes = cx.agent_nodes();
+            nodes.iter().any(|n| n.role == "Label" && n.name.as_ref().is_some_and(|s| s.as_ref() == label))
+                && nodes.iter().any(|n| n.role == "TextInput" && n.focused && n.value.as_ref().is_some_and(|s| s.as_ref() == "jade"))
+        }) {
+            assert!(Instant::now() < deadline, "No Find result at index {index}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let b = block.lock().unwrap();
+        assert_eq!(b.search.selected_index(), Some(index));
+        let current = b.search.viewport_matches(&b.terminal).into_iter().find(|hit| hit.selected).unwrap();
+        assert_eq!(b.terminal.viewport_row_text(current.start_row).trim_end(), ["jade south", "jade north"][index]);
+    };
+    hit(0);
+    for action in [json!({"id":"pane.send_key","args":{"key":"x"}}), json!("pane.paste"), json!("client.scroll.bottom")] {
+        assert_eq!(run(action).unwrap_err(), "That Rex command is unavailable for this selection.");
+    }
+    run(json!("client.find.next")).unwrap();
+    hit(1);
+    run(json!("client.find.previous")).unwrap();
+    hit(0);
+}
+
+#[test]
 fn an_action_batch_waits_for_each_real_sidebar_change_and_stops_at_the_first_failure() {
     let Some(desk) = crate::ui::client_tests::Desk::open("ui::automation::tests::an_action_batch_waits_for_each_real_sidebar_change_and_stops_at_the_first_failure") else { return };
     let shown = || olo_kit::lint::drawn(&desk.window, |cx| cx.update_main_view(|view: &mut RexWindow, _| !view.side_pane.collapsed()).unwrap());

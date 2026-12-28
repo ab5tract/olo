@@ -422,6 +422,7 @@ struct WorkspaceSelection {
     block: Option<String>,
     active: bool,
     terminal: bool,
+    find_focused: bool,
     surface: Option<u32>,
     prompt: Option<u64>,
     pinned: Option<PinnedWorkspace>,
@@ -5187,6 +5188,7 @@ impl RexWindow {
             slot.selection.surface = surface;
             slot.selection.prompt = self.overlay.as_ref().map(|o| o.call.token);
             slot.selection.terminal = self.terminals_shown.get() && can_focus_otalk(self.overlay.is_some(), self.find_open, self.pending_focus.as_ref());
+            slot.selection.find_focused = self.terminals_shown.get() && self.pending_focus.is_none() && self.find_open && self.find_field.as_ref().is_some_and(|field| field.is_focused(cx));
         }
         if focus_changed || active_changed {
             files::activation::changed();

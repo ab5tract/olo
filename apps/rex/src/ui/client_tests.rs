@@ -7,6 +7,7 @@ mod activity_signals;
 mod diagnostics;
 mod notices;
 mod prompts;
+mod terminal_controls;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -177,7 +178,7 @@ impl Drop for Desk {
     }
 }
 
-fn select_copy_test_pane(desk: &Desk) -> Arc<Mutex<crate::hub::BlockRuntime>> {
+pub(super) fn select_copy_test_pane(desk: &Desk) -> Arc<Mutex<crate::hub::BlockRuntime>> {
     let target = crate::hub::files::install_test_pane(&desk.hub, desk.ctrl.clone());
     let block = {
         let mut state = desk.hub.state.lock().unwrap();

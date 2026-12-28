@@ -171,15 +171,21 @@ pub fn activate_workspace() -> bool {
     true
 }
 
-fn usable(scope: keymap::Scope, target: &WorkspaceSelection, copying: bool) -> bool {
+fn steps_find(spec: &keymap::CommandSpec) -> bool {
+    matches!(spec.id, "client.find.next" | "client.find.previous")
+}
+
+fn usable(spec: &keymap::CommandSpec, target: &WorkspaceSelection, copying: bool) -> bool {
     use keymap::Scope::*;
-    match scope {
+    match spec.scope {
         Application | Window => true,
         Host => !target.host.is_empty(),
         Session => target.session.is_some(),
         Tab => target.tab.is_some(),
         Pane => target.block.is_some(),
-        Terminal => target.terminal && target.block.is_some(),
+        // Find takes the keyboard. Only its two navigation commands can
+        // still act on the terminal while the field has focus.
+        Terminal => target.block.is_some() && (target.terminal || target.find_focused && steps_find(spec)),
         CopyMode => copying,
         Picker | Prefix | Key => false,
     }
@@ -281,7 +287,7 @@ fn inventory_for(target: &WorkspaceSelection, include_args: bool) -> Result<Inve
     }
     let mut actions: Vec<_> = keymap::action_catalog()
         .iter()
-        .filter(|spec| spec.automatable() && spec.supports_connection(active.as_ref()) && (spec.palette || include_args && spec.args_schema.is_some()) && usable(spec.scope, target, copying))
+        .filter(|spec| spec.automatable() && spec.supports_connection(active.as_ref()) && (spec.palette || include_args && spec.args_schema.is_some()) && usable(spec, target, copying))
         .map(|spec| Action { id: spec.id.into(), title: spec.title.into(), category: spec.category.into(), summary: spec.keywords.join(", ") })
         .collect();
     if let Some(app) = APP.get() {
@@ -658,6 +664,10 @@ impl CommandTarget {
         let before = &self.owner.selection;
         let changed = "The workspace changed. Choose the command again.";
         if self.owner.id != view.id || view.active_host != before.host || view.active_session != before.session {
+            return Err(changed.into());
+        }
+        if before.find_focused && keymap::action_spec(action).is_some_and(steps_find) && (!view.find_open || !view.terminals_shown.get() || view.pending_focus.is_some() || view.overlay.is_some())
+        {
             return Err(changed.into());
         }
         let target = app().keymap.target(action).ok_or("The selected command is no longer available.")?;
