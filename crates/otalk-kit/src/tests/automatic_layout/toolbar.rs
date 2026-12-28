@@ -121,6 +121,100 @@ fn toolbar_keeps_a_short_label_next_to_its_stepper_and_unit() {
     w.close();
 }
 
+#[test]
+fn a_toolbar_keeps_each_caption_with_its_menu_when_the_pairs_wrap() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Position {
+            state edge = 0
+            state display = 1
+            view { Panel(density: .compact) {
+                Toolbar(density: .compact) {
+                    Text("Am Rand anheften", name: "Edge label")
+                    Choices(["Oben", "Schwebendes Fenster"], edge, presentation: .menu, name: "Am Rand anheften", change: i => edge = i)
+                    Text("Bildschirm", name: "Display label")
+                    Choices(["Aktives Fenster", "Hauptbildschirm"], display, presentation: .menu, name: "Bildschirm", change: i => display = i)
+                }
+                Toolbar(density: .compact) {
+                    Text("Display", name: "Single label")
+                    Choices(["Pointer", "Active window"], display, presentation: .menu, name: "Display", change: i => display = i)
+                }
+                Toolbar(density: .compact) {
+                    Text("Quick Terminal", name: "Heading", emphasis: true)
+                    Choices(["Position", "Size"], edge, presentation: .menu, name: "Quick Terminal", change: i => edge = i)
+                }
+                Toolbar(density: .compact) {
+                    Text("Colors", width: 100, name: "Fixed label")
+                    Choices(["Light", "Dark"], edge, presentation: .menu, name: "Colors", change: i => edge = i)
+                }
+            } }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for width in [1080, 346] {
+            let nodes = room(w, width, 480, scale);
+            let ink = lint::drawn(w, review::drawn_text);
+            for (label, control) in [("Edge label", "Am Rand anheften"), ("Display label", "Bildschirm"), ("Single label", "Display")] {
+                let (tag, menu) = (named(&nodes, label), named(&nodes, control));
+                let printed = ink.iter().find(|t| t.label == control).unwrap_or_else(|| panic!("Missing caption {control:?}"));
+                let gap = menu.x - printed.rect.right();
+                assert!(((m::TIGHT - 1.)..=m::SPACING).contains(&gap), "{control}: {gap} points from the last letter to the menu at {width}, {scale}×");
+                near(menu.x - right(tag), m::TIGHT, label);
+                near(menu.y + menu.height / 2., tag.y + tag.height / 2., control);
+                inside(menu, width, 480);
+            }
+            let first = named(&nodes, "Am Rand anheften");
+            let next = named(&nodes, "Display label");
+            if width == 346 {
+                assert!(next.y >= bottom(first));
+                near(next.x, named(&nodes, "Edge label").x, "wrapped caption");
+            } else {
+                assert!(next.x >= right(first) + m::SPACING);
+                near(first.y, named(&nodes, "Bildschirm").y, "wide menus");
+            }
+            near(right(named(&nodes, "Quick Terminal")), width as f32 - m::WINDOW_INSET, "heading menu");
+            near(named(&nodes, "Fixed label").width, 100., "explicit width");
+            for word in ["Oben", "Hauptbildschirm"] {
+                assert!(ink.iter().any(|t| t.label == word), "{word:?} at {width}, {scale}×");
+            }
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn a_menu_keeps_focus_when_the_window_hides_its_caption() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Quick {
+            state edge = 0
+            state display = 1
+            view { Panel(density: .compact) {
+                Toolbar(density: .compact) {
+                    if !window.narrow { Text("Edge") }
+                    Choices(["Top", "Bottom"], edge, presentation: .menu, name: "Edge", id: "edge-field", change: i => edge = i)
+                    if !window.narrow { Text("Display") }
+                    Choices(["Pointer", "Primary"], display, presentation: .menu, name: "Display", id: "display-field", change: i => display = i)
+                }
+            } }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    room(w, 720, 480, 1.5);
+    type_key(w, "tab");
+    type_key(w, "tab");
+    for width in [720, 346, 720] {
+        let nodes = room(w, width, 480, 1.5);
+        let field = nodes.iter().find(|n| n.role == "ComboBox" && n.name.as_deref() == Some("Display")).unwrap();
+        assert!(field.focused, "The display menu lost focus at {width} points.");
+    }
+    type_key(w, "space");
+    let entries = lint::drawn(w, |cx| menu::shown(cx).unwrap().entries("").entries);
+    assert_eq!(entries[0].label, "Pointer");
+    w.close();
+}
+
 const BROWSER: &str = r#"app Browser {
     state count = 0
     view {

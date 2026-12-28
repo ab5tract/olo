@@ -303,6 +303,29 @@ fn automatic_heading(row: &Node) -> bool {
         })
 }
 
+fn named_menu(n: &Node) -> bool {
+    n.kind == "Choices" && n.string("presentation") == "menu" && !n.string("name").is_empty() && !components::explicit_width(n)
+}
+
+// A caption repeated as the menu's accessible name belongs to that
+// field. A toolbar title still pushes the controls to the far edge.
+fn menu_pairs(row: &Node) -> bool {
+    !row.children.is_empty()
+        && row.string("subject").is_empty()
+        && !row.props.contains_key("gap")
+        && row.children.chunks(2).all(|pair| {
+            let [label, field] = pair else { return false };
+            label.kind == "Text"
+                && named_menu(field)
+                && field.string("name") == label.string("content")
+                && line_control(label)
+                && !bold(label)
+                && label.callbacks.is_empty()
+                && !components::explicit_width(label)
+                && pair.iter().all(|c| !c.flag("away") && components::inset(c) == 0. && components::margins(c, 0.) == (0., 0.))
+        })
+}
+
 // A plain label that fits its automatic minimum belongs with the
 // stepper. Keep the unit after it at its natural width as well.
 fn stepper_label(row: &Node) -> bool {
@@ -1216,10 +1239,21 @@ impl Controls {
                     None
                 };
                 let mut remaining = !(toolbar && stepper_label(n));
+                let paired = toolbar && menu_pairs(n);
+                let mut caption = None;
+                if paired {
+                    root = root.gap_x(px(2. * gap));
+                }
                 let folded = selector.is_some();
                 let mut apart = false;
                 let separate = actions && n.string("position").is_empty() && !children(n).any(|c| c.kind == "Space");
                 for (index, (c, fixed)) in toolbar_items(n, scale).enumerate() {
+                    if paired && c.kind == "Text" {
+                        // Leave a device pixel for snapping the caption edges.
+                        let name_width = (natural(c) + 1. / scale).min(width);
+                        caption = Some(self.element(c, false, selected, gestures, flow.inside(width), cx).w(px(name_width)).flex_shrink_0());
+                        continue;
+                    }
                     if matches!(fitted, Some(Compact::More(kept)) if kept == commands) {
                         root = root.child(components::remaining(n, commands, width, cx));
                         break;
@@ -1286,6 +1320,12 @@ impl Controls {
                     }
                     if tabs && flow.document && !folded && !cell.document && c.kind == "Button" {
                         item = item.mb(px(m::TIGHT));
+                    }
+                    if toolbar && named_menu(c) && components::inset(c) == 0. && components::margins(c, 0.) == (0., 0.) {
+                        // Keep the menu under the same parent when a narrower
+                        // window hides its caption, so it keeps the keyboard.
+                        let field = div().id(c.key.clone()).flex().flex_wrap().items_center().max_w(px(width)).flex_shrink_0().gap(px(m::TIGHT));
+                        item = field.children(caption.take()).child(item);
                     }
                     root = root.child(item);
                 }
