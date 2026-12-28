@@ -102,7 +102,7 @@ impl Picker {
 }
 
 pub(crate) fn caption(node: &Node) -> &str {
-    if node.string("label").is_empty() { node.label() } else { node.string("label") }
+    node.menu_caption()
 }
 
 pub(crate) fn buttons(parent: &Node) -> impl Iterator<Item = &Node> {

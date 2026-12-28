@@ -9,6 +9,8 @@ mod components;
 mod forms;
 #[path = "tests/grid.rs"]
 mod grid;
+#[path = "tests/history.rs"]
+mod history;
 #[path = "tests/ime.rs"]
 mod ime;
 #[path = "tests/multiline.rs"]

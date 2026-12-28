@@ -1165,3 +1165,26 @@ fn a_constrained_date_field_in_a_wide_panel_uses_its_popup() {
         w.close();
     }
 }
+
+#[test]
+fn focused_calendar_does_not_advertise_window_history() {
+    let _lint = Lint::new();
+    let source = LOG.replace("on key(k)", "on undo { changes += 1 }\n    on redo { changes += 1 }\n    on key(k)");
+    let hub = open_log(&source, Day::new(2028, 2, 29), None);
+    let w = &hub.windows[&1];
+    room(w, 840, 560, 1.);
+    focus_field(w);
+    type_key(w, "alt-down");
+    assert!(!field(w).focused);
+    assert!(on(w, |window, cx| window.controls.inputs.editing(cx)));
+    for command in ["undo", "redo"] {
+        let enabled = on(w, move |window, cx| window.menus(cx).iter().flat_map(|m| m.entries("test").entries).find(|entry| entry.command == command).unwrap().enabled);
+        assert!(!enabled, "{command}");
+        assert!(!on(w, move |window, cx| window.command(command, cx)));
+    }
+    type_key(w, "ctrl-z");
+    type_key(w, "escape");
+    assert!(field(w).focused);
+    assert_eq!(state(w)["changes"], 0);
+    w.close();
+}

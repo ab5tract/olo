@@ -47,6 +47,14 @@ layout, keep its structure and the IDs of controls the person uses.
   caption if a shorter label would be clear. The toolbar can move
   trailing commands to **More** in a short window. Use `Confirmation` before a
   destructive action. Give long tasks a cancellable `Progress`.
+* Give the window an `on undo when canUndo()` handler for a reversible
+  action. Use the same condition for any Undo button. Use `on redo` if
+  the app can repeat the action. The **Edit** menu supplies the user's
+  shortcuts. Leave Ctrl+Z out of `on key` so the focused editor can undo
+  its own typing. Test both routes with `press("Ctrl+Z")`, including a
+  second press after the last step. See `"$otalk" guide views`.
+* Check window shortcuts with each pane hidden in turn. After Back hides
+  a draft, Ctrl+S must leave it alone until the user returns to the form.
 * Use `DataTable` for in-memory records. Supply headings and rows.
   Set `query` from a field with `search: true`. Use stable keys if rows
   can move. The host sorts and filters, and `select` gets the original

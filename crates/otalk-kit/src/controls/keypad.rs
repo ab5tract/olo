@@ -22,10 +22,6 @@ fn visible(n: &Node) -> bool {
     !n.flag("away") && !n.flag("hidden") && !n.flag("secret")
 }
 
-pub(crate) fn commands(view: &View) -> Option<&Node> {
-    view.nodes.iter().find(|n| n.kind == "Commands" && visible(n) && !n.flag("disabled") && valid_context_label(gestures::caption(n)))
-}
-
 // Only a single readout with an optional keypad can size its window
 // from the number of rows. A readout in another view is an ordinary field.
 fn calculator(view: &View) -> Option<(&Node, Option<&Node>)> {
@@ -129,7 +125,7 @@ pub(crate) fn context(w: &mut Window, commands_key: &str, press: &MouseDownEvent
         return;
     }
     let Some(view) = w.component_view() else { return };
-    let Some(node) = commands(view).filter(|n| n.key == commands_key) else { return };
+    let Some(node) = view.command_menu().filter(|n| n.key == commands_key) else { return };
     // Right-clicking the inset blurs the field before the menu opens.
     // Restore the calculator's entry before asking which edits are available.
     if let Some((display, _)) = calculator(view)
@@ -149,7 +145,7 @@ pub(crate) fn context(w: &mut Window, commands_key: &str, press: &MouseDownEvent
     let original = popup.clone();
     let available = items(node).filter_map(|n| Some((n.key.clone(), gestures::caption(n).to_owned(), n.flag("selected"), event(n)?))).collect::<Vec<_>>();
     let choose = cx.listener(move |w: &mut Window, command: &str, cx| {
-        let Some(current) = w.component_view().and_then(commands) else { return };
+        let Some(current) = w.component_view().and_then(View::command_menu) else { return };
         if w.revision_id() != revision || current.key != parent || gestures::caption(current) != caption {
             return;
         }

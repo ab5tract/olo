@@ -56,3 +56,10 @@ fn an_editor_keeps_its_shortcuts_while_a_window_uses_its_own_history() {
         ],
     );
 }
+
+#[test]
+fn the_counter_example_uses_the_windows_undo_and_redo() {
+    let guide = otalk_lang::guide::topic("views").unwrap();
+    let source = guide.split("```otalk\n").skip(1).filter_map(|s| s.split_once("```")).map(|(code, _)| code).find(|s| s.contains("app Counter")).unwrap();
+    run(source, &[click("add"), click("add"), press("Ctrl+Z"), press("Ctrl+Z"), expect("total/reading", "0"), press("Ctrl+Y"), expect("total/reading", "1")]);
+}

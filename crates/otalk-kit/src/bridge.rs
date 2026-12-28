@@ -1313,19 +1313,34 @@ impl Window {
         self.gestures.carrying() && self.viewport.1 < 240.
     }
 
+    fn history_event(&self, command: &str) -> Option<&'static str> {
+        let event = match command {
+            "undo" => "undo",
+            "redo" => "redo",
+            _ => return None,
+        };
+        let view = self.component_view()?;
+        if !self.handles(event) || view.history_disabled(event) || self.closing || self.options.embedded || self.options.foundation != Foundation::None || view.command_menu().is_some() {
+            return None;
+        }
+        Some(event)
+    }
+
     fn menus(&self, cx: &mut Cx<Self>) -> Vec<Menu> {
         if !self.access.shown() && !self.cleaning() {
             let native = self.controls.platform.menus(cx);
             if !native.is_empty() {
                 return native;
             }
-            if let Some(commands) = self.picture.as_ref().and_then(|p| keypad::commands(&p.view)) {
+            if let Some(commands) = self.picture.as_ref().and_then(|p| p.view.command_menu()) {
                 return vec![keypad::menu(commands, &self.controls.inputs, cx)];
             }
         }
         let mut menus = vec![Menu::new("File").app_items(None).item("New Window", "new-window").close_quit()];
         if !self.access.shown() && !self.cleaning() {
-            menus.push(self.controls.inputs.menu(cx));
+            let undo = self.history_event("undo").is_some();
+            let redo = self.history_event("redo").is_some();
+            menus.push(self.controls.inputs.menu_with_history(cx, undo, redo));
         }
         if !self.access.shown()
             && let Some(picture) = &self.picture
@@ -1554,7 +1569,7 @@ impl View for Window {
             } else {
                 root.child(self.menu_row(cx))
             };
-            if let Some(commands) = self.component_view().and_then(keypad::commands) {
+            if let Some(commands) = self.component_view().and_then(otalk_runtime::View::command_menu) {
                 let key = commands.key.clone();
                 root = root.on_mouse_down(olo_kit::MouseButton::Right, cx.listener(move |w: &mut Window, e: &olo_kit::MouseDownEvent, cx| keypad::context(w, &key, e, cx))).capture_key_down(
                     cx.listener(|w: &mut Window, e: &KeyDownEvent, cx| {
@@ -1880,6 +1895,11 @@ impl View for Window {
                     }
                     let Some(action) = button_action(button) else { return false };
                     self.invoke(key, action, vec![], cx);
+                } else if let Some(event) = self.history_event(command)
+                    && !self.controls.inputs.editing(cx)
+                    && !self.controls.inputs.composing(cx)
+                {
+                    self.enqueue(Task::Event(event, vec![]), None, cx);
                 } else {
                     return self.controls.platform.command(command, cx) || self.controls.inputs.command(command, cx);
                 }

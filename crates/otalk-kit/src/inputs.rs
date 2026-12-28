@@ -583,7 +583,17 @@ impl Inputs {
     }
 
     pub(crate) fn menu(&self, cx: &WindowCx) -> Menu {
-        let (undo, redo, cut, copy, paste, all) = self.focused(cx).map_or((false, false, false, false, false, false), |input| input.enabled(cx));
+        self.menu_with_history(cx, false, false)
+    }
+
+    pub(crate) fn menu_with_history(&self, cx: &WindowCx, undo: bool, redo: bool) -> Menu {
+        let (undo, redo, cut, copy, paste, all) = if let Some(input) = self.focused(cx) {
+            input.enabled(cx)
+        } else {
+            // A DatePicker can move focus from the text field into its month.
+            let active = (undo || redo) && !self.editing(cx) && !self.composing(cx);
+            (undo && active, redo && active, false, false, false, false)
+        };
         undo::edit_items_named(Menu::new("Edit"), undo.then_some(""), redo.then_some(""))
             .separator()
             .item("Cut", "cut")
