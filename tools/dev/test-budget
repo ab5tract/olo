@@ -7,9 +7,9 @@
 
 The release suite needs a fresh result for every test, even in the dev
 profile. Build its test programs with `jato cargo test --workspace --no-run`
-and time only `JATO_DISABLE=1 jato cargo test --workspace --no-fail-fast`.
-The timed pass runs Cargo directly on the verified build. A process
-observer can stall the private terminals in Armada's tests. Without
+and time only `JATO_OBSERVE=compilers jato cargo test --workspace --no-fail-fast`.
+On the verified build, Cargo decides what to rebuild. Jato caches compiler
+calls and leaves the private terminals in Armada's tests alone. Without
 Jato, use Cargo for both steps. Report the slowest tests from libtest's
 `--report-time`. The five-minute goal never decides whether a run passes.
 A build error, a test or program failure, or a timeout makes the command
@@ -188,6 +188,9 @@ if not (repo / "Cargo.toml").is_file():
 # The kit can read the desktop keyboard profile on its first palette lookup,
 # even in a headless test. Keep the desktop out of both Cargo commands.
 suite_env = os.environ.copy()
+# Always check the build inputs before giving Cargo the timed pass.
+for key in ("JATO_OBSERVE", "JATO_DISABLE"):
+    suite_env.pop(key, None)
 for key in ("OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID", "OLO_REAL_SESSION", "OLO_SHELL_ID",
             "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "OLO_LANGUAGE", "OLO_THEME", "OLO_LOOK"):
     suite_env.pop(key, None)
@@ -379,10 +382,9 @@ stuck = None
 COMPILING = re.compile(rb"^\s*Compiling \S")
 STARTED = re.compile(rb"^\s*(Running|Doc-tests) |^running \d+ tests?$")
 compiled = []
-# The checkout, profile and test executables were checked above. Keep the
-# build cache for compilation and let Cargo run tests and doctests without
-# observing each system call in every child of a terminal.
-live_env = dict(suite_env, JATO_DISABLE="1") if runner[0] == "jato" else suite_env
+# We checked the checkout, profile and executables above. Only this pass
+# can use Cargo's freshness checks without Jato observing the tests.
+live_env = dict(suite_env, JATO_OBSERVE="compilers") if runner[0] == "jato" else suite_env
 run = subprocess.Popen(
     [*runner, *profile, "--workspace", "--no-fail-fast", "--", "-Z", "unstable-options", "--report-time"],
     cwd=repo, env=live_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

@@ -92,9 +92,10 @@ case "$*" in
         [ -z "${WAYLAND_DISPLAY+x}${WAYLAND_SOCKET+x}${OLO_LANGUAGE+x}${OLO_THEME+x}${OLO_LOOK+x}" ] || exit 4
         [ "$OLO_DATA" = "$PWD/data" ] && [ "$OLO_REX_TEST_BUILDS" = "$PWD/builds" ] || exit 5
         [ "$TMPDIR" = "$PWD" ] && [ "$JATO_CACHE_DIR" = "$PWD/cache" ] && [ "$OLO_RELEASE_TAG" = "test-tag" ] || exit 6
+        [ -z "${JATO_DISABLE+x}" ] || exit 9
         case "${0##*/} $*" in
-            jato*--no-fail-fast*) [ "$JATO_DISABLE" = 1 ] || exit 7 ;;
-            *) [ -z "${JATO_DISABLE+x}" ] || exit 8 ;;
+            jato*--no-fail-fast*) [ "$JATO_OBSERVE" = compilers ] || exit 7 ;;
+            *) [ -z "${JATO_OBSERVE+x}" ] || exit 8 ;;
         esac
         ;;
 esac
@@ -112,6 +113,7 @@ esac
                            OLO_SHELL_ID="shell", WAYLAND_DISPLAY="wayland-test", WAYLAND_SOCKET="17",
                            OLO_LANGUAGE="fr", OLO_THEME="night", OLO_LOOK="host", OLO_DATA="/other/data",
                            OLO_REX_TEST_BUILDS=str(self.root / "builds"), TMPDIR=str(self.root),
+                           JATO_DISABLE="1", JATO_OBSERVE="compilers",
                            JATO_CACHE_DIR=str(self.root / "cache"), OLO_RELEASE_TAG="test-tag")
             for phase in phases:
                 run = subprocess.run([sys.executable, tool, *args, *phase], cwd=self.root, env=env, capture_output=True, text=True)

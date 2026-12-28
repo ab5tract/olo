@@ -10367,8 +10367,9 @@ During release preparation, `tools/publish-release.sh` calls
 `tools/dev/test-budget` once for the full suite in the dev profile.
 It builds the test programs with `jato cargo test --workspace --no-run`
 before starting the timer. It checks the source tree and test binaries,
-then runs `JATO_DISABLE=1 jato cargo test --workspace --no-fail-fast`
-in that same checkout. This gives Cargo the timed pass directly.
+then runs `JATO_OBSERVE=compilers jato cargo test --workspace --no-fail-fast`
+in that same checkout. Only for this timed pass does Cargo decide what
+needs rebuilding on its own. Jato still caches compiler calls.
 Observing system calls slowed Armada’s terminal tests enough to stall
 their private daemons. Cargo still runs all selected tests and doctests.
 The runner uses the checkout’s data and removes the caller’s desktop
