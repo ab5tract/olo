@@ -370,6 +370,101 @@ async fn only_a_confirmed_package_can_replace_the_active_shared_server() {
 }
 
 #[tokio::test]
+async fn a_server_update_keeps_the_approved_route_account_and_service_scope() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Change {
+        Address,
+        Account,
+        Scope,
+        Unmanaged,
+    }
+
+    struct Fixture {
+        host: Machine<'static>,
+        change: Option<Change>,
+        after_submission: bool,
+    }
+
+    impl Fixture {
+        fn changed(&self, what: Change) -> bool {
+            self.change == Some(what) && self.host.changed == self.after_submission
+        }
+    }
+
+    impl Runner for Fixture {
+        fn management_address(&self) -> String {
+            if self.changed(Change::Address) { "second.invalid".into() } else { "first.invalid".into() }
+        }
+
+        fn rex_scope(&self) -> Option<RexScope> {
+            if self.changed(Change::Unmanaged) {
+                None
+            } else if self.changed(Change::Scope) {
+                Some(RexScope::Shared)
+            } else {
+                Some(RexScope::User)
+            }
+        }
+
+        async fn run(&mut self, root: bool, command: &str, said: &mut (dyn FnMut(&str) + Send)) -> Result<Ran, Failed> {
+            assert!(self.host.home.is_none());
+            let mut answer = self.host.run(root, command, said).await?;
+            if !root && self.changed(Change::Account) && command.contains("uname -s") {
+                answer.stdout = answer.stdout.replace("user=alice\n", "user=other\n");
+                answer.output.clone_from(&answer.stdout);
+            }
+            Ok(answer)
+        }
+    }
+
+    for change in [Change::Address, Change::Account, Change::Scope, Change::Unmanaged] {
+        for after_submission in [false, true] {
+            let mut fixture = Fixture { host: Machine::default(), change: None, after_submission };
+            let plan = look(&mut fixture, true).await.unwrap().update_plan(Some(Channel::Snapshot)).unwrap();
+            fixture.change = Some(change);
+            let failure = upgrade::apply(&mut fixture, &plan, true, &AtomicBool::new(false), &mut |_| {}).await.unwrap_err();
+            assert_eq!(fixture.host.receipt.len(), usize::from(after_submission), "{change:?}");
+            assert_eq!(fixture.host.changed, after_submission, "{change:?}");
+            if after_submission {
+                assert!(failure.why.contains("confirmed installation") && failure.why.contains("/var/backups/olo-rex/"), "{change:?}: {failure}");
+            } else if change == Change::Unmanaged {
+                assert!(failure.why.contains("administrator"), "{failure}");
+            } else {
+                assert!(failure.why.contains("confirm again"), "{change:?}: {failure}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelling_an_update_before_submission_differs_from_closing_it_during_installation() {
+    use std::sync::atomic::Ordering;
+
+    for stage in [upgrade::CHECKING, "Preparing the update…", "Installing Rex…"] {
+        let mut host = Machine { shared: true, sessions: 2, ..Default::default() };
+        let plan = look(&mut host, true).await.unwrap().update_plan(Some(Channel::Snapshot)).unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = upgrade::apply(&mut host, &plan, true, &cancel, &mut |line| {
+            if line == stage {
+                cancel.store(true, Ordering::Release);
+            }
+        })
+        .await;
+        assert!(cancel.load(Ordering::Acquire), "{stage}");
+        if stage == "Installing Rex…" {
+            let after = result.unwrap();
+            assert_eq!(host.receipt.len(), 1);
+            assert_eq!(after.upgrade.commit, SNAPSHOT);
+            assert_eq!(after.upgrade.activation(), Activation::Unverified);
+            assert!(after.upgrade.recovery.is_some());
+        } else {
+            assert_eq!(result.unwrap_err().why, upgrade::CANCELLED);
+            assert!(!host.changed && host.receipt.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn preview_to_snapshot_is_a_downgrade_even_with_a_higher_api() {
     let mut host = Machine { before: Some(Channel::Preview), ..Default::default() };
     let server = look(&mut host, true).await.unwrap();

@@ -14,7 +14,7 @@ def show(data):
 
 show(b"\033[2J\033[Htrace-ready")
 steps = [
-    (b"A", b"\033[3J\033[2J\033[H" + b"history\r\n" * 40 + b"primary:e"),
+    (b"A", b"\033[3J\033[2J\033[H" + b"".join(b"history-%02d\r\n" % i for i in range(40)) + b"primary:e"),
     (b"B", b"\xcc\x81"),
     (b"C", b"\033[?1049h\033[?2004h\033[?1h\033[2J\033[Heditor:\xe7\x95\x8c\033[2;1H\033[38;2;7;"),
     (b"D", b"19;31mTAIL\033[0m\033[3;1H\033_Ga=T,f=24,s=1,v=1,i=7,q=2;ESIz\033\\\033[4;1Himage-ready"),
@@ -137,6 +137,22 @@ impl Reader {
                 assert_eq!(b.terminal.kitty_image_rgba(7).unwrap().rgba, [17, 34, 51, 255]);
             }
         }
+        if marker == "control-restored" {
+            // Compare with one fixed transcript across builds. Two replicas
+            // could agree even if the same line went missing in both.
+            let mut lines: Vec<String> = (0..40).map(|i| format!("history-{i:02}")).collect();
+            lines.extend(["primary:e\u{301}".to_owned(), marker.to_owned()]);
+            for b in [&*actual, &*expected] {
+                let terminal = &b.terminal;
+                assert_eq!(terminal.size(), (62, 16));
+                assert_eq!(terminal.active_cursor(), Some((16, 15)));
+                assert_eq!(terminal.scrollbar().history_rows(), 26);
+                let text = terminal.format(olo_rex_vt::FormatKind::Plain, false, true).unwrap();
+                let got = text.lines().map(|line| line.trim_end().to_owned()).collect::<Vec<_>>();
+                assert_eq!(got, lines);
+            }
+            eprintln!("Both replicas retained all 42 lines, including 26 rows of history.");
+        }
         eprintln!("Both terminal readers reached {marker}.");
     }
 }
@@ -248,4 +264,87 @@ pub(super) async fn run(hub: &Arc<RexHub>, link: &Link, server: &Server, helper:
         let _ = helper.kill();
         helper.wait().unwrap();
     }
+}
+
+/// Let the server finish a move, then lose the control reply while the
+/// app's workspace worker is still waiting for it.
+pub(super) async fn lost_transfer(hub: &Arc<RexHub>, link: &Link, server: &Server) {
+    let app = until("the app's connection", || control(hub)).await;
+    let original = session(hub, &app).await;
+    let dest = app.session_create(Some("Destination"), None).await.unwrap().payload;
+    let sibling = BlockKey { host_key: "local".into(), session_id: dest["session_id"].as_str().unwrap().into(), block_id: dest["initial_windows"][0]["block_ids"][0].as_str().unwrap().into() };
+    until("the destination terminal", || hub.writer_for_key(&sibling, Some(&app))).await;
+    let from = &original.session_id;
+    let to = &sibling.session_id;
+    let moved = BlockKey { session_id: to.clone(), ..original.clone() };
+    let observer = observer(server, from).await;
+    observer.session_attach(to).await.unwrap();
+    app.session_new_window_with_focus(from, None, None, false).await.unwrap();
+    let view = until("both source tabs", || {
+        let state = hub.state.lock().unwrap();
+        let view = state.hosts["local"].sessions.get(from)?;
+        (view.windows.len() == 2).then(|| view.clone())
+    })
+    .await;
+    let tab = &view.find_block(&original.block_id).unwrap().0.window_id;
+    assert_eq!(view.active_window_id.as_ref(), Some(tab));
+
+    let log = server.dir.join("moving-keys");
+    hub.send_input(&original, format!("stty -echo; cat > {}\r", shell_quote(&log.to_string_lossy())).into_bytes());
+    until("input recorder", || log.exists().then_some(())).await;
+    hub.send_input(&original, b"before\r".to_vec());
+    until("input before the transfer", || (std::fs::read(&log).unwrap() == b"before\n").then_some(())).await;
+    let pid = async |key: &BlockKey| observer.terminal_process(&key.session_id, &key.block_id).await.unwrap().payload.child.unwrap().pid;
+    let running = pid(&original).await;
+    let untouched = pid(&sibling).await;
+
+    link.steer.hold_transfer_answer.store(true, Ordering::SeqCst);
+    let reply = hub.workspace_edit("local", &view, crate::workspace::Edit::Transfer { to: to.clone() }, None);
+    tokio::pin!(reply);
+    tokio::select! {
+        result = &mut reply => panic!("The transfer finished before the test held its reply: {result:?}"),
+        _ = until("the held transfer reply", || (link.steer.answers_held.load(Ordering::SeqCst) == 1).then_some(())) => {}
+    }
+    let left = observer.session_view(from).await.unwrap().payload;
+    let right = observer.session_view(to).await.unwrap().payload;
+    assert!(left.find_block(&original.block_id).is_none());
+    assert_eq!(&right.find_block(&moved.block_id).unwrap().0.window_id, tab);
+    app.close();
+    // The two session events can precede the lost reply. If they confirmed
+    // the move, the result must identify that exact tab and destination.
+    if let Ok(result) = reply.await {
+        assert_eq!(result["session_id"].as_str(), Some(to.as_str()));
+        assert_eq!(result["window_id"].as_str(), Some(tab.as_str()));
+    }
+    let current = until("new control connection", || control(hub).filter(|c| !c.same_connection(&app))).await;
+    until("the moved tab and the other two tabs", || {
+        let state = hub.state.lock().unwrap();
+        let sessions = &state.hosts["local"].sessions;
+        let source = sessions.get(from)?;
+        let dest = sessions.get(to)?;
+        (source.revision >= left.revision
+            && dest.revision >= right.revision
+            && source.windows.len() == 1
+            && dest.windows.len() == 2
+            && source.find_block(&original.block_id).is_none()
+            && &dest.find_block(&moved.block_id)?.0.window_id == tab
+            && dest.find_block(&sibling.block_id).is_some()
+            && !state.blocks.contains_key(&original))
+        .then_some(())
+    })
+    .await;
+    until("the moved terminal's new stream", || hub.writer_for_key(&moved, Some(&current))).await;
+    assert!(hub.writer_for_key(&original, None).is_none());
+    hub.send_input(&original, b"stale\r".to_vec());
+    hub.send_input(&moved, b"after\r".to_vec());
+    let input = until("input after the transfer", || {
+        let contents = std::fs::read(&log).unwrap();
+        contents.ends_with(b"after\n").then_some(contents)
+    })
+    .await;
+    assert_eq!(input.as_slice(), b"before\nafter\n");
+    assert_eq!(pid(&moved).await, running);
+    assert_eq!(pid(&sibling).await, untouched);
+    assert_eq!(link.steer.transfers.load(Ordering::SeqCst), 1);
+    eprintln!("One transfer survived a lost reply. Both programs kept their PIDs and the old pane rejected input.");
 }

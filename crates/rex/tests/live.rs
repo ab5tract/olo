@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
+#[path = "live/early.rs"]
+mod early;
 #[path = "live/providers.rs"]
 mod providers;
 mod scratch;

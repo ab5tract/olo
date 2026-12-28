@@ -25,8 +25,15 @@ async fn answer(ws: &mut Peer, request: &Value, payload: Value) {
 }
 
 async fn welcome(stream: DuplexStream, chosen: u32, maximum: u32) -> Peer {
-    let mut ws = accept_hdr_async(stream, |_: &Request, mut response: Response| {
+    welcome_via(stream, chosen, maximum, None).await
+}
+
+async fn welcome_via(stream: DuplexStream, chosen: u32, maximum: u32, link: Option<&'static str>) -> Peer {
+    let mut ws = accept_hdr_async(stream, move |_: &Request, mut response: Response| {
         response.headers_mut().insert("Sec-WebSocket-Protocol", CONTROL_SUBPROTOCOL.parse().unwrap());
+        if let Some(version) = link {
+            response.headers_mut().insert("x-olo-rex-link", version.parse().unwrap());
+        }
         Ok(response)
     })
     .await
@@ -40,6 +47,45 @@ async fn welcome(stream: DuplexStream, chosen: u32, maximum: u32) -> Peer {
     });
     ws.send(Message::Text(reply.to_string().into())).await.unwrap();
     ws
+}
+
+#[tokio::test]
+async fn the_link_header_selects_ordered_input_independently_of_the_server_revision() {
+    // A reconnect can land on a helper that only orders input, one that
+    // also reports the input mode, or a direct server connection.
+    for (header, revision, ordered) in [(Some("2"), 1, true), (None, 75, false), (Some("1"), 19, true), (Some("unknown"), 19, false)] {
+        let (app, server) = duplex(8192);
+        let on = ControlClient::connect_with_range(app, "localhost", ClientIdentity::a_test(), None, ApiRange::pinned(revision));
+        let (connection, mut peer) = tokio::join!(on, welcome_via(server, revision, 75, header));
+        let (client, _events) = connection.unwrap();
+        assert_eq!(client.api_revision(), revision);
+        assert_eq!(client.keeps_typing_in_order(), ordered);
+        assert_eq!(client.last_typed(), 0);
+        if ordered {
+            let write = client.send_terminal_write("s", "b", "a").unwrap();
+            let key =
+                olo_rex_client::KeyEvent { key: "key_g".into(), mods: "ctrl".into(), consumed_mods: "".into(), text: "".into(), unshifted_codepoint: 103, composing: false, action: "press".into() };
+            let press = client.send_client_key("s", Some("b"), &key).unwrap();
+            let first = read(&mut peer).await;
+            let second = read(&mut peer).await;
+            assert_eq!(first["method"], "com.superlogical.terminal.write");
+            assert_eq!(second["method"], "client.key");
+            assert!(second["payload"].get("prefix").is_none());
+            assert_eq!(client.last_typed().to_string(), second["id"].as_str().unwrap());
+            answer(&mut peer, &first, json!({})).await;
+            answer(&mut peer, &second, json!({"handled":false})).await;
+            write.await.unwrap();
+            assert_eq!(press.await.unwrap().payload["handled"], false);
+        } else {
+            exchange(&mut peer, client.terminal_write("s", "b", "a"), json!({})).await.0.unwrap();
+            assert_eq!(client.last_typed(), 0);
+        }
+        let last = client.last_typed();
+        let (answer, wire) = exchange(&mut peer, client.session_list(), json!({"sessions":[]})).await;
+        answer.unwrap();
+        assert_eq!(wire["method"], "session.list");
+        assert_eq!(client.last_typed(), last);
+    }
 }
 
 #[tokio::test]
@@ -94,6 +140,30 @@ async fn exchange<T>(ws: &mut Peer, call: impl Future<Output = Result<RpcResult<
 }
 
 #[tokio::test]
+async fn early_requests_omit_unselected_fields_and_gate_bootstrap_tickets() {
+    for revision in [1, 7, 8, 19] {
+        let (client, mut peer) = connected(revision).await;
+        let request =
+            olo_rex_client::DataTicketRequest { creator_name: "com.superlogical.terminal".into(), data_ref_id: "terminal".into(), subprotocol: Some(olo_rex_client::DATA_TERMINAL_SUBPROTOCOL.into()) };
+        let payload = json!({"client_id":"c","server_status":{"pid":1,"instance_id":"i"},"attach_all":{"sessions":[]}});
+        let (reply, wire) = exchange(&mut peer, client.session_bootstrap("all", None, None, &[]), payload.clone()).await;
+        reply.unwrap();
+        assert_eq!(wire["payload"], json!({"event_scope":"all"}));
+        let mut expected = json!({"event_scope":"all","preferred_session_id":"s"});
+        if revision >= 8 {
+            expected["data_tickets"] = json!([request]);
+        }
+        let (reply, wire) = exchange(&mut peer, client.session_bootstrap("all", Some("s"), None, &[request]), payload).await;
+        reply.unwrap();
+        assert_eq!(wire["payload"], expected);
+
+        let (reply, wire) = exchange(&mut peer, client.session_create(None, None), json!({})).await;
+        reply.unwrap();
+        assert_eq!(wire["payload"], json!({"initial_windows":[{"layout":{"block":{"flavor":"com.superlogical.terminal.shell"}}}]}));
+    }
+}
+
+#[tokio::test]
 async fn welcome_must_be_in_both_ranges() {
     for (range, selected, maximum) in [(ApiRange::pinned(19), 20, 75), (ApiRange::pinned(31), 19, 75), (ApiRange::default(), 69, 64), (ApiRange::default(), 76, 76)] {
         let (client, server) = duplex(8192);
@@ -107,13 +177,7 @@ async fn welcome_must_be_in_both_ranges() {
 async fn focus_history_chooses_one_advertised_route_and_keeps_the_cursor() {
     const NEW: &str = "server.focus_history.reverse";
     const OLD: &str = "focus_history.reverse";
-    for (revision, catalog, method) in [
-        (19, vec![OLD], OLD),
-        (64, vec![OLD, NEW], OLD),
-        (69, vec![OLD, NEW], NEW),
-        (75, vec![NEW], NEW),
-        (75, vec![OLD], OLD),
-    ] {
+    for (revision, catalog, method) in [(19, vec![OLD], OLD), (64, vec![OLD, NEW], OLD), (69, vec![OLD, NEW], NEW), (75, vec![NEW], NEW), (75, vec![OLD], OLD)] {
         let (client, mut peer) = connected(revision).await;
         let methods: Vec<Value> = catalog.into_iter().map(|name| json!({"name":name})).collect();
         let (help, _) = exchange(&mut peer, client.call_raw("help.all", None), json!({"methods":methods})).await;
@@ -336,6 +400,62 @@ async fn catalogs_and_keymaps_only_offer_the_selected_protocol() {
             assert_eq!(key.args.is_some(), revision >= 75);
         }
     }
+}
+
+#[tokio::test]
+async fn a_replaced_provider_list_stays_unavailable_until_a_current_reply_arrives() {
+    const METHOD: &str = "com.superlogical.terminal.modes";
+    let (app, server) = duplex(8192);
+    let connect = ControlClient::connect_with_range(app, "localhost", ClientIdentity::a_test(), None, ApiRange::pinned(75));
+    let (client, mut peer) = tokio::join!(connect, welcome(server, 75, 75));
+    let (client, mut events) = client.unwrap();
+    let catalog = |generation: u64, state: &str| {
+        json!({"generation":generation, "creators":[{
+            "name":"com.superlogical.terminal","availability":{"state":state},"api":{"methods":{"modes":{}}}
+        }]})
+    };
+    let initial = catalog(4, "ready");
+    exchange(&mut peer, client.block_creator_list(), initial.clone()).await.0.unwrap();
+    assert!(client.supports(METHOD));
+
+    async fn event(ws: &mut Peer, seq: u64, kind: &str, generation: u64) {
+        let frame = json!({"type":"event","seq":seq,"payload":{"type":kind,"payload":{"generation":generation}}});
+        ws.send(Message::Text(frame.to_string().into())).await.unwrap();
+    }
+    async fn refresh(client: &ControlClient, ws: &mut Peer, seq: u64, catalog: Value) -> bool {
+        let serve = async {
+            let query = read(ws).await;
+            assert_eq!(query["method"], "block_creator.list");
+            let reply = json!({"type":"response","seq":seq,"id":query["id"],"payload":catalog});
+            ws.send(Message::Text(reply.to_string().into())).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(client.block_creator_list(), serve);
+        result.is_ok()
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        event(&mut peer, 11, "block_creators_changed", 5).await;
+        assert_eq!(events.recv().await.unwrap().seq, 11);
+        assert!(!client.supports(METHOD));
+        assert!(client.send_raw(METHOD, None).is_err());
+        // The reply from before the change and a newer reply carrying an
+        // older catalog are both stale. Neither may restore the method.
+        assert!(!refresh(&client, &mut peer, 10, catalog(5, "ready")).await);
+        assert!(!refresh(&client, &mut peer, 12, initial).await);
+        assert!(!client.supports(METHOD));
+        assert!(refresh(&client, &mut peer, 13, catalog(5, "starting")).await);
+        assert!(!client.supports(METHOD));
+        event(&mut peer, 14, "plugins_changed", 7).await;
+        assert_eq!(events.recv().await.unwrap().seq, 14);
+        assert!(client.capabilities().creators().is_none());
+        assert!(refresh(&client, &mut peer, 15, catalog(6, "ready")).await);
+        assert!(client.supports(METHOD));
+        event(&mut peer, 16, "block_creators_changed", 5).await;
+        assert_eq!(events.recv().await.unwrap().seq, 16);
+        assert_eq!(client.capabilities().creator_generation(), 6);
+        assert!(client.supports(METHOD));
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

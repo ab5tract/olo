@@ -107,6 +107,74 @@ fn a_busy_or_missing_destination_does_not_cancel_another_clients_prompt() {
 }
 
 #[test]
+fn concurrent_script_prompts_follow_the_session_and_block_across_two_windows() {
+    let Some(mut desk) = Desk::open("prompts::concurrent_script_prompts_follow_the_session_and_block_across_two_windows") else { return };
+    let opened = desk.run("client.window.new");
+    let id = WinId(opened["window_id"].as_u64().unwrap());
+    let other = wins().map[&id].handle.clone();
+    desk.grant(true);
+    for (window, sid, bid) in [(&desk.window, "left", "one"), (&other, "right", "two")] {
+        let view = serde_json::from_value(json!({
+            "session_id":sid,"revision":1,"active_window_id":sid,
+            "windows":[{"window_id":sid,"focused_block_id":bid,"layers":[{
+                "kind":"tiled","layer_id":"tile","blocks":[{"block_id":bid}]
+            }]}]
+        }))
+        .unwrap();
+        {
+            let mut state = desk.hub.state.lock().unwrap();
+            let host = state.hosts.get_mut("local").unwrap();
+            host.session_summaries.push(olo_rex_client::SessionSummary { session_id: sid.into(), label: sid.into() });
+            host.sessions.insert(sid.into(), view);
+            let key = BlockKey { host_key: "local".into(), session_id: sid.into(), block_id: bid.into() };
+            state.blocks.insert(key, Arc::new(Mutex::new(crate::hub::BlockRuntime::new(40, 12, &TerminalTheme::default()))));
+        }
+        drawn(window, move |cx| {
+            cx.update_main_view(|w: &mut RexWindow, cx| w.message(WinMsg::SelectSession("local".into(), sid.into()), cx)).unwrap();
+        });
+        drawn(window, |_| ());
+    }
+    let ask = |desk: &Desk, id: &str, session: Option<&str>, block: Option<&str>| {
+        let mut request = json!({"call_id":id,"action":"choose_label","timeout_ms":30000,
+            "prompt":{"kind":"input","title":"Choose a label","value":id}});
+        if let Some(s) = session {
+            request["session_id"] = json!(s);
+        }
+        if let Some(b) = block {
+            request["block_id"] = json!(b);
+        }
+        desk.event("client_prompt_requested", request);
+    };
+    let shown = |window: &WindowHandle<RexWindow>| drawn(window, |cx| cx.update_main_view(|w: &mut RexWindow, _| w.overlay.as_ref().map(|o| (o.req.call_id.clone(), o.call.token))).unwrap());
+    ask(&desk, "crossed", Some("left"), Some("two"));
+    assert_eq!(desk.reply("crossed")["error"]["code"], "not_supported");
+    assert!(shown(&desk.window).is_none() && shown(&other).is_none());
+    ask(&desk, "Alpha", Some("left"), Some("one"));
+    let (left, first) = shown(&desk.window).expect("The first prompt belongs in the left window");
+    assert_eq!(left, "Alpha");
+    assert!(shown(&other).is_none());
+    ask(&desk, "Beta", None, Some("two"));
+    let (right, second) = shown(&other).expect("The block identifies the right window");
+    assert_eq!(right, "Beta");
+    assert_ne!(first, second);
+    other.messenger().send(WinMsg::ConfirmOverlay(first));
+    desk.window.messenger().send(WinMsg::ConfirmOverlay(first));
+    assert_eq!(desk.reply("Alpha")["result"], json!({"text":"Alpha"}));
+    assert_eq!(shown(&other), Some(("Beta".into(), second)));
+    desk.event("client_prompt_ended", json!({"call_id":"Alpha","reason":"answered"}));
+    other.messenger().send(WinMsg::DismissOverlay(second));
+    assert_eq!(desk.reply("Beta")["result"], json!({"cancelled":true}));
+    ask(&desk, "Gamma", Some("right"), None);
+    let (session_only, last) = shown(&other).expect("The session identifies the right window");
+    assert_eq!(session_only, "Gamma");
+    assert!(shown(&desk.window).is_none());
+    other.messenger().send(WinMsg::ConfirmOverlay(last));
+    assert_eq!(desk.reply("Gamma")["result"], json!({"text":"Gamma"}));
+    assert!(desk.replies.try_recv().is_err());
+    other.close();
+}
+
+#[test]
 fn stale_pointer_and_end_messages_cannot_cancel_or_choose_the_new_prompt() {
     let Some(mut desk) = Desk::open("prompts::stale_pointer_and_end_messages_cannot_cancel_or_choose_the_new_prompt") else { return };
     desk.grant(true);

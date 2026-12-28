@@ -24,6 +24,45 @@ async fn call(ctrl: &ControlClient, sid: &str, bid: &str, method: &str, args: Op
     Ok(result?.payload)
 }
 
+#[tokio::test]
+#[ignore = "needs the pinned private servers, no SSH client or local agent"]
+async fn private_listener_at_29_is_unique_and_closes_with_its_block() -> Result {
+    for (version, _) in PINNED_BUILDS {
+        let server = start(version).await?;
+        let first = pinned(&server, version, 28).await?;
+        let owner = pinned(&server, version, 29).await?;
+        let (session, _, pane) = server.session(&owner, "Isolated listener").await?;
+        owner.session_attach(&session).await?;
+        first.session_attach(&session).await?;
+        let initial = owner.terminal_process(&session, &pane).await?.payload.child.ok_or("missing shell")?.pid;
+        let flavor = "com.superlogical.tunnel.listen";
+        let option = || Some(json!({"ssh_agent":true}));
+        let early = first.session_new_block(&session, flavor, option(), None).await;
+        assert!(matches!(early, Err(RexError::UnsupportedRevision { selected: 28, required: 29, .. })));
+        // No connection is made to the listener. Check only its lifetime
+        // and the owner-visible block metadata inside this fixture.
+        let create = owner.session_new_block(&session, flavor, option(), None).await?.payload;
+        let id = create["block_id"].as_str().ok_or("missing listener block")?;
+        let info = owner.tunnel_info(&session, id).await?.payload;
+        assert!(info.ssh_agent && info.address.as_ref().is_some_and(|address| !address.is_empty()));
+        assert_eq!(info.connections, 0);
+        assert!(matches!(owner.session_new_block(&session, flavor, option(), None).await, Err(RexError::Api(_))));
+        let check = owner.tunnel_info(&session, id).await?.payload;
+        assert!(check.ssh_agent && check.address == info.address && check.connections == 0);
+        owner.block_close(&session, id).await?;
+        assert!(owner.session_list_blocks(&session).await?.payload.blocks.iter().all(|b| b.block_id.as_deref() != Some(id)));
+        let next = owner.session_new_block(&session, flavor, option(), None).await?.payload;
+        let new_id = next["block_id"].as_str().ok_or("missing new listener")?;
+        assert!(new_id != id);
+        assert_eq!(owner.tunnel_info(&session, new_id).await?.payload.connections, 0);
+        owner.block_close(&session, new_id).await?;
+        assert_eq!(owner.terminal_process(&session, &pane).await?.payload.child.ok_or("shell exited")?.pid, initial);
+        owner.session_destroy(&session).await?;
+        eprintln!("PASS {version} refused API 28, opened and replaced one listener at 29 with no connections");
+    }
+    Ok(())
+}
+
 // Browser and viewer methods become available once their UI is running.
 // Keep the real terminal data connection open throughout the interaction.
 async fn attach_ui(server: &Scratch, ctrl: &ControlClient, sid: &str, bid: &str) -> Result<TerminalDataStream<tokio::net::UnixStream>> {
@@ -83,6 +122,30 @@ async fn browser(server: &Scratch, ctrl: &ControlClient) -> Result<(String, Stri
     assert_eq!(ctrl.capabilities().preferred_ui(info, &["terminal"]).as_deref(), Some("terminal"));
     assert!(!ctrl.capabilities().supports_block(info, "com.superlogical.terminal.write"));
     Ok((sid, bid, items))
+}
+
+#[tokio::test]
+#[ignore = "needs the pinned private servers, reads only the creator catalogs"]
+async fn the_selected_revision_and_catalog_choose_the_audio_format() -> Result {
+    use olo_rex_client::data::{MICROPHONE, SPEAKER, SPEAKER_40};
+    const INPUT: &str = "com.superlogical.audio.microphone";
+    const OUTPUT: &str = "com.superlogical.audio.speaker";
+    for (version, maximum) in PINNED_BUILDS {
+        let server = start(version).await?;
+        for (revision, speaker) in [(31, None), (39, None), (40, Some(SPEAKER_40)), (41, Some(SPEAKER))] {
+            if revision > maximum {
+                continue;
+            }
+            let ctrl = pinned(&server, version, revision).await?;
+            assert!(ctrl.audio_protocol(INPUT).is_none() && ctrl.audio_protocol(OUTPUT).is_none());
+            ctrl.block_creator_list().await?;
+            assert_eq!(ctrl.audio_protocol(OUTPUT), speaker, "{version} API {revision}");
+            assert_eq!(ctrl.audio_protocol(INPUT), speaker.map(|_| MICROPHONE), "{version} API {revision}");
+            assert!(ctrl.session_list().await?.payload.is_empty());
+            eprintln!("PASS {version} API {revision} audio formats matched without opening a stream");
+        }
+    }
+    Ok(())
 }
 
 async fn select_last(ctrl: &ControlClient, sid: &str, browser: &str, wanted: &OpenItem) -> Result {
@@ -194,7 +257,8 @@ async fn pinned_first_open_items_routes_a_file_without_viewer_open() -> Result {
                 sender.close();
             }
             Ok::<(), Box<dyn std::error::Error>>(())
-        }).await??;
+        })
+        .await??;
         eprintln!("PASS {version} refused API 58 and opened one file from API 59");
     }
     Ok(())
