@@ -29,6 +29,9 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+#[path = "managed_idle/accounts.rs"]
+mod accounts;
+
 #[path = "../../../tools/dev/test_dir.rs"]
 mod test_dir;
 
@@ -63,22 +66,17 @@ fn digest(file: impl AsRef<Path>) -> Result<String> {
     Ok(hash.finalize().iter().map(|v| format!("{v:02x}")).collect())
 }
 
-fn outer(pins: &Path, previous: &str, test: &str) -> Result {
-    let scratch = test_dir::new("rex-update-");
-    let dir = scratch.path();
-    let uid = unsafe { libc::geteuid() };
-    let gid = unsafe { libc::getegid() };
-    assert_ne!(uid, 0, "this fixture runs as a regular user");
+fn isolated(dir: &Path, uid: u32, gid: u32, user: &str) -> Result<std::process::Command> {
+    assert_ne!(unsafe { libc::geteuid() }, 0, "this fixture runs as a regular user");
     for name in ["etc", "home", "run", "state", "tmp", "tools", "empty"] {
         let path = dir.join(name);
         fs::create_dir(&path)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
-    fs::write(dir.join("etc/passwd"), format!("fixture:x:{uid}:{gid}:Fixture:{HOME}:/bin/sh\n"))?;
-    fs::write(dir.join("etc/group"), format!("fixture:x:{gid}:\n"))?;
+    fs::write(dir.join("etc/passwd"), format!("{user}:x:{uid}:{gid}:Fixture:{HOME}:/bin/sh\n"))?;
+    fs::write(dir.join("etc/group"), format!("{user}:x:{gid}:\n"))?;
     fs::write(dir.join("etc/nsswitch.conf"), "passwd: files\ngroup: files\nhosts: files\n")?;
     fs::write(dir.join("etc/os-release"), "ID=fedora\n")?;
-    let archive = |v: &str| pins.join(v).join("rex-linux-amd64.tar.gz");
     let mut run = std::process::Command::new("/usr/bin/bwrap");
     run.env_clear()
         .args([
@@ -123,8 +121,18 @@ fn outer(pins: &Path, previous: &str, test: &str) -> Result {
         .arg("/tmp")
         .arg("--bind")
         .arg(dir.join("tmp"))
-        .arg("/var/tmp")
-        .arg("--ro-bind")
+        .arg("/var/tmp");
+    Ok(run)
+}
+
+fn outer(pins: &Path, previous: &str, test: &str) -> Result {
+    let scratch = test_dir::new("rex-update-");
+    let dir = scratch.path();
+    let uid = unsafe { libc::geteuid() };
+    let gid = unsafe { libc::getegid() };
+    let mut run = isolated(dir, uid, gid, "fixture")?;
+    let archive = |v: &str| pins.join(v).join("rex-linux-amd64.tar.gz");
+    run.arg("--ro-bind")
         .arg(env::current_exe()?)
         .arg("/suite")
         .arg("--ro-bind")
@@ -259,17 +267,21 @@ impl Runner for Personal {
 
 async fn start() -> Result<(Child, ControlClient)> {
     let address = format!("unix://{SOCKET}");
-    let mut child = Command::new(PROGRAM)
+    let child = Command::new(PROGRAM)
         .args(["-S", &address, "server", "run", "--listen", &address, "--restore=false", "--exit-empty", "--state-dir", "/work/state", "--config", CONFIG])
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .spawn()?;
+    ready(child, Path::new(SOCKET)).await
+}
+
+async fn ready(mut child: Child, address: &Path) -> Result<(Child, ControlClient)> {
     let socket = timeout(Duration::from_secs(10), async {
         loop {
             if let Some(status) = child.try_wait()? {
                 return Err(std::io::Error::other(format!("server exited {status}")));
             }
-            if let Ok(stream) = UnixStream::connect(SOCKET).await {
+            if let Ok(stream) = UnixStream::connect(address).await {
                 return Ok(stream);
             }
             sleep(Duration::from_millis(20)).await;
