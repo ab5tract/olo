@@ -57,3 +57,41 @@ class MacReference(unittest.TestCase):
             with self.subTest(args=args):
                 effective["bindings"][0]["args"] = args
                 self.assertTrue(compare(rows, report, legacy, {"one": action}, effective)[0])
+
+    def binding_problems(self, name, schema, args):
+        action = dict(name=name, kind="client", args=schema)
+        command = dict(id=name, provider=name, supported=True, aliases=[], args=schema)
+        report = dict(alternate=True, commands=[command], bridge=[], registration=[action])
+        binding = dict(action=name, keys=["ctrl+n"])
+        if args is not Ellipsis:
+            binding["args"] = args
+        effective = dict(actions=[], bindings=[binding])
+        problems, _ = CHECK["compare"]({}, report, dict(workspace=[name], bridge=[]), {name: action}, effective)
+        return problems
+
+    def test_only_missing_or_null_arguments_default_to_an_empty_object(self):
+        for args in (Ellipsis, None, {}):
+            self.assertEqual(self.binding_problems("client.sidebar.toggle", None, args), [])
+        for bad in (False, 0, "", [], ["key"], "not an object"):
+            with self.subTest(args=bad):
+                self.assertTrue(self.binding_problems("client.sidebar.toggle", None, bad))
+
+    def test_effective_binding_obeys_numeric_limits(self):
+        for name, key, field, valid, invalid in (
+                ("pane.arrange", "percent", dict(type="integer", minimum=1, maximum=99), (1, 99), (0, 100, 1.5, True)),
+                ("pane.resize", "amount", dict(type="number", exclusiveMinimum=0), (0.1, 1), (0, -1, float("inf"), float("nan")))):
+            schema = dict(type="object", properties={key: field}, additionalProperties=False)
+            for value in valid:
+                with self.subTest(name=name, value=value):
+                    self.assertEqual(self.binding_problems(name, schema, {key: value}), [])
+            for value in invalid:
+                with self.subTest(name=name, value=value):
+                    self.assertTrue(self.binding_problems(name, schema, {key: value}))
+
+    def test_legacy_and_current_mode_names_must_agree(self):
+        schema = dict(type="object", properties={k: {"type": "string"} for k in ("mode", "name")},
+                      anyOf=[{"required": ["mode"]}, {"required": ["name"]}], additionalProperties=False)
+        for args in ({"name": "layout"}, {"mode": "layout"}, {"name": "layout", "mode": "layout"}):
+            self.assertEqual(self.binding_problems("client.mode.enter", schema, args), [])
+        for args in ({}, {"mode": "layout", "name": "copy"}):
+            self.assertTrue(self.binding_problems("client.mode.enter", schema, args))

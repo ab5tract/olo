@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import re
 import sys
 from html.parser import HTMLParser
@@ -224,7 +225,13 @@ def compare(rows, report, legacy, live, keymap):
             if name in wire:
                 try:
                     props, required, minimum, choices = schema(wire[name].get("args"))
-                    args = binding.get("args") or {}
+                    args = binding.get("args")
+                    if args is None:
+                        args = {}
+                    if not isinstance(args, dict):
+                        raise ValueError("Expected an object of arguments.")
+                    if name == "client.mode.enter" and "mode" in args and "name" in args and args["mode"] != args["name"]:
+                        raise ValueError("The mode names disagree.")
                     if set(args) - set(props) or not set(required) <= set(args) or len(args) < minimum or choices and not any(set(keys) <= set(args) for keys in choices):
                         problems.append(f"Check the arguments bound to {name}.")
                     for k, v in args.items():
@@ -237,7 +244,16 @@ def compare(rows, report, legacy, live, keymap):
 
 def accepts(spec, value):
     valid = {"boolean": (bool,), "integer": (int,), "number": (int, float), "string": (str,), "array": (list,), "object": (dict,)}
-    return type(value) in valid[spec["type"]] and ("enum" not in spec or value in spec["enum"])
+    if type(value) not in valid[spec["type"]] or ("enum" in spec and value not in spec["enum"]):
+        return False
+    if type(value) is float and not math.isfinite(value):
+        return False
+    if spec["type"] in ("integer", "number"):
+        return (("minimum" not in spec or value >= spec["minimum"])
+                and ("maximum" not in spec or value <= spec["maximum"])
+                and ("exclusiveMinimum" not in spec or value > spec["exclusiveMinimum"])
+                and ("exclusiveMaximum" not in spec or value < spec["exclusiveMaximum"]))
+    return True
 
 
 def main():
