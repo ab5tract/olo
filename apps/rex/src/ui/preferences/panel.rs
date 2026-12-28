@@ -58,7 +58,7 @@ pub(crate) fn open(focus: Option<&str>) -> Result<(), String> {
         if let Some(index) = focus {
             window.messenger().send(Event::Select(layout.entries[index].setting.id));
         }
-        window.with(|cx| cx.activate_window());
+        windows::raise_panel(window);
         return Ok(());
     }
     enqueue(
@@ -560,11 +560,17 @@ impl View for Panel {
                     }
                 })));
             }
-            if self.layout.item(index).editor == Editor::Palette {
-                let request = if s.id == "client.setting.themes.light.palette" { "theme-editor:light" } else { "theme-editor:dark" };
-                buttons = buttons.child(Button::new("Edit Colors…").enabled(self.draft.is_none() && workspace().is_some()).on_click(cx.listener(move |v: &mut Self, _, cx| {
+            let destination = match s.id {
+                "client.setting.interface.launch.show_window" => Some(("Quick Terminal…", "quick-open")),
+                "client.setting.themes.light.palette" => Some(("Edit Colors…", "theme-editor:light")),
+                "client.setting.themes.dark.palette" => Some(("Edit Colors…", "theme-editor:dark")),
+                _ => None,
+            };
+            if let Some((caption, request)) = destination {
+                buttons = buttons.child(Button::new(caption).enabled(self.draft.is_none() && workspace().is_some()).on_click(cx.listener(move |v: &mut Self, _, cx| {
                     if v.draft.is_none()
                         && v.selected == Some(index)
+                        && v.layout.entries[index].setting.id == s.id
                         && let Some(window) = workspace()
                     {
                         window.update(move |_, cx| {

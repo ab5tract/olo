@@ -773,8 +773,17 @@ impl View for Editor {
     }
 
     fn window_activated(&mut self, active: bool, cx: &mut Cx<Self>) {
-        if !active {
-            self.stop_recording(cx);
+        if active {
+            return;
+        }
+        match self.kind {
+            Browser::Shortcuts => self.stop_recording(cx),
+            Browser::Palette(_) if !self.busy => {
+                // Ignore a queued Return while the palette is closing.
+                self.busy = true;
+                cx.request_close();
+            }
+            Browser::Palette(_) => {}
         }
     }
 

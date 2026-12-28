@@ -28,11 +28,12 @@ impl WindowRequests {
 }
 
 fn confirmation(rx: oneshot::Receiver<Value>) -> ProviderRun {
+    wait_for_window(rx, Duration::from_secs(3))
+}
+
+fn wait_for_window(rx: oneshot::Receiver<Value>, patience: Duration) -> ProviderRun {
     ProviderRun::pending(async move {
-        tokio::time::timeout(Duration::from_secs(3), rx)
-            .await
-            .map_err(|_| "The window did not confirm the change.".to_owned())?
-            .map_err(|_| "The window closed before confirming the change.".to_owned())
+        tokio::time::timeout(patience, rx).await.map_err(|_| "The window did not confirm the change.".to_owned())?.map_err(|_| "The window closed before confirming the change.".to_owned())
     })
 }
 
@@ -221,6 +222,39 @@ pub(super) fn preferences(panel: &str, tab: Option<String>) -> Result<(), String
     olo_xdg::open::spawn(&argv).map_err(|e| e.to_string())
 }
 
+// Opening a panel from a command need not follow a key or click.
+// Only the requested surface should take focus, even with several workspaces.
+pub(super) fn raise_panel<V: View>(window: &WindowHandle<V>) {
+    let target = window.clone();
+    window.with(move |cx| {
+        let Some(surface) = cx.surface_id() else {
+            cx.activate_window();
+            return;
+        };
+        let worker = std::thread::Builder::new().name("rex-raise-panel".into()).spawn(move || {
+            if let Ok(mut client) = olo_protocol::Client::connect_until(Instant::now() + Duration::from_secs(2))
+                && let Ok(Reply::Windows { windows }) = client.request(&Request::ListWindows)
+                && let Some(id) = panel_id(&windows, olo_kit::app_id(), surface)
+                && target.is_open()
+                && matches!(client.request(&Request::Activate { id }), Ok(Reply::Ok))
+            {
+                return;
+            }
+            target.with(|cx| cx.activate_window());
+        });
+        if worker.is_err() {
+            cx.activate_window();
+        }
+    });
+}
+
+fn panel_id(windows: &[olo_protocol::WindowInfo], app: &str, surface: u32) -> Option<olo_protocol::WindowId> {
+    let pid = Some(std::process::id() as i32);
+    let mut found = windows.iter().filter(|w| w.pid == pid && w.app_id == app && w.surface == Some(surface));
+    let id = found.next()?.id;
+    (surface != 0 && !app.is_empty() && found.next().is_none()).then_some(id)
+}
+
 fn toggle_visibility(id: WinId) -> Result<Value, String> {
     let mut client = olo_protocol::Client::connect_until(Instant::now() + Duration::from_secs(3)).map_err(|e| e.to_string())?;
     let Reply::Windows { windows } = client.request(&Request::ListWindows).map_err(|e| e.to_string())? else {
@@ -259,6 +293,24 @@ mod tests {
     use super::*;
     use crate::hub::HostRuntime;
     use olo_rex_client::ServerVersion;
+
+    #[test]
+    fn a_panel_raises_only_its_own_unambiguous_surface() {
+        let pid = std::process::id() as i32;
+        let window = |id: u64, pid: i32, app: &str, surface: u32| -> olo_protocol::WindowInfo {
+            serde_json::from_value(json!({
+                "id": id, "surface": surface, "pid": pid, "app_id": app, "title": "Preferences",
+                "workspace": 0, "minimized": false, "focused": false,
+            }))
+            .unwrap()
+        };
+        let mut windows = vec![window(1, pid, "client", 10), window(2, pid ^ 1, "client", 11), window(3, pid, "other", 11)];
+        assert_eq!(panel_id(&windows, "client", 11), None);
+        windows.push(window(4, pid, "client", 11));
+        assert_eq!(panel_id(&windows, "client", 11), Some(4));
+        windows.push(window(5, pid, "client", 11));
+        assert_eq!(panel_id(&windows, "client", 11), None);
+    }
 
     #[tokio::test]
     async fn copy_pane_id_returns_the_id_only_after_the_display_accepts_it() {
@@ -338,6 +390,25 @@ mod tests {
             assert_eq!(result.unwrap_err(), "The display did not accept the copy.");
             assert_eq!(copied(), expected);
         }
+    }
+
+    #[tokio::test]
+    async fn a_declined_fullscreen_request_expires_before_the_next_toggle() {
+        let mut state = WindowRequests::default();
+        let (send, receive) = oneshot::channel();
+        state.fullscreen = Some((true, send));
+        // A compositor can keep returning the original state.
+        state.observed(false);
+        let failure = wait_for_window(receive, Duration::ZERO).finish().await.unwrap_err();
+        assert_eq!(failure.message, "The window did not confirm the change.");
+        assert!(state.fullscreen.as_ref().unwrap().1.is_closed());
+        state.observed(false);
+        assert!(state.fullscreen.is_none());
+
+        let (send, receive) = oneshot::channel();
+        state.fullscreen = Some((true, send));
+        state.observed(true);
+        assert_eq!(confirmation(receive).finish().await.map_err(|e| e.message), Ok(json!({"fullscreen":true})));
     }
 
     #[test]
