@@ -4,6 +4,16 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 (images are stored with Git LFS; run `git lfs pull` after cloning).
 `tools/journal_html.py` builds the whole of it as one page to share.
 
+## 2026-12-28
+
+### StyledEdit colours Raku
+
+*13:42*
+
+StyledEdit, Quick Look and the Viewer now colour Raku and NQP files. Olo's own grammar keeps track of what came before each token, so a regex, quoted words, a heredoc and a Pod block each get their colour, and a division or a comparison stays plain.
+
+![StyledEdit colours Raku](2026-12-28/134242-stylededit-colours-raku.png)
+
 ## 2026-12-27
 
 ### The warning fits above Screenshot’s buttons
