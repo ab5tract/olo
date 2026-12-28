@@ -582,6 +582,41 @@ fn input_split(desk: &Desk) -> (BlockKey, BlockKey) {
 }
 
 #[test]
+fn dismissing_a_notice_stays_inside_the_grid_clear_of_pane_and_tab_controls() {
+    let Some((desk, _)) = shell("dismissing_a_notice_stays_inside_the_grid_clear_of_pane_and_tab_controls") else { return };
+    input_split(&desk);
+    edit(&desk, "client.setting.interface.panes.headers", json!({"value":"always_show"}));
+    for (layout, position) in [("above", "top_right"), ("left", "top_left"), ("right", "bottom_right")] {
+        edit(&desk, "client.setting.interface.toolbar.layout", json!({"value":layout}));
+        edit(&desk, "client.setting.notifications.overview.position", json!({"value":position}));
+        drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, cx| {
+                v.notice.say("Prompt placed. Press Return in the terminal to send it.", Duration::from_secs(30));
+                cx.invalidate();
+            })
+            .unwrap();
+        });
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            drawn(&desk.window, move |cx| cx.set_headless_scale(scale));
+            redraw(&desk);
+            drawn(&desk.window, move |cx| {
+                let nodes = cx.agent_nodes();
+                let button = olo_kit::words::tr("Dismiss Notice");
+                let dismiss = nodes.iter().find(|n| n.role == "Button" && n.name.as_ref().is_some_and(|s| s.as_ref() == button)).expect("visible dismiss button").bounds;
+                let grids: Vec<_> = nodes.iter().filter(|n| n.role == "Terminal").map(|n| n.bounds).collect();
+                assert_eq!(grids.len(), 2);
+                let gap = px(m::TIGHT);
+                assert!(
+                    grids.iter().any(|g| dismiss.left() >= g.left() + gap && dismiss.right() <= g.right() - gap && dismiss.top() >= g.top() + gap && dismiss.bottom() <= g.bottom() - gap),
+                    "{layout} {position} {scale}: dismiss at {dismiss:?}, terminals at {grids:?}"
+                );
+            });
+        }
+        desk.run("client.notice.dismiss");
+    }
+}
+
+#[test]
 fn marked_text_tracks_the_padded_split_with_or_without_headers() {
     let Some((desk, block)) = shell("marked_text_tracks_the_padded_split_with_or_without_headers") else { return };
     let (first, _) = input_split(&desk);
@@ -629,6 +664,60 @@ fn marked_text_tracks_the_padded_split_with_or_without_headers() {
             assert!(end.left() > marked.left() && end.right() <= pane.right() - px(x) + px(0.01));
             compose(olo_kit::TextInputEvent::Unmark);
             assert_eq!(geometry(), (pane, first_cell));
+        }
+    }
+    assert!(writes().is_empty());
+}
+
+#[test]
+fn marked_text_follows_the_resized_terminal_at_both_grid_anchors() {
+    let Some((desk, block)) = shell("marked_text_follows_the_resized_terminal_at_both_grid_anchors") else { return };
+    let (first, _) = input_split(&desk);
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    let mut writes = desk.hub.test_terminal_writes(&first.host_key);
+    edit(&desk, "client.setting.interface.pane_padding.horizontal", json!({"value": 17}));
+    edit(&desk, "client.setting.interface.pane_padding.vertical", json!({"value": 11}));
+    for scale in [1., 1.5, 1.75, 2.] {
+        drawn(&desk.window, move |cx| cx.set_headless_scale(scale));
+        for anchor in ["top", "bottom"] {
+            edit(&desk, "client.setting.developer.experimental.terminal_anchor", json!({"value": anchor}));
+            block.lock().unwrap().terminal.vt_write(b"\x1b[2J\x1b[H");
+            redraw(&desk);
+            drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Mark("ab".into())));
+            let mut previous = None;
+            for (width, height) in [(974., 587.), (862., 496.), (1030., 626.)] {
+                let requested = olo_kit::size(px(width), px(height));
+                drawn(&desk.window, move |cx| cx.resize_window(requested));
+                olo_kit::lint::until_drawn(&desk.window, "the resized split", move |v: &mut RexWindow, cx| {
+                    cx.scale_factor() == scale && !cx.resize_pending() && cx.viewport_size() == requested && v.focus.is_focused(cx)
+                });
+                let (pane, caret) = drawn(&desk.window, |cx| {
+                    assert_eq!(cx.window_state::<TerminalInputView>().preedit.as_deref(), Some("ab"));
+                    let pane = cx.agent_nodes().iter().find(|n| n.role == "Terminal" && n.focused).unwrap().bounds;
+                    (pane, cx.window_state::<TerminalIme>().sent.unwrap())
+                });
+                assert_ne!(previous.replace(pane.size), Some(pane.size));
+                let rows = block.lock().unwrap().frame.order.len();
+                let left = f32::from(caret.left() - pane.left()) - 2. * f32::from(caret.size.width);
+                let edge = if anchor == "top" { f32::from(caret.top() - pane.top()) } else { f32::from(pane.bottom() - caret.top()) - rows as f32 * f32::from(caret.size.height) };
+                assert!((left - 17.).abs() * scale <= 1.01 && (edge - 11.).abs() * scale <= 1.01, "{anchor} {width}×{height} at {scale}: {left}, {edge}");
+            }
+            drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Unmark));
+            if anchor == "bottom" {
+                block.lock().unwrap().terminal.vt_write(b"\x1b[2J\x1b[Hpartial");
+                redraw(&desk);
+                let bottom = drawn(&desk.window, |cx| cx.window_state::<TerminalIme>().sent.unwrap());
+                edit(&desk, "client.setting.developer.experimental.terminal_anchor", json!({"value": "top"}));
+                redraw(&desk);
+                let (pane, top) = drawn(&desk.window, |cx| {
+                    let pane = cx.agent_nodes().iter().find(|n| n.role == "Terminal" && n.focused).unwrap().bounds;
+                    (pane, cx.window_state::<TerminalIme>().sent.unwrap())
+                });
+                assert_eq!(block.lock().unwrap().terminal.viewport_row_text(0).trim_end(), "partial");
+                assert_eq!(top.left(), bottom.left());
+                assert!((f32::from(top.left() - pane.left()) - 17. - 7. * f32::from(top.size.width)).abs() * scale <= 1.01);
+                assert!((f32::from(top.top() - pane.top()) - 11.).abs() * scale <= 1.01);
+            }
         }
     }
     assert!(writes().is_empty());

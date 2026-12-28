@@ -316,6 +316,7 @@ pub(super) struct PaneFrame {
     position: Orientation,
     strip: Option<Element>,
     overlay: Option<Element>,
+    overlay_visible: bool,
     pub(super) crumbs: Option<Element>,
 }
 
@@ -330,6 +331,19 @@ impl PaneFrame {
 
     pub(super) fn strip_height(&self) -> f32 {
         if self.strip.is_some() && !self.side() { widgets::STRIP_HEIGHT } else { 0. }
+    }
+
+    pub(super) fn notice_area(&self, header: f32) -> Element {
+        let area = div().absolute().inset_0().top(px(header));
+        if !self.overlay_visible {
+            return area;
+        }
+        match self.position {
+            Orientation::Left => area.left(px(widgets::STRIP_SIDE_WIDTH)),
+            Orientation::Right => area.right(px(widgets::STRIP_SIDE_WIDTH)),
+            Orientation::Below => area.bottom(px(widgets::STRIP_HEIGHT)),
+            _ => area.top(px(header.max(widgets::STRIP_HEIGHT))),
+        }
     }
 
     pub(super) fn compose(mut self, mut find: Option<Element>, panes: Element) -> Element {
@@ -378,7 +392,7 @@ impl RexWindow {
         let hover = hide == "on_hover";
         let temporary = hide != "always_show";
         let reveal = self.presentation.toolbar_visible || hover && self.presentation.toolbar_hover;
-        let mut frame = PaneFrame { rows: area.rows, position, strip: None, overlay: None, crumbs: None };
+        let mut frame = PaneFrame { rows: area.rows, position, strip: None, overlay: None, overlay_visible: false, crumbs: None };
         let Some((host, session)) = session else { return frame };
         let tabs = area.strip(self.presentation.pinned.is_some(), hide, hover, reveal);
         let strip = tabs.and_then(|options| self.session_strip(Tabs { orientation: position, ..options }, host, session, active_theme, preferences, cx));
@@ -405,6 +419,7 @@ impl RexWindow {
             div().w_full().h(px(widgets::STRIP_HEIGHT)).flex_shrink_0().child(strip)
         };
         if temporary {
+            frame.overlay_visible = reveal;
             frame.overlay = Some(self.transient_strip(element, side, hover, reveal, cx));
         } else {
             frame.strip = Some(element);

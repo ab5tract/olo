@@ -102,13 +102,22 @@ impl Distance {
 pub(in crate::ui) struct Pinch(Option<(BlockKey, bool)>);
 
 impl Pinch {
+    pub(in crate::ui) fn cancel(&mut self) {
+        self.0 = None;
+    }
+
     pub(in crate::ui) fn zoom(&mut self, e: &PinchEvent, key: &BlockKey, zoomed: bool) -> bool {
         match e.phase {
             TouchPhase::Started => self.0 = Some((key.clone(), zoomed)),
             TouchPhase::Ended => self.0 = None,
             TouchPhase::Moved => {
-                if self.0.as_ref().is_some_and(|(pane, was)| pane == key && *was == zoomed) && (if zoomed { e.scale <= 0.8 } else { e.scale >= 1.25 }) {
-                    self.0 = None;
+                if !self.0.as_ref().is_some_and(|(pane, was)| pane == key && *was == zoomed) {
+                    self.cancel();
+                    return false;
+                }
+                let crossed = if zoomed { e.scale <= 0.8 } else { e.scale >= 1.25 };
+                if crossed {
+                    self.cancel();
                     return true;
                 }
             }
@@ -169,6 +178,15 @@ mod tests {
         e.phase = TouchPhase::Moved;
         e.scale = 1.3;
         assert!(!pinch.zoom(&e, &other, false));
+        assert!(!pinch.zoom(&e, &key, false));
+        e.phase = TouchPhase::Started;
+        assert!(!pinch.zoom(&e, &key, false));
+        pinch.cancel();
+        e.phase = TouchPhase::Moved;
+        assert!(!pinch.zoom(&e, &key, false));
+        e.phase = TouchPhase::Started;
+        assert!(!pinch.zoom(&e, &key, false));
+        e.phase = TouchPhase::Moved;
         assert!(pinch.zoom(&e, &key, false));
         assert!(!pinch.zoom(&e, &key, false));
         e.phase = TouchPhase::Started;

@@ -5593,6 +5593,23 @@ impl RexWindow {
             div().flex_1().min_w_0().min_h_0().child(group)
         };
 
+        // Keep a floating notice inside the work area. The tab strip,
+        // Find bar and pane controls are separate click targets.
+        let sidebar_only = matches!(side_layout, SidePanes::Pane);
+        let mut notice = preferences.as_deref().zip(self.floating_notice()).map(|(model, text)| {
+            let available = if sidebar_only { total_w } else { frame.width(total_w - side_w) };
+            preferences::appearance::notice(model, text, self.notice.serial, available, cx)
+        });
+        let panes_el = if !sidebar_only && let Some(notice) = notice.take() {
+            let header = sess_info
+                .as_ref()
+                .and_then(|(_, sess)| sess.active_window().or_else(|| sess.windows.first()))
+                .is_some_and(|window| crate::workspace::zoomed(window) || settings.pane_header_behavior != BarBehavior::Hidden && window.all_blocks().nth(1).is_some());
+            let top = if header { split_fit::header(preferences.as_deref()) } else { 0. };
+            panes_el.relative().child(frame.notice_area(top).child(notice))
+        } else {
+            panes_el
+        };
         let center = frame.compose(find_el, panes_el);
 
         // Sidebar (`Sessions` / `Activity`) beside center.
@@ -5617,9 +5634,7 @@ impl RexWindow {
         }
 
         if let Some(model) = preferences.as_deref() {
-            if let Some(text) = self.floating_notice() {
-                body_row = body_row.child(preferences::appearance::notice(model, text, self.notice.serial, total_w, cx));
-            }
+            body_row = body_row.children(notice);
             let swipe = preferences::gestures::Swipe::mode(model);
             if swipe != preferences::gestures::Swipe::Off {
                 body_row = body_row.on_scroll_wheel(cx.listener(move |window, event, cx| swipe.scroll(window, event, cx)));
@@ -9420,7 +9435,14 @@ fn render_single_pane(
     // A button let go of, over the screen or anywhere after a press on it:
     // the program that was told of the press is told of its release.
     let mut screen_canvas = screen_canvas;
-    if focused && (has_splits || zoomed) && preferences.as_ref().is_some_and(|model| model.flag("client.setting.interface.keyboard_trackpad.use_gestures")) {
+    let can_pinch = focused
+        && (has_splits || zoomed)
+        && preferences.as_ref().is_some_and(|model| model.flag("client.setting.interface.keyboard_trackpad.use_gestures"))
+        && cx.window_state::<TerminalInputView>().receiving();
+    if focused && hosted && !can_pinch {
+        cx.window_state::<preferences::gestures::Pinch>().cancel();
+    }
+    if can_pinch {
         let key = bk.clone();
         screen_canvas = screen_canvas.on_pinch(move |event, cx| {
             if cx.window_state::<preferences::gestures::Pinch>().zoom(event, &key, zoomed)

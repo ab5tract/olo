@@ -63,10 +63,14 @@ impl RexWindow {
     pub(super) fn update_terminal_focus(&mut self, next: Option<TerminalFocus>, cx: &mut olo_kit::Cx<Self>) {
         if let Some(hub) = HUB.get()
             && let Some(key) = TerminalFocus::change(hub, &mut self.terminal_focus, next)
-            && let Some(visual) = cx.window_state::<PaneVisuals>().0.get(&key)
         {
-            visual.drag_anchor.set(None);
-            visual.reported_point.set(None);
+            // A focus change can happen without another touch event.
+            // Returning to the same pane must start a fresh gesture.
+            cx.window_state::<preferences::gestures::Pinch>().cancel();
+            if let Some(visual) = cx.window_state::<PaneVisuals>().0.get(&key) {
+                visual.drag_anchor.set(None);
+                visual.reported_point.set(None);
+            }
         }
     }
 
