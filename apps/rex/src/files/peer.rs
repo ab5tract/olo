@@ -1,0 +1,189 @@
+//! Exercise the app's transfer path with a private server and cache.
+//! The test client treats the peer as remote, over its own Unix socket.
+use super::*;
+use std::{fs, task::Poll};
+use tokio::time::{sleep, timeout};
+
+#[path = "../../../../crates/rex/tests/scratch/mod.rs"]
+mod scratch;
+
+#[test]
+fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Result {
+    let Some(binary) = std::env::var_os("OLO_REX_TEST_BIN").map(PathBuf::from) else {
+        eprintln!("Set OLO_REX_TEST_BIN to a trusted Rex binary to check file transfers.");
+        return Ok(());
+    };
+    assert!(binary.is_absolute() && binary.is_file());
+    let mut parent = None;
+    let test = "hub::files::preview::peer::an_ordered_upload_and_a_cancelled_download_on_a_private_peer";
+    if let Some(log) = olo_kit::lint::own_program_with(test, |cmd| {
+        let home = parent.insert(crate::test_dir::with_limit("rex-files-", 60));
+        cmd.env_clear().env("PATH", "/usr/bin:/bin").env("OLO_REX_TEST_BIN", &binary);
+        for name in ["LD_LIBRARY_PATH", "RUST_MIN_STACK", "OLO_REX_TEST_REVISION"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+        for name in ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "OLO_REX_TEST_DIR"] {
+            cmd.env(name, home.path());
+        }
+        cmd.env("REX_SERVER_SOCKET", home.path().join("unused.sock")).env("OLO_REX_TRANSFER_PAUSE_MS", "5");
+    }) {
+        assert!(log.contains("Checked the private file transfers"));
+        return Ok(());
+    }
+    let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_DIR").unwrap());
+    assert_eq!(root, root.canonicalize()?);
+    assert!(root.file_name().unwrap().to_string_lossy().starts_with("rex-files-"));
+    assert_eq!(olo_xdg::cache_dir(), root.join("olo"));
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async { timeout(Duration::from_secs(20), Box::pin(transfers(&hub, &root, binary))).await })??;
+    println!("Checked the private file transfers");
+    Ok(())
+}
+
+async fn transfers(hub: &RexHub, root: &Path, binary: PathBuf) -> scratch::Result {
+    let server = scratch::Scratch::start_with(Some(binary)).await?.unwrap();
+    assert_eq!(server.dir.parent(), Some(root));
+    let (ctrl, _events) = server.connect().await?;
+    let (sid, _, bid) = server.session(&ctrl, "Transfers").await?;
+    ctrl.session_bootstrap("all", Some(&sid), None, &[]).await?;
+    let status = ctrl.server_status().await?.payload;
+    ctrl.block_creator_list().await?;
+    ctrl.terminal_resize(&sid, &bid, 420, 24, None, None).await?;
+    let process = loop {
+        let p = ctrl.terminal_process(&sid, &bid).await?.payload;
+        if matches!((&p.child, &p.foreground), (Some(child), Some(shell)) if child.pid == shell.pid && shell.name == "bash")
+            && !ctrl.terminal_format(&sid, &bid, "text").await?.payload.trim().is_empty()
+        {
+            break p;
+        }
+        sleep(Duration::from_millis(20)).await;
+    };
+    let folder = ctrl.terminal_list_dir(&sid, &bid, "", None, false).await?.payload.path;
+    assert_eq!(Path::new(&folder), server.dir.join("home"));
+    let key = BlockKey { host_key: "peer".into(), session_id: sid.clone(), block_id: bid.clone() };
+    let view = ctrl.session_view(&sid).await?.payload;
+    let mut host = HostRuntime::test_connected("peer", HashMap::from([(sid.clone(), view)]));
+    host.control = Some(ctrl.clone());
+    host.server_status = Some(status);
+    host.endpoint = Some(RexEndpoint::Unix(server.sock.clone()));
+    {
+        let mut state = hub.state.lock().unwrap();
+        let mut block = BlockRuntime::new(420, 24, &state.active_theme());
+        block.pwd.clone_from(&folder);
+        block.process = Some(process);
+        block.input_ready = true;
+        state.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
+        state.hosts.insert(key.host_key.clone(), host);
+    }
+    let pane = hub.file_pane(&key)?;
+    assert!(!pane.local && pane.is_terminal());
+
+    // Neither input file is mounted in the server's namespace.
+    let a = root.join("first.txt");
+    let b = root.join("second.bin");
+    let payload: Vec<_> = (0..131_073).map(|i| (i % 251) as u8).collect();
+    fs::write(&a, b"First note\n")?;
+    assert!(pane.insert_files(vec![a.clone(), b.clone()]).await.is_err());
+    assert!(uploaded(&server.dir, "first.txt")?.is_none());
+    assert!(!ctrl.terminal_format(&sid, &bid, "text").await?.payload.contains("first.txt"));
+
+    fs::write(&b, &payload)?;
+    pane.insert_files(vec![a.clone(), b.clone()]).await?;
+    for source in [a, b] {
+        let saved = uploaded(&server.dir, source.file_name().unwrap().to_str().unwrap())?.ok_or("Missing uploaded file")?;
+        assert_eq!(fs::read(saved)?, fs::read(source)?);
+    }
+    loop {
+        let screen = ctrl.terminal_format(&sid, &bid, "text").await?.payload;
+        if let (Some(first), Some(second)) = (screen.find("first.txt"), screen.find("second.bin")) {
+            assert!(first < second);
+            assert_eq!((screen.matches("first.txt").count(), screen.matches("second.bin").count()), (1, 1));
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    assert!(pane.block.lock().unwrap().upload_progress.is_none());
+    let remote = server.dir.join("home/For preview.bin");
+    fs::write(&remote, &payload)?;
+    let path = remote.to_str().unwrap();
+    let cache = olo_xdg::cache_dir().join("rex-quicklook");
+    let mut download = Box::pin(pane.transfer(pane.download(path)));
+    let id = std::future::poll_fn(|cx| {
+        assert!(download.as_mut().poll(cx).is_pending(), "the first download ended before Stop");
+        pane.block.lock().unwrap().upload_progress.as_ref().map_or(Poll::Pending, |progress| Poll::Ready(progress.id))
+    })
+    .await;
+    hub.stop_transfer(&key, id);
+    assert_eq!(download.await.unwrap_err(), "Transfer cancelled.");
+    assert!(pane.block.lock().unwrap().upload_progress.is_none());
+    assert!(hub.state.lock().unwrap().quick_look_cache.is_empty());
+    while cache.read_dir()?.next().is_some() {
+        sleep(Duration::from_millis(10)).await;
+    }
+
+    let downloaded = pane.transfer(pane.download(path)).await?;
+    assert!(downloaded.starts_with(&cache));
+    assert_eq!(downloaded.file_name(), remote.file_name());
+    assert_eq!(downloaded.symlink_metadata()?.mode() & 0o077, 0);
+    assert_eq!(fs::read(&downloaded)?, payload);
+    // A locally edited preview must survive opening the same remote name again.
+    fs::write(&downloaded, b"Edited locally")?;
+    let next = pane.transfer(pane.download(path)).await?;
+    assert_ne!(next, downloaded);
+    assert_eq!(fs::read(downloaded)?, b"Edited locally");
+    assert_eq!(fs::read(next)?, payload);
+    assert!(pane.block.lock().unwrap().upload_progress.is_none());
+    pane.input_program().await?;
+    if ctrl.api_revision() >= 23 {
+        folder_round_trip(&pane, &folder, root).await?;
+    }
+    ctrl.session_destroy(&sid).await?;
+    Ok(())
+}
+
+async fn folder_round_trip(pane: &Pane, folder: &str, root: &Path) -> scratch::Result {
+    assert!(pane.can_copy_tree(true) && pane.can_copy_tree(false));
+    let source = root.join("Site plans");
+    let name = "Notes/Café.txt";
+    let contents = b"Plans for Monday";
+    fs::create_dir_all(source.join("Notes"))?;
+    fs::create_dir(source.join("Blank"))?;
+    fs::write(source.join(name), contents)?;
+    pane.upload_tree(source, folder.to_owned()).await?;
+    let remote = Path::new(folder).join("Site plans");
+    assert_eq!(fs::read(remote.join(name))?, contents);
+    assert!(remote.join("Blank").is_dir());
+
+    let to = root.join("Received");
+    fs::create_dir(&to)?;
+    let path = remote.to_str().unwrap();
+    pane.download_tree(path.to_owned(), true, to.clone()).await?;
+    let copy = to.join("Site plans");
+    assert!(copy.join("Blank").is_dir());
+    assert_eq!(fs::read(copy.join(name))?, contents);
+    fs::write(copy.join(name), b"Local edit")?;
+    let error = pane.download_tree(path.to_owned(), true, to).await.unwrap_err();
+    assert_eq!(error, "That name is already in the destination folder.");
+    assert_eq!(fs::read(copy.join(name))?, b"Local edit");
+    assert_eq!(fs::read(remote.join(name))?, contents);
+    assert!(pane.block.lock().unwrap().upload_progress.is_none());
+    Ok(())
+}
+
+fn uploaded(dir: &Path, name: &str) -> std::io::Result<Option<PathBuf>> {
+    for entry in dir.read_dir()? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_file() && entry.file_name() == name {
+            return Ok(Some(entry.path()));
+        }
+        if kind.is_dir()
+            && let Some(found) = uploaded(&entry.path(), name)?
+        {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}

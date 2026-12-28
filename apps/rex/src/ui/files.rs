@@ -25,12 +25,34 @@ impl<T> Prompt<T> {
         Ok(Self { receive, permit: permit.clone(), dismiss: Some(Box::new(move || window.close())) })
     }
 
-    async fn answer(mut self) -> Result<T, String> {
+    async fn choice(&mut self) -> Result<T, String> {
         let answer = (&mut self.receive).await.map_err(|_| "The dialog closed.")?;
         self.dismiss = None;
+        Ok(answer)
+    }
+
+    async fn answer(mut self) -> Result<T, String> {
+        let answer = self.choice().await?;
         self.permit.waiting()?;
         Ok(answer)
     }
+}
+
+impl Prompt<Option<usize>> {
+    async fn confirm_link(mut self) -> Result<(), String> {
+        // A refusal ends the prompt. Only Open queues a link operation.
+        if self.choice().await? != Some(0) {
+            return Err("Opening the link was cancelled.".into());
+        }
+        self.permit.waiting()
+    }
+}
+
+#[cfg(test)]
+pub(super) async fn mock_link_reply(permit: Permit, choice: Option<usize>) -> Result<(), String> {
+    let (send, receive) = oneshot::channel();
+    send.send(choice).unwrap();
+    Prompt { receive, permit, dismiss: None }.confirm_link().await
 }
 
 impl<T> Drop for Prompt<T> {
@@ -61,12 +83,8 @@ impl RexWindow {
         }
         let foreground = self.window_active && cx.is_window_active();
         Some(match provider {
-            "pane.copy_id" => {
-                if origin.is_none() {
-                    olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string(key.block_id.clone()));
-                }
-                ProviderRun::done(json!(key.block_id))
-            }
+            "pane.copy_id" if origin.is_none() => windows::copy_returning(key.block_id.clone(), json!(key.block_id)),
+            "pane.copy_id" => ProviderRun::done(json!(key.block_id)),
             "client.url.open" => {
                 let Some(url) = args.and_then(|a| a["url"].as_str()) else { return Some(ProviderRun::refused("Enter a URL.")) };
                 match pane.url(url) {
@@ -80,7 +98,7 @@ impl RexWindow {
                             let answer = Mutex::new(Some(tx));
                             let window = widgets::alert::open_protected_alert("Open Link", "warning", &question, &["Open", "Cancel"], move |chosen| {
                                 if let Some(tx) = answer.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                                    let _ = tx.send(chosen == Some(0));
+                                    let _ = tx.send(chosen);
                                 }
                             });
                             match Prompt::new(&pane.permit, window, rx) {
@@ -91,10 +109,8 @@ impl RexWindow {
                             None
                         };
                         ProviderRun::pending(async move {
-                            if let Some(prompt) = approval
-                                && !prompt.answer().await?
-                            {
-                                return Err("Opening the link was cancelled.".into());
+                            if let Some(prompt) = approval {
+                                prompt.confirm_link().await?;
                             }
                             request.open().await?;
                             Ok(Value::Null)

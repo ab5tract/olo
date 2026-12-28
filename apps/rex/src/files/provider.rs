@@ -163,7 +163,7 @@ impl Pane {
                 path: if self.local { path.to_str().map(str::to_owned) } else { None },
             });
         }
-        self.transfer(self.offer(selection, at, None, paths)).await
+        self.transfer(Box::pin(self.offer(selection, at, None, paths))).await
     }
 
     pub(crate) async fn begin_drag(&self, at: Cell) -> Result<DragItems, String> {
@@ -175,7 +175,10 @@ impl Pane {
         if !source.can_drag() || !self.can_drop() || self.key == source.key {
             return Err("Choose another pane that accepts these files.".into());
         }
-        self.transfer(source.watch_transfer(self.offer(drag.0, Some(at), Some(source.clone()), Vec::new()))).await
+        // An offer may carry two live streams and an archive reader.
+        // Keep that future out of both panes’ cancellation frames.
+        let offer = Box::pin(self.offer(drag.0, Some(at), Some(source.clone()), Vec::new()));
+        self.transfer(source.watch_transfer(offer)).await
     }
 
     async fn offer(&self, selection: Vec<Item>, at: Option<Cell>, source: Option<Pane>, paths: Vec<PathBuf>) -> Result<(), String> {

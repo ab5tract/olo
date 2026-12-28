@@ -162,3 +162,77 @@ fn cancelling_while_checking_the_program_does_not_reserve_an_upload() {
         assert!(block.file_stop.is_none() && block.upload_progress.is_none());
     });
 }
+
+type Requests = tokio::sync::mpsc::UnboundedReceiver<(Value, oneshot::Sender<Value>)>;
+
+async fn browser(hub: &RexHub, host: &str) -> (Pane, Requests) {
+    let (ctrl, mut requests) = hub.test_requests_at(Some(75)).await;
+    let catalog = async {
+        let (call, reply) = requests.recv().await.unwrap();
+        assert_eq!(call["method"], "block_creator.list");
+        reply
+            .send(json!({"creators":[{
+                "name":"com.superlogical.fs",
+                "flavors":[{"flavor":"com.superlogical.fs.browser","ui":["terminal"]}],
+                "api":{"methods":{"drag":{},"drop":{}}}
+            }]}))
+            .unwrap();
+    };
+    let (result, _) = tokio::join!(ctrl.block_creator_list(), catalog);
+    result.unwrap();
+    // Distinct connections can have the same session, block and file names.
+    let key = BlockKey { host_key: host.into(), session_id: "S".into(), block_id: "B".into() };
+    let info =
+        BlockInfo { block_id: "B".into(), creator_name: "com.superlogical.fs".into(), flavor: "com.superlogical.fs.browser".into(), drag: true, drop: vec!["file".into()], ..Default::default() };
+    let layer = olo_rex_client::LayerView { layer_id: "L".into(), kind: "tiled".into(), blocks: vec![info], ..Default::default() };
+    let view = SessionView { session_id: "S".into(), windows: vec![olo_rex_client::WindowView { window_id: "W".into(), layers: vec![layer], ..Default::default() }], ..Default::default() };
+    let mut connected = HostRuntime::test_connected(host, HashMap::from([("S".into(), view)]));
+    connected.control = Some(ctrl);
+    connected.endpoint = Some(RexEndpoint::Unix(PathBuf::new()));
+    {
+        let mut st = hub.state.lock().unwrap();
+        let block = BlockRuntime::new(80, 24, &st.active_theme());
+        st.hosts.insert(host.into(), connected);
+        st.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
+    }
+    (hub.file_pane(&key).unwrap(), requests)
+}
+
+#[test]
+fn a_cross_host_drop_keeps_source_paths_private_and_stops_from_either_pane() {
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let work = async {
+            let (source, mut left) = browser(&hub, "source").await;
+            let (target, mut right) = browser(&hub, "target").await;
+            for case in ["invalid request", "stop source", "stop target", "source closed"] {
+                let prepare = async {
+                    let (call, reply) = left.recv().await.unwrap();
+                    assert_eq!(call["method"], "com.superlogical.fs.drag");
+                    assert_eq!(call["payload"]["args"]["at"], json!({"x":2,"y":3}));
+                    reply.send(json!({"items":[{"kind":"file","name":"May.txt","size":5,"path":"/source/May.txt","ref":"drag:source"}]})).unwrap();
+                };
+                let (drag, _) = tokio::join!(source.begin_drag((2, 3)), prepare);
+                let response = async {
+                    let (call, reply) = right.recv().await.unwrap();
+                    assert_eq!(call["method"], "com.superlogical.fs.drop");
+                    assert_eq!(call["payload"]["args"], json!({"items":[{"kind":"file","name":"May.txt","size":5}],"at":{"x":8,"y":1}}));
+                    match case {
+                        "invalid request" => reply.send(json!({"send":[{"item":1,"ref":"drop:missing"}]})).unwrap(),
+                        "source closed" => hub.state.lock().unwrap().retain_blocks(|k| k != &source.key),
+                        _ => {
+                            let pane = if case == "stop source" { &source } else { &target };
+                            hub.stop_transfer(&pane.key, pane.job_id().unwrap());
+                        }
+                    }
+                };
+                let (result, _) = tokio::join!(target.drop_from(source.clone(), drag.unwrap(), (8, 1)), response);
+                let reason = if case == "invalid request" { "The pane requested an invalid set of files." } else { "Transfer cancelled." };
+                assert_eq!(result.unwrap_err(), reason);
+                assert!(left.try_recv().is_err() && right.try_recv().is_err());
+                assert!(source.job_id().is_none() && target.job_id().is_none());
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), Box::pin(work)).await.unwrap();
+    });
+}

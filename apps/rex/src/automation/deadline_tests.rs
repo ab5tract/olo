@@ -84,6 +84,33 @@ async fn a_completed_command_keeps_its_result_when_the_caller_stops_waiting() {
         .await;
 }
 
+#[tokio::test]
+async fn cancelling_open_link_differs_from_a_failure_after_confirmation() {
+    for choice in [None, Some(1), Some(0)] {
+        let (permit, _submission) = permit();
+        let task = async {
+            permit.record(|| json!("first"));
+            let second = permit.item(1);
+            second.transition(Status::Cancelled, None)?;
+            crate::ui::files::mock_link_reply(second, choice).await?;
+            Err("The selected host changed.".to_owned())
+        };
+        permit
+            .drive(task, |reply| {
+                let Outcome::Interrupted { completed: 1, results, operation: 2, status, reason } = reply.unwrap() else { panic!("expected a partial result") };
+                assert_eq!(results, [json!("first")]);
+                if choice == Some(0) {
+                    assert_eq!(status, Status::Failed);
+                    assert_eq!(reason, "The selected host changed.");
+                } else {
+                    assert_eq!(status, Status::Cancelled);
+                    assert_eq!(reason, "Opening the link was cancelled.");
+                }
+            })
+            .await;
+    }
+}
+
 #[test]
 fn a_disconnected_caller_closes_its_confirmation_without_approval() {
     use std::sync::mpsc::{self, RecvTimeoutError};

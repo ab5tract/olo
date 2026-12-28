@@ -152,11 +152,29 @@ impl RexWindow {
 }
 
 pub(super) fn copy(text: String) -> ProviderRun {
+    copy_returning(text, Value::Null)
+}
+
+pub(super) fn copy_returning(text: String, result: Value) -> ProviderRun {
     let (tx, rx) = oneshot::channel();
     olo_kit::clipboard::write_then(olo_kit::ClipboardItem::new_string(text), move |accepted| {
         let _ = tx.send(accepted);
     });
-    ProviderRun::pending(async move { if rx.await.unwrap_or(false) { Ok(Value::Null) } else { Err("The display did not accept the copy.".into()) } })
+    copy_reply(rx, result)
+}
+
+fn copy_reply(rx: oneshot::Receiver<bool>, result: Value) -> ProviderRun {
+    let permit = automation::Permit::current().unwrap_or_default();
+    ProviderRun::pending(async move {
+        if let Ok(accepted) = rx.await {
+            if accepted {
+                return Ok(result);
+            }
+            // An explicit refusal means the previous clipboard survived.
+            permit.waiting()?;
+        }
+        Err("The display did not accept the copy.".into())
+    })
 }
 
 // Hostnames, paths, server messages and terminal text stay off the clipboard.
@@ -242,6 +260,34 @@ mod tests {
     use crate::hub::HostRuntime;
     use olo_rex_client::ServerVersion;
 
+    #[tokio::test]
+    async fn copy_pane_id_returns_the_id_only_after_the_display_accepts_it() {
+        for answer in [Some(true), Some(false), None] {
+            let (send, receive) = oneshot::channel();
+            let mut pending = Box::pin(copy_reply(receive, json!("pane-17")).finish());
+            tokio::select! {
+                biased;
+                _ = &mut pending => panic!("the command finished before the display replied"),
+                _ = tokio::task::yield_now() => {}
+            }
+            if let Some(accepted) = answer {
+                send.send(accepted).unwrap();
+            } else {
+                drop(send);
+            }
+            match pending.await {
+                Ok(id) => {
+                    assert_eq!(answer, Some(true));
+                    assert_eq!(id, "pane-17");
+                }
+                Err(error) => {
+                    assert_ne!(answer, Some(true));
+                    assert_eq!(error.message, "The display did not accept the copy.");
+                }
+            }
+        }
+    }
+
     #[test]
     fn copied_diagnostics_omit_addresses_paths_and_terminal_text() {
         let mut host = HostRuntime::test_connected("private.example", HashMap::new());
@@ -256,6 +302,42 @@ mod tests {
         let text = diagnostics(&host, true);
         assert!(!text.contains("private"));
         assert!(text.len() < 512);
+    }
+
+    #[test]
+    fn local_diagnostics_report_the_selected_api_and_a_refused_copy_preserves_the_previous_text() {
+        use olo_kit::{clipboard, lint::drawn};
+
+        let Some(desk) = client_tests::Desk::open("ui::windows::tests::local_diagnostics_report_the_selected_api_and_a_refused_copy_preserves_the_previous_text") else { return };
+        let selected = {
+            let mut state = desk.hub.state.lock().unwrap();
+            let host = state.hosts.get_mut("local").unwrap();
+            host.label = "private label".into();
+            host.server_version = Some(ServerVersion { version: "0.9.3".into(), api_revision: 75, commit: "private commit".into(), ..Default::default() });
+            host.api_revision()
+        };
+        assert!((1..75).contains(&selected));
+        let run = |id: &'static str| {
+            let command = drawn(&desk.window, move |cx| cx.update_main_view(|view: &mut RexWindow, cx| view.run_command(id, None, cx)).unwrap());
+            desk.hub.rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), command.finish()).await.unwrap().map_err(|error| error.message) })
+        };
+        let copied = || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            clipboard::paste_item(move |item| tx.send(item.and_then(|i| i.text())).unwrap());
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap()
+        };
+
+        let version = format!("Olo Rex Client {}\nRex server 0.9.3\nServer API maximum 75\nSelected API {selected}", env!("CARGO_PKG_VERSION"));
+        let debug = format!("{version}\n0 sessions, 0 tabs, 0 panes\n0 keyboard diagnostics");
+        for (id, expected, refused) in [("client.version.copy", version, "client.debug.copy"), ("client.debug.copy", debug, "client.version.copy")] {
+            assert_eq!(run(id).unwrap(), Value::Null);
+            assert_eq!(copied(), expected);
+            clipboard::headless_refuse(true);
+            let result = run(refused);
+            clipboard::headless_refuse(false);
+            assert_eq!(result.unwrap_err(), "The display did not accept the copy.");
+            assert_eq!(copied(), expected);
+        }
     }
 
     #[test]

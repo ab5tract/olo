@@ -262,6 +262,10 @@ impl RexHub {
 }
 
 #[cfg(test)]
+#[path = "peer.rs"]
+mod peer;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
