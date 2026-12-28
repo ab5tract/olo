@@ -192,7 +192,9 @@ suite_env = os.environ.copy()
 for key in ("JATO_OBSERVE", "JATO_DISABLE"):
     suite_env.pop(key, None)
 for key in ("OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID", "OLO_REAL_SESSION", "OLO_SHELL_ID",
-            "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "OLO_LANGUAGE", "OLO_THEME", "OLO_LOOK"):
+            "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "OLO_LANGUAGE", "OLO_THEME", "OLO_LOOK",
+            "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "OLO_TERMINAL_SUDO",
+            "OLO_MAIL_ACCOUNTS", "OLO_MAIL_SECRETS", "OLO_GOOGLE_ACCOUNTS", "OLO_FASTMAIL_ACCOUNTS"):
     suite_env.pop(key, None)
 suite_env["OLO_DATA"] = str(repo / "data")
 
@@ -255,8 +257,12 @@ def identity(path: str) -> list[int]:
 def load() -> str:
     return " ".join(Path("/proc/loadavg").read_text().split()[:3])
 
-build_log = Path(f"/var/tmp/olo-test-budget-{os.getpid()}.build")
-out = Path(f"/var/tmp/olo-test-budget-{os.getpid()}.out")
+def private_log(suffix, mode, buffering=-1):
+    # A failed assertion can print files or account names.
+    return tempfile.NamedTemporaryFile(mode=mode, buffering=buffering, dir="/var/tmp",
+                                       prefix=f"olo-test-budget-{os.getpid()}-", suffix=suffix, delete=False)
+
+build_log = None
 before = load()
 cores = os.cpu_count() or 1
 ticks = os.sysconf("SC_CLK_TCK")
@@ -311,7 +317,8 @@ def refuse(why: str) -> None:
 if not run_only:
     built_at.unlink(missing_ok=True)
     build_began = time.monotonic()
-    with build_log.open("w") as log:
+    with private_log(".build", "w") as log:
+        build_log = Path(log.name)
         built = subprocess.run([*runner, *profile, "--workspace", "--no-run"],
                                cwd=repo, env=suite_env, stdout=log, stderr=subprocess.STDOUT)
     build = time.monotonic() - build_began
@@ -385,15 +392,26 @@ compiled = []
 # We checked the checkout, profile and executables above. Only this pass
 # can use Cargo's freshness checks without Jato observing the tests.
 live_env = dict(suite_env, JATO_OBSERVE="compilers") if runner[0] == "jato" else suite_env
+# Cargo and its build scripts need the same HOME and cache as the build.
+# Give the test programs their own settings, accounts and socket directory.
+test_home = tempfile.TemporaryDirectory(prefix="olo-test-", dir="/var/tmp")
+runtime = Path(test_home.name) / "run"
+runtime.mkdir(mode=0o700)
+launch = ["/usr/bin/env", "-u", "XDG_CONFIG_HOME", "-u", "XDG_STATE_HOME",
+          "-u", "XDG_CACHE_HOME", "-u", "XDG_DATA_HOME",
+          "HOME=" + test_home.name, "XDG_RUNTIME_DIR=" + str(runtime)]
+config = 'target."cfg(unix)".runner=' + json.dumps(launch, separators=(",", ":"))
+output_log = private_log(".out", "wb", buffering=0)
+out = Path(output_log.name)
 run = subprocess.Popen(
-    [*runner, *profile, "--workspace", "--no-fail-fast", "--", "-Z", "unstable-options", "--report-time"],
+    [*runner, *profile, "--workspace", "--no-fail-fast", "--config", config, "--", "-Z", "unstable-options", "--report-time"],
     cwd=repo, env=live_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     start_new_session=True,
 )
 
 def watch() -> None:
     testing = False
-    with out.open("wb", buffering=0) as log:
+    with output_log as log:
         for line in iter(run.stdout.readline, b""):
             log.write(line)
             if testing:
@@ -416,6 +434,7 @@ except subprocess.TimeoutExpired:
 # (A process a test left running may hold the output open: what it said up to here is
 # written; the rest isn't waited for.)
 reader.join(timeout=10)
+test_home.cleanup()
 wall = time.monotonic() - began
 if compiled and run_only:
     print(f"test-budget: the timed run built ({compiled[0]}), and it builds nothing: refused, after {wall:.1f} s, its tests' results not taken (output {out})")
@@ -467,4 +486,5 @@ if keep:
         log.write(PASSED)
 else:
     out.unlink(missing_ok=True)
-    build_log.unlink(missing_ok=True)
+    if build_log:
+        build_log.unlink(missing_ok=True)

@@ -10372,9 +10372,12 @@ in that same checkout. Only for this timed pass does Cargo decide what
 needs rebuilding on its own. Jato still caches compiler calls.
 Observing system calls slowed Armada’s terminal tests enough to stall
 their private daemons. Cargo still runs all selected tests and doctests.
-The runner uses the checkout’s data and removes the caller’s desktop
-connection for both passes. Only after the suite passes does the
-publisher build the release artifacts in the container.
+The runner uses the checkout’s data and removes desktop connections
+and account overrides for both passes. Cargo starts test programs with
+a temporary home and runtime directory. Build scripts keep their
+original home and cache. Only the caller can read the logs in
+`/var/tmp`. The publisher builds release artifacts in the container
+after the suite passes.
 
 The report lists the slowest tests and programs and compares the total
 with the five-minute goal. Exceeding that goal alone doesn't fail a run
