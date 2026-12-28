@@ -3,6 +3,15 @@
 Crates here replace their crates.io release through `[patch.crates-io]`
 in the workspace `Cargo.toml`. Drop each one once upstream has the fix.
 
+- **grammers-tl-gen 0.11.0** (Apache-2.0 OR MIT) writes Telegram's
+  shared field accessors in the first constructor's field order.
+  Upstream iterates a hash set, so rebuilding the same schema changes
+  `generated_enums.rs` and rebuilds its dependents. The source and
+  generator tests come from the published crate, commit
+  `15b7afa46a9c6853aa9d8efc9d70a0f46b1781c3`. We omit the upstream
+  repository's dependency documentation test and its dev dependency.
+  Run `jato dev test --locked --lib --test lib` in
+  `vendor/grammers-tl-gen` to check the order and field selection.
 - **rav1d 1.1.0** (BSD-2-Clause), the AV1 decoder: its package on
   crates.io leaves out `src/arm/asm-offsets.h`, which every arm64
   assembly file of its `asm` feature includes, so on aarch64 the build

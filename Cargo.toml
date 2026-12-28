@@ -124,6 +124,7 @@ rav1d = { path = "vendor/rav1d" }
 blade-graphics = { path = "vendor/blade-graphics" }
 matroska-demuxer = { path = "vendor/matroska-demuxer" }
 blocking = { path = "vendor/blocking" }
+grammers-tl-gen = { path = "vendor/grammers-tl-gen" }
 russh = { path = "vendor/russh" }
 hayro = { path = "vendor/hayro" }
 brush-interactive = { path = "vendor/brush-interactive" }
