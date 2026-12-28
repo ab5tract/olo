@@ -54547,8 +54547,10 @@ the daemon's part `crates/armada-core/src/replies.rs`, what it keeps
   the transcript has only after the turn's end was told (`tell_correction`)
   take the place of what stood there, or stand there where the turn had
   none (`Db::words_came`), also where a person has answered them, until the
-  agent's own reply comes. The daemon knows which
-  they are until the agent's next turn ends (`stood_in`). A turn's end that
+  agent's own reply comes. The daemon tracks each pending turn-end event
+  by its original sequence (`stood_in`), so an earlier correction survives
+  a second overlapping preview and updates only the messages that turn
+  left unanswered until its correction window ends. A turn's end that
   is held until its last words are written settles what the agent had been
   given when the end was first seen (`TurnEnd`), for messages and for
   presses on pins, also where the agent has begun on something else by then.
