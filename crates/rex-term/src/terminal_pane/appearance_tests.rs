@@ -155,6 +155,18 @@ fn pane_synthesis_respects_the_selected_emphasis() {
 }
 
 #[test]
+fn the_terminal_fallback_stays_with_a_custom_family_across_emphasis() {
+    let family = "Unavailable Studio Family";
+    assert!(pane_font(&PaneStyle::default(), Some(family), false, false).fallbacks.is_none());
+    let choices = PaneStyle { mono_fallback: true, ..Default::default() };
+    for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+        let font = pane_font(&choices, Some(family), bold, italic);
+        assert_eq!(font.family.as_str(), family);
+        assert_eq!(font.fallbacks.unwrap().fallback_list(), olo_theme::fonts::MONO);
+    }
+}
+
+#[test]
 fn the_selected_face_can_disable_emphasis_and_ligatures() {
     let choices = PaneStyle { face: Some("Medium".into()), bold: false, italic: false, ..Default::default() };
     let font = pane_font(&choices, Some("Example Mono"), true, true);

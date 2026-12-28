@@ -134,6 +134,11 @@ fn pane_font(choices: &PaneStyle, family: Option<&str>, bold: bool, italic: bool
     let mut f = style::mono_font(if choices.bold && bold { FontWeight::BOLD } else { FontWeight::NORMAL });
     if let Some(name) = family.filter(|s| !s.trim().is_empty()) {
         f.family = name.trim().to_owned().into();
+        if choices.mono_fallback {
+            static MONO: std::sync::LazyLock<olo_kit::FontFallbacks> =
+                std::sync::LazyLock::new(|| olo_kit::FontFallbacks::from_fonts(olo_theme::fonts::MONO.iter().map(|s| (*s).to_owned()).collect()));
+            f.fallbacks = Some(MONO.clone());
+        }
     }
     if choices.italic && italic {
         f.style = FontStyle::Italic;

@@ -662,6 +662,7 @@ impl SettingsModel {
         let fallbacks = self.text("client.setting.terminal.advanced_fonts.fallback_fonts").split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>();
         PaneStyle {
             spacing_unit,
+            mono_fallback: true,
             face: self.optional("client.setting.terminal.typography.style").filter(|s| !s.eq_ignore_ascii_case("regular")),
             bold: matches!(emphasis, "both" | "bold_only"),
             italic: matches!(emphasis, "both" | "italic_only"),

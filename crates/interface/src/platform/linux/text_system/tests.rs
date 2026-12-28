@@ -99,6 +99,31 @@ fn monospaced_catalog_checks_widths_despite_a_fixed_pitch_flag() {
 }
 
 #[test]
+fn a_missing_family_respects_the_explicit_stack_without_changing_ui_text() {
+    let mono = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSansMono[wght].ttf")).unwrap();
+    let sans = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSans[wght].ttf")).unwrap();
+    let fonts = crate::TextSystem::new(Arc::new(font_catalog(vec![mono, sans])));
+    let fixed = fonts.resolve_font(&crate::font("Noto Sans Mono"));
+    let ui = fonts.resolve_font(&crate::font("Noto Sans"));
+    assert_ne!(fixed, ui);
+
+    // Resolve the same missing name with both policies on one font cache.
+    let ordinary = crate::font("Unavailable Studio Family");
+    assert_eq!(fonts.resolve_font(&ordinary), ui);
+    let mut terminal = ordinary.clone();
+    terminal.fallbacks = Some(crate::FontFallbacks::from_fonts(vec!["Noto Sans Mono".into(), "Noto Sans".into()]));
+    assert_eq!(fonts.resolve_font(&terminal), fixed);
+    assert_eq!(fonts.resolve_font(&terminal.clone().bold()), fonts.resolve_font(&crate::font("Noto Sans Mono").bold()));
+    terminal.face_style = Some("Unavailable Studio Face".into());
+    assert_eq!(fonts.resolve_font(&terminal), fixed);
+    terminal.fallbacks = Some(crate::FontFallbacks::from_fonts(vec!["Noto Sans".into(), "Noto Sans Mono".into()]));
+    assert_eq!(fonts.resolve_font(&terminal), ui);
+    terminal.family = "Noto Sans Mono".into();
+    assert_eq!(fonts.resolve_font(&terminal), fixed);
+    assert_eq!(fonts.resolve_font(&ordinary), ui);
+}
+
+#[test]
 fn a_missing_named_face_keeps_the_selected_family_and_weight() {
     let mono = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSansMono[wght].ttf")).unwrap();
     let proportional = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSans[wght].ttf")).unwrap();

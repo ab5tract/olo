@@ -279,6 +279,8 @@ fn keyboard_and_layout_options_commit_together_or_stay_unchanged() {
     assert_eq!(before, model.choices);
     model.apply_to(&mut native);
     assert_eq!(native.font_family(), Some("Monospace"));
+    assert!(native.pane_style().mono_fallback);
+    assert!(!Settings::default().pane_style().mono_fallback);
     assert_eq!(native.line_height(), 1.2);
     assert_eq!(native.char_spacing(), 2.);
     assert_eq!(native.padding(), (12., PADDING.1));

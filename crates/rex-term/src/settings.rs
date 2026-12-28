@@ -115,6 +115,8 @@ impl SpacingUnit {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaneStyle {
     pub face: Option<String>,
+    /// Prefer a terminal family if the selected family is unavailable.
+    pub mono_fallback: bool,
     pub spacing_unit: SpacingUnit,
     pub bold: bool,
     pub italic: bool,
@@ -145,6 +147,7 @@ impl Default for PaneStyle {
     fn default() -> Self {
         Self {
             face: None,
+            mono_fallback: false,
             spacing_unit: SpacingUnit::Points,
             bold: true,
             italic: true,

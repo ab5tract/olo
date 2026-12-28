@@ -32,7 +32,7 @@ use vello_cpu::kurbo;
 
 type Data = Arc<dyn AsRef<[u8]> + Send + Sync>;
 type FontInstanceKey = (usize, u32, Vec<(String, u32)>, Option<String>);
-type FontDescriptorKey = (String, u32, bool, Vec<(String, u32)>, Option<String>);
+type FontDescriptorKey = (String, u32, bool, Vec<(String, u32)>, Option<String>, Option<crate::FontFallbacks>);
 
 /// One face in a font file.
 struct Source {
@@ -202,12 +202,15 @@ struct WordGlyph {
 const WORDS: usize = 40_000;
 
 /// Olo's families, for the names GPUI had of its own and the generic ones.
-fn families(name: &str) -> Vec<&str> {
+fn families<'a>(name: &'a str, fallbacks: Option<&'a crate::FontFallbacks>) -> Vec<&'a str> {
     match name {
         ".SystemUIFont" | "Zed Plex Sans" | "IBM Plex Sans" | "system-ui" | "sans-serif" => olo_theme::fonts::UI.to_vec(),
         ".ZedMono" | "Zed Plex Mono" | "Zed Mono" | "Lilex" | "monospace" => olo_theme::fonts::MONO.to_vec(),
         name => {
             let mut v = vec![name];
+            if let Some(extra) = fallbacks {
+                v.extend(extra.fallback_list().iter().map(String::as_str));
+            }
             v.extend_from_slice(olo_theme::fonts::UI);
             v
         }
@@ -410,21 +413,23 @@ impl PlatformTextSystem for OloTextSystem {
     fn font_id(&self, font: &Font) -> Result<FontId> {
         let features: Vec<(String, u32)> = font.features.0.iter().map(|(name, value)| (name.clone(), *value)).collect();
         let italic = font.style != FontStyle::Normal;
-        let key = (font.family.to_string(), font.weight.0.to_bits(), italic, features, font.face_style.as_ref().map(|s| s.to_string()));
+        let fallbacks = font.fallbacks.as_ref().filter(|list| !list.fallback_list().is_empty());
+        let key = (font.family.to_string(), font.weight.0.to_bits(), italic, features, font.face_style.as_ref().map(|s| s.to_string()), fallbacks.cloned());
         if let Some(id) = self.0.read().font_ids.get(&key) {
             return Ok(*id);
         }
         let mut state = FontAccess(self.0.write());
         let exact = key.4.as_deref().filter(|_| !italic);
-        let (source, style) = match exact {
-            Some(name) => match state.find_style(&font.family, name) {
-                Some(source) => (Some(source), Some(name)),
-                // A saved style can disappear when a font changes. Keep
-                // the family and weight if that family is still installed.
-                // If it too is missing, let the caller try its fallback list.
-                None => (state.find(&[&font.family], font.weight.0, false), None),
-            },
-            None => (state.find(&families(&font.family), font.weight.0, italic), None),
+        let (source, style) = if let Some(name) = exact
+            && let Some(source) = state.find_style(&font.family, name)
+        {
+            (Some(source), Some(name))
+        } else if exact.is_some() && fallbacks.is_none() {
+            // Keep the family and weight when a named face disappears.
+            // If the family is gone too, let the caller try its global stack.
+            (state.find(&[&font.family], font.weight.0, false), None)
+        } else {
+            (state.find(&families(&font.family, fallbacks), font.weight.0, italic), None)
         };
         let source = source.with_context(|| format!("no font for {} {:?}", font.family, exact))?;
         let id = state.instance(source, font.weight.0, &key.3, style)?;
