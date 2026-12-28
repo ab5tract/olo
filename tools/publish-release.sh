@@ -500,7 +500,8 @@ fi
 # agent's session has one: http://127.0.0.1:PORT) is nobody inside a
 # container, where 127.0.0.1 is the container: dnf there "could not
 # connect … via 127.0.0.1" and the check of step 5 ended the script with
-# no word of why (2026-11-26). Such a proxy isn't passed on.
+# no word of why (2026-11-26). Keep loopback proxies out of both
+# the image build and the containers that run its checks.
 NOPROXY=()
 # (In the machine there is no proxy to pass on.)
 if [ -z "$MACHINE" ] && $DOCKER --version 2>/dev/null | grep -qi podman && env | grep -iE '^(https?|all|ftp)_proxy=' | grep -qE '://(127\.[0-9.]+|localhost|\[::1\])[:/]'; then
@@ -1069,7 +1070,7 @@ fi
 # prepared image it is made already, and this finds every layer. Its
 # containers run the id this build printed, checked for OLO_PLATFORM: a
 # name another build points elsewhere meanwhile is never run.)
-IMAGE_ID=$(image_build "$DOCKER" --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" -t "$IMAGE" "$IMAGE_INPUTS" 2> "$IMAGE_DIR/build.err") \
+IMAGE_ID=$(image_build "$DOCKER" "${NOPROXY[@]}" --build-arg UID="$(id -u)" --build-arg GID="$(id -g)" -t "$IMAGE" "$IMAGE_INPUTS" 2> "$IMAGE_DIR/build.err") \
     || { cat "$IMAGE_DIR/build.err" >> "$LOG"; fail "the build image couldn't be made: $(last_words "$(cat "$IMAGE_DIR/build.err")")"; }
 cat "$IMAGE_DIR/build.err" >> "$LOG"
 say "the build image: ${IMAGE_ID#sha256:}"

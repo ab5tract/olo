@@ -751,6 +751,33 @@ fn glide_to_end(rig: &mut Rig, app: &mut Window, window: &WindowElement) {
 }
 
 #[test]
+fn reduce_motion_finishes_a_zoom_and_restores_the_window_in_one_frame() {
+    isolated("input_handler::press_drag_tests::reduce_motion_finishes_a_zoom_and_restores_the_window_in_one_frame", || {
+        let mut rig = Rig::start();
+        let (mut app, window) = framed_at(&mut rig, Frame { x: 40, y: 40, width: 300, height: 200 });
+        let own = frame(&rig, &window).size;
+        rig.state.toggle_zoom(&window);
+        glide_step(&mut rig, &mut app);
+        assert!(app.resizing(&mut rig));
+
+        rig.state.settings.appearance.reduce_motion = Some(true);
+        rig.state.glide_tick();
+        assert!(!rig.state.gliding(&window));
+        app.sync(&mut rig);
+        assert!(rig.state.is_zoomed(&window));
+        assert!(!app.resizing(&mut rig));
+
+        rig.state.toggle_zoom(&window);
+        rig.state.glide_tick();
+        assert!(!rig.state.gliding(&window));
+        app.sync(&mut rig);
+        app.sync(&mut rig);
+        assert_eq!(frame(&rig, &window).size, own);
+        assert!(!app.resizing(&mut rig));
+    });
+}
+
+#[test]
 fn a_glide_into_or_out_of_a_zoom_ends_with_its_window_resized_no_longer() {
     isolated("input_handler::press_drag_tests::a_glide_into_or_out_of_a_zoom_ends_with_its_window_resized_no_longer", || {
         let mut rig = Rig::start();

@@ -16,7 +16,8 @@
 //!
 //! Anything else is a new window, and opens where new windows open: on
 //! the display in use (under the pointer, or beside the app's focused
-//! window). That includes a running app opening a window again.
+//! window). A named floating panel may keep its offset there
+//! (shell/panel_positions.rs). It still opens as a new window.
 
 use std::{
     path::PathBuf,

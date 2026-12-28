@@ -10,9 +10,137 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 *13:42*
 
-StyledEdit, Quick Look and the Viewer now colour Raku and NQP files. Olo's own grammar keeps track of what came before each token, so a regex, quoted words, a heredoc and a Pod block each get their colour, and a division or a comparison stays plain.
+StyledEdit, Quick Look and the Viewer now colour Raku and NQP files. The grammar keeps track of what came before each token, so a regex, quoted words, a heredoc and a Pod block each get their colour, and a division or a comparison stays plain.
 
 ![StyledEdit colours Raku](2026-12-28/134242-stylededit-colours-raku.png)
+
+### Appearance fits a scheduled Night Mode
+
+*11:43*
+
+Light, Dark and Automatic share one row. The gradual shift controls, missing pointer warning and Close button now fit together on the smallest screen.
+
+![Appearance fits a scheduled Night Mode](2026-12-28/114313-appearance-fits-a-scheduled-night-mode.png)
+
+### Watch a build from an OTalk panel
+
+*11:29*
+
+The checklist kept all three answers when the program replaced the picture with a capture of the inspector. Save a Copy keeps the source, screenshot and answers in one file.
+
+![Watch a build from an OTalk panel](2026-12-28/112941-watch-a-build-from-an-otalk-panel.png)
+
+### Answer a program in Rex
+
+*11:29*
+
+The header identifies the program that asked. Approve returns these six fields once. Decline sends no fields. Desktop access still requires a separate decision.
+
+![Answer a program in Rex](2026-12-28/112941-answer-a-program-in-rex.png)
+
+### Follow a file from a table to a chart
+
+*11:29*
+
+The chart keeps list.otalk selected. Send returns the folder, file and view to the program that supplied the entries.
+
+![Follow a file from a table to a chart](2026-12-28/112941-follow-a-file-from-a-table-to-a-chart.png)
+
+### Inspect a slow frame in Rex
+
+*11:29*
+
+A program in one terminal opens a native OTalk inspector. Typing “cache” and choosing “16 ms or more” narrows five events to the missing tile.
+
+![Inspect a slow frame in Rex](2026-12-28/112941-inspect-a-slow-frame-in-rex.png)
+
+### The same picture with room for every task
+
+*10:48*
+
+At 76 columns the picture now fits the rows available below its caption. The work list listens for a resize and redraws after the drag ends.
+
+![The same picture with room for every task](2026-12-28/104855-the-same-picture-with-room-for-every-task.png)
+
+### The work list after a wider split
+
+*10:48*
+
+The old pane sized pictures only when the list changed. After a drag, the top of the tile, the heading and the first entries had scrolled out of view.
+
+![The work list after a wider split](2026-12-28/104855-the-work-list-after-a-wider-split.png)
+
+### Reload Settings from More
+
+*10:16*
+
+When the setup controls need more room, OTalk puts the later commands in More. Reload Settings now waits for the workspace to regain focus. Once the shortcut warning clears, Return to Setup takes the first spot.
+
+![Reload Settings from More](2026-12-28/101648-reload-settings-from-more.png)
+
+### Room for the prompt in both panes
+
+*10:16*
+
+The same window now keeps the notice and its close button below the terminals. Showing or dismissing the notice leaves the programs at the same size.
+
+![Room for the prompt in both panes](2026-12-28/101648-room-for-the-prompt-in-both-panes.png)
+
+### A notice covered the split in Rex
+
+*10:16*
+
+Before the fix, at 1.5× the status row disappeared from this small window. The message about sending a prompt covered the divider and the last lines of both terminals.
+
+![A notice covered the split in Rex](2026-12-28/101648-a-notice-covered-the-split-in-rex.png)
+
+### All Tabs in a tiled Rex window
+
+*08:32*
+
+The menu shows the full warehouse title, marks Run 16 and follows the tab order after a drag. Type the first letters of a title or use the arrow keys to select it.
+
+![All Tabs in a tiled Rex window](2026-12-28/083213-all-tabs-in-a-tiled-rex-window.png)
+
+### Room for Run 03 and Run 04
+
+*08:32*
+
+The shared tab strip now keeps the selected tab and as many neighbors as fit. The chevrons beside New Tab open All Tabs.
+
+![Room for Run 03 and Run 04](2026-12-28/083213-room-for-run-03-and-run-04.png)
+
+### Fourteen tabs lost their titles
+
+*08:32*
+
+At 406 points wide, the Rex window squeezed every tab into the strip. No title fit and the close button landed on the next tab.
+
+![Fourteen tabs lost their titles](2026-12-28/083213-fourteen-tabs-lost-their-titles.png)
+
+### Rex waits for the terminal screen
+
+*08:10*
+
+The host is connected. The pane keeps its last screen visible and shows when it is waiting to accept input again.
+
+![Rex waits for the terminal screen](2026-12-28/081000-rex-waits-for-the-terminal-screen.png)
+
+### A waiting pane in Activity
+
+*08:09*
+
+The build reported 25% and then 75% while its card stayed open. Clicking the card selects the waiting pane in its original tab.
+
+![A waiting pane in Activity](2026-12-28/080959-a-waiting-pane-in-activity.png)
+
+### Olo Rex Client in OTalk
+
+*08:09*
+
+Studio keeps two tabs open. The pane icons, unread mark and Activity count show where a program needs attention.
+
+![Olo Rex Client in OTalk](2026-12-28/080959-olo-rex-client-in-otalk.png)
 
 ## 2026-12-27
 

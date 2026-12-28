@@ -550,6 +550,7 @@ pub struct AnvilState<BackendData: Backend + 'static> {
     pub last_window_infos: Vec<olo_protocol::WindowInfo>,
     /// Remembered window places (see `layout`).
     pub layout: Vec<crate::layout::Placement>,
+    pub(crate) panel_positions: crate::shell::panel_positions::PanelPositions,
     /// "Upgrading Olo" over every display while a restart brings the
     /// windows back (`veil.rs`).
     pub veil: Option<crate::veil::Veil>,
@@ -1306,7 +1307,13 @@ impl<BackendData: Backend> XdgActivationHandler for AnvilState<BackendData> {
         let fresh = token_data.serial.as_ref().is_some_and(|(serial, _)| {
             self.seat.get_keyboard().is_some_and(|k| {
                 let focused = k.current_focus().and_then(|f| f.wl_surface().and_then(|s| s.client())).map(|c| c.id());
-                k.last_enter().is_some_and(|enter| serial.is_no_older_than(&enter)) && focused.is_some() && (focused == surface.client().map(|c| c.id()) || focused == maker)
+                let Some(enter) = k.last_enter() else { return false };
+                let Some(focused) = focused else { return false };
+                let receiver = surface.client().is_some_and(|c| c.id() == focused);
+                let sender = maker.as_ref() == Some(&focused);
+                // A key or click on a dismissed menu can bring forward
+                // one window on the same, still focused connection.
+                (serial.is_no_older_than(&enter) && (sender || receiver)) || (sender && receiver && self.menus.take_activation(&focused, *serial, enter))
             })
         });
         let handed = token_data.user_data.get::<HandedOn>().is_some();
@@ -1959,7 +1966,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         }
         smithay::wayland::xdg_system_bell::XdgSystemBellState::new::<Self>(&dh);
         // Programs' own colours, and each display's (HDR, wide colour).
-        crate::color_management::init::<BackendData>(&dh);
+        if backend_data.offers_color_management() {
+            crate::color_management::init::<BackendData>(&dh);
+        }
         smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager::new::<Self>(&dh);
         IdleInhibitManagerState::new::<Self>(&dh);
         let lock = crate::lock::Lock::new::<BackendData>(&dh);
@@ -2153,6 +2162,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
             bundles: crate::layout::load_bundles(),
             window_marks: Default::default(),
             layout: crate::layout::load(),
+            panel_positions: Default::default(),
             veil: None,
             closing_stack: None,
             launches: Launches::default(),
@@ -2719,6 +2729,9 @@ pub trait Backend {
     fn buffer_gone(&self) {}
     const HAS_RELATIVE_MOTION: bool = false;
     const HAS_GESTURES: bool = false;
+    fn offers_color_management(&self) -> bool {
+        true
+    }
     /// Running as the real desktop session (not nested for development).
     /// Only then do we touch user-global settings like the GTK colour scheme.
     const IS_SESSION: bool = false;

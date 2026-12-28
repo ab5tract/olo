@@ -1896,7 +1896,10 @@ elsewhere (`/var/tmp/...`) are the person who made them's to remove.
 The [otalk pilot](otalk/PILOT.md) is an opt-in host for new apps. The
 examples in `data/otalk/apps` have an app manifest, rules in `spec.md`,
 source, checks and catalogs. The Rust bridge is in `crates/otalk-kit`.
-The binary is named `otalk` so the normal Olo installer leaves it out.
+Cargo builds `otalk`. The standalone pilot keeps that name. Olo installs
+the host as `olo-otalk` so earlier updaters can install it in one step.
+The host embeds the example sources, including Rex. Neither installation
+nor an upgrade adds an app to a profile or registers a launcher.
 
 **Preferences ▸ Experimental ▸ Enable OTalk** starts off. The desktop
 stores the choice in `Settings.otalk_enabled`. Older clients can omit
@@ -1910,8 +1913,19 @@ The headless OTalk tests opt in on their own private desktop.
 With OTalk enabled, the desktop session and Armada both install
 the [otalk skill](../.claude/skills/otalk/SKILL.md).
 It covers creating an app, changing a running one and replying to an
-in-app request. A separately running agent uses the pilot's `client`
-command on the computer with the named profile.
+in-app request. A separately running agent uses the same host’s `client` command
+on the computer with the named profile.
+
+The [OTalk Rex client](otalk/rex/README.md) keeps the terminal surface
+mounted while its OTalk layout changes. Terminal tools can open a review.
+Only the native review can start an agent or place a prompt in a pane.
+Keep those checks on the original window, session and connection. A
+new process, recycled pane ID or replacement connection needs a new
+review. A setup-page event must never start a tool. Use the private
+`tools/dev/otalk-rex --client` desktop for these checks. The
+`migration-agent` and `migration-copy` cases record input bytes in
+stand-ins for local programs. The `quick` case checks that a resident
+client quits after its drafts reach disk and reconnects to the same shell.
 
 Run `/usr/bin/python3 tools/dev/otalk experimental --build --reload`
 to test the preference on a new desktop with a registered Hours app.
@@ -1930,6 +1944,9 @@ while it still shows the previous view. The review reports `resizing`
 until the worker delivers the new layout or the request fails. Use
 `Slider::name` when a shared caption row labels a slider. The control
 keeps its accessible name and undo label without a second painted title.
+When the row also draws the reading, pass the same formatted text to
+`Slider::external_value_text`. Agents then get the visible reading and
+the slider leaves the space above the track to the row.
 
 A `Stepper` uses two `olo_kit::widgets::buttons::step_button` controls and one
 native `TextField` with `text_field::Align::Center`. The field owns the
@@ -2116,6 +2133,10 @@ the Book: a worker with progress, a child view, a drawing, a menu.)
   `proxy()` gives a thread a `Proxy` whose messages
   `message_handler(app, f)` takes on the app's looper;
   `stay_resident()` keeps it running after its last window closes.
+  An embedded view can give a worker `cx.view_handle()`. Its messages
+  and updates go to that child. Removing the child retires the handle's
+  target, so late replies cannot reach a replacement. Window operations
+  such as `close()` still apply to the whole window.
   Deskbar’s optional Background Applications widget lists it then.
   `background_app()` keeps a service running off that list.
   Deskbar’s Quit calls `on_quit_requested(app, f)` (see “Applications
@@ -3451,6 +3472,13 @@ released build the next row's tip was there 297 ms after the pointer
 came from its neighbour's, with `on_row` not at 311 ms and there
 after the wait). Rex's hosts, sessions and agents are rows.
 
+Use `tip::on_row_card` for a list preview with actions. Its callback
+returns the card and a `CardAction` for each clickable row, in order.
+Headings, drawings and notes take no action slots. The same measurement
+places the row text, progress bar and click target. Give each action a
+stable key and check its destination again on activation. A Rex pane
+can move or close while the pointer is over its preview.
+
 For a delayed text tip, the owner's looper asks the display thread to
 make the popup and keeps taking input. When the reply comes, the kit
 shows the latest words at their current size if the owner is still
@@ -3880,6 +3908,15 @@ and max. A size the compositor chose (a tile, zoomed, full screen:
 lint ignores kept sizes. Kept: Activity Monitor (and its inspectors),
 Logs, Disk Usage, Notifications' History, Passwords, Telegram,
 StyledEdit's documents, Token Manager, DriveSetup, Doctor, Agent Screens.
+
+For an independent floating panel, `.floating().keep_frame("preferences")`
+also remembers where the user moved it. The name must be unique within
+the app, with no spaces and at most 128 bytes. On the current desktop,
+app_server keeps offsets in points from the top left of the usable area.
+It fits the panel on the display where it opens. A temporary fit on a
+smaller display leaves the chosen offset intact. The cache holds eight
+positions per app and 64 in total. Only the size persists when app_server
+exits.
 
 Closing (or reverting, or moving on from) something with changes not
 saved asks the same question everywhere: `widgets::ask_to_save(cx, app,
@@ -4940,6 +4977,21 @@ An app whose instance ID includes a profile can call
 `olo_kit::app_menu::set_app_name(name)` once before opening a window.
 The About item then shows the app name while another launch can still
 find the right profile by ID.
+
+**Reduce motion.** Read `olo_kit::reduce_motion()` when starting or
+drawing a transition. Preferences ▸ Appearance sets it for the desktop.
+The kit follows the settings stream and refreshes open windows when it
+changes. Keep the user's chosen effects. While Reduce motion is on,
+draw the final state, discard any transition in progress and stop
+requesting frames for it.
+
+The window manager skips intermediate positions when placing windows,
+zooming or opening Overview. Workspace swipes follow the fingers and
+settle on release. Kit scrollers stop at the edge without a bounce.
+Olo Rex Client keeps its cursor blink interval and skips cursor trails,
+glide, the copy sheen, resize animation and focus transitions. The
+desktop switch leaves window glow, unread indicators, scrolling speed
+and programs outside the kit to their own controls.
 
 When a view keeps an existing `TextField` through a change, update its
 accessible name with `set_name`, face and size with `set_font`, and
@@ -6595,6 +6647,13 @@ it.
   the 2-point grid, those under the cut rounded up so no title loses a
   fraction of a point), titles cut short with "…"; its icon only with
   room for it, its title only with room for a few letters.
+  For an ungrouped horizontal row, call `.with_overflow()` to keep
+  the selected tab and the neighbours that fit. The All Tabs button
+  opens a scrollable menu of full titles with a check by the selection.
+  When space runs short, New Tab moves into that menu. Agents can read
+  the visible tabs and open All Tabs for the others. Clicks, drags and
+  drops still use each tab’s index in the whole row. Side strips, groups
+  and rows that manage their own overflow keep their usual layout.
   `.groups(vec![StripGroup { name, color }])` and each tab's `group`:
   a group is led by a label, a folder tab of its colour with its name in
   bold capitals spaced 0.6 points (`style::label_spaced`), the ink the
@@ -10307,9 +10366,15 @@ race.
 During release preparation, `tools/publish-release.sh` calls
 `tools/dev/test-budget` once for the full suite in the dev profile.
 It builds the test programs with `jato cargo test --workspace --no-run`
-before starting the timer, then runs `jato cargo test --workspace
---no-fail-fast`. Only after the suite passes does the publisher build
-the release artifacts in the container.
+before starting the timer. It checks the source tree and test binaries,
+then runs `JATO_OBSERVE=compilers jato cargo test --workspace --no-fail-fast`
+in that same checkout. Only for this timed pass does Cargo decide what
+needs rebuilding on its own. Jato still caches compiler calls.
+Observing system calls slowed Armada’s terminal tests enough to stall
+their private daemons. Cargo still runs all selected tests and doctests.
+The runner uses the checkout’s data and removes the caller’s desktop
+connection for both passes. Only after the suite passes does the
+publisher build the release artifacts in the container.
 
 The report lists the slowest tests and programs and compares the total
 with the five-minute goal. Exceeding that goal alone doesn't fail a run
@@ -11289,6 +11354,14 @@ displays' HDR is on (`olo_kit::set_display_hdr`, from app_server's
 `OutputInfo::hdr`), and `WindowCx::set_gamut(gamut, only_on_hdr)` asks
 only when the window is on one (once it has entered its display,
 after its first frame).
+
+Use `Painter::with_display_p3(true, |p| ...)` when the source RGB values
+for text, quads or paths are in Display P3. Olo Rex Client uses it for
+terminal themes and program colours. The shader converts these colours
+to the window's actual gamut even if the system declined the P3 request.
+Nest `with_display_p3(false, ...)` for ordinary sRGB controls in the
+same drawing. Images keep their own gamut throughout.
+
 `tools/dev/hdr-check` reads a kit window in HDR10 back from a pretend
 HDR screen (the kit's `hdr_probe` example): its sRGB white at 203
 cd/m², its HDR10 pictures at their own 1,000 and 100. A window not
@@ -12674,13 +12747,13 @@ lint at a time).
   made-up apps and one made-up kind, so the lint and the settings index
   don't depend on the computer (the person's kinds' rows aren't
   settings: the index leaves out what's in "Your Kinds").
-* **Every setting, findable** (`olo_xdg::settings::PREFERENCE_SETTINGS`):
+* **Every setting, findable** (`olo_preferences_index::PREFERENCE_SETTINGS`):
   each control in every panel (check box, radio button, slider, pop-up
   menu, text field, colour well, button) with its panel, tab and box,
   made from the panels as they're drawn (`Lint::trees`) by the
   `ui_lint_settings_index` test, which fails when a panel's controls
   change and the index wasn't remade: `OLO_WRITE_SETTINGS=1 cargo
-  ui-lint` writes `crates/xdg/src/settings.rs`. Left out: a list's rows,
+  ui-lint` writes `crates/preferences-index/src/lib.rs`. Left out: a list's rows,
   scroll arrows, Defaults and Revert, a state shown as a button, a
   problem's fix, the made-up displays and devices (by their names;
   `generic_group` names their boxes as on any computer). The command
@@ -26935,7 +27008,7 @@ profile"). Three parts, each knowing only its own:
   runs `olo-doctor --fans WORD` on a thread ("Setting it: an
   administrator's password is asked…", the menu dimmed); refused or
   failed, the menu is back on the profile in force with why in red.
-  It's in the settings index (`olo_xdg::settings`: "Fan profile").
+  It's in the settings index (`olo_preferences_index`: "Fan profile").
 
 `OLO_FANS_ROOT=DIR` puts every one of those places under DIR, for
 tests: a made-up ThinkPad is two files (`proc/acpi/ibm/fan`,
@@ -38847,13 +38920,14 @@ edge. The roster from #89 still lets people find apps they left running.
   was, so closing that window later leaves the app running. Another
   program has each of its windows closed. Agents read the row's value
   "no windows open".
-- **The rule for a listed app.** The default is only for an app whose
-  windows answer at once. A window that asks first ("save changes?",
-  `close_requested` false, then closing itself) counts as a no, so the
-  app would run on with no windows after Deskbar's Quit. A listed app
-  whose windows can ask before closing therefore registers
-  `olo_kit::on_quit_requested` and runs its own Quit, as Mail does. A
-  debug build logs a warning when a window refuses that default.
+- **Quitting a listed app.** A window that needs time to save a draft
+  or ask the person calls `cx.defer_close()` before returning false
+  from `View::close_requested`, including on repeat requests. Call
+  `cx.close_window()` when ready. On Cancel or a failed save, call
+  `cx.cancel_deferred_close()` to keep the window open. A plain false
+  refuses the close immediately. Either refusal restores residency
+  even while other windows finish saving. For an app-wide decision,
+  register `olo_kit::on_quit_requested` as Mail does.
 - **The desktop's Tracker** decides at its one exit path (`quit` in
   apps/tracker): every Quit (a folder window's, Deskbar's, an agent's
   `QuitApp`, an archive window's) goes through it. While it shows the
@@ -46470,6 +46544,73 @@ dark, each section.
 
 ## Olo Rex Client (apps/rex, crates/rex, crates/rex-vt)
 
+**Experimental OTalk client.** [Launch it in a fresh OTalk profile](otalk/PILOT.md#try-olo-rex-client-in-otalk)
+or [exercise it against an isolated server](otalk/rex/README.md).
+Keep `olo-rex` available. The OTalk client composes its menus, shortcuts,
+navigation, tab strip, pane actions, status line, settings, theme editor
+and host tools in `data/otalk/apps/rex`. Follow the controls from
+`app.otalk` into the [view modules](otalk/rex/README.md). The host binds their evaluated descriptions to
+the active window in `crates/otalk-kit/src/controls/workspace.rs`.
+Keep the live terminal, credentials, permission checks and command
+targets on the provider side. UI callbacks get the selected mode and
+available operations. They cannot read the shell or type into it.
+
+Programs in a Rex terminal can supply [OTalk panels](../data/otalk/panels/README.md).
+Keep the window frame, recipient and reply buttons in
+`otalk_kit::program_panel`. The broker in `apps/otalk/src/rex/program_panels.rs`
+checks the origin on each call. `program_source.rs` limits the preview to
+local state and supplied data. A replacement gets its public revision
+after the first frame. Keep the renderer’s attempt number separate so
+that a rejected update cannot move a reply to a different question.
+Run the `program-panels` case in `tools/dev/otalk-rex` with the real
+bridge on a private server when changing this path.
+
+Keep a native navigation event distinct from the view it produces.
+Two quick presses of Show Sidebar can reach the OTalk worker before the
+first reply returns. Reporting a replayed view as a new click keeps
+resizing the terminal. The regression in `ui::embedded::navigation_tests`
+delivers those replies late and checks the next user choice too.
+
+When adding a host tool, bind its sheet in the editable workspace and
+check the server capability and the selected host again on dispatch.
+For example, `client.permissions` completes when the window has accepted
+the Permissions page for that host. `host.permissions` takes the user
+straight to its inspector. A host switch can invalidate the first
+request while OTalk is rendering it. The server cannot use either
+command to grant itself access.
+
+Keep workspace files in the profile. Palette resolves its standalone
+session index with `olo-rex`. The OTalk client contributes its own menu
+commands and registered launcher. It must leave the standalone index
+alone. In an open file picker, carry the original tab, block, account
+and control connection through selection and insertion. A different
+connection can reuse a block ID.
+
+For the visibility check on a deferred update review, subscribe to
+`OwnWindows` and `Workspace` before reading `ListWindows`. Use that
+reply’s frame to test visibility across displays. The event omits
+frames. Check Quick Terminal separately because a layer surface can
+be absent from the window list. Drop the subscription on cancellation
+or close. Only Software Update can approve an installation.
+
+The app registers a command only where the connection supports its
+provider. Check the live action table and keymap together. The fixture
+compares a private client with the Mac reference. `tools/dev/rex-check
+--strict -j 3 --jobs 2` runs the protocol, transport and recovery suites.
+`-j` limits compiler jobs. `--jobs` limits concurrent test processes.
+For a pinned build, set `OLO_REX_TEST_BIN` to the absolute program path
+and keep its network plugins beside it. Set `OLO_REX_LINK_BIN` to the
+matching Olo helper built with QUIC and screens. Never point the
+fixture at a running desktop or an account.
+
+**App icons in Deskbar.** A native app can publish
+`olo_deskbar_item::DeskbarItem` on the desktop bus. Its activation
+callback posts to the application looper. Keep the handle as long as
+the application wants the item. Deskbar uses the bus owner's process
+ID to match the app's windows. It retains the running list entry when
+a tray-only icon cannot be shown. No preference file or process scan
+is needed for the icon to change.
+
 **Its name, wherever a person reads it, is "Olo Rex Client"** (Ben,
 2026-12-01: "rename the user visible name of \"Rex\" app everywhere to be
 \"Olo Rex Client\" because we don't want people to think we're saying
@@ -46494,7 +46635,7 @@ it, not what a person reads.
 
 
 Native Olo desktop client (`olo-rex`, `app_id: "olo.rex"`) for local and
-remote Rex workspaces (Rex API rev 19), alongside Terminal.
+remote Rex workspaces, alongside Terminal.
 
 - **`crates/rex-vt` (`olo-rex-vt`)** wraps the vendored MIT static
   `libghostty-vt.a` (`vendor/ghostty-vt`, rebuilt with
@@ -46509,8 +46650,8 @@ remote Rex workspaces (Rex API rev 19), alongside Terminal.
   whole pages, so it is about that many lines, and fewer than a
   terminal holds removes the oldest at once. A snapshot carries its
   terminal's limits, so a client that decodes one keeps the sender's.
-- **`crates/rex` (`olo-rex-client` + `olo-rex-glance`)** speaks Rex API
-  rev 19 (`rex.control.v1`, `rex.data.terminal.v1`, `rex.data.bytes.v1`,
+- **`crates/rex` (`olo-rex-client` + `olo-rex-glance`)** negotiates up
+  to API 75 on each connection (`rex.control.v1`, `rex.data.terminal.v1`, `rex.data.bytes.v1`,
   `rex.data.tcp.v1`) over local Unix sockets, HTTP/HTTPS/Tailscale, and
   native in-process Rust SSH (`russh` + `ssh2-config` + Olo Passwords
   `SSH_AUTH_SOCK` + native askpass sheets + `direct-streamlocal@openssh.com`
@@ -52769,9 +52910,10 @@ touching it:
   `oa-linux-{x86_64,aarch64}`). The standalone AppImage targets `x86_64`
   Wayland desktops with `glibc` 2.39 or newer (Ubuntu 24.04, Debian 13,
   Fedora 40): on `x86_64` GNU Linux only, `apps/armada/build.rs` passes
-  `-Wl,--wrap=NAME` and `apps/armada/src/glibc_compat.rs` routes the six
-  glibc 2.43 `libm` symbols (`acosf`, `acoshf`, `asinf`, `atan2f`,
-  `coshf`, `sinhf`) to `NAME@GLIBC_2.2.5`. `tools/glibc-floor-check`
+  `-Wl,--wrap=NAME` and `apps/armada/src/glibc_compat.rs` routes eight
+  `libm` functions to `NAME@GLIBC_2.2.5`. glibc 2.43 changed the defaults
+  for `acosf`, `acoshf`, `asinf`, `atan2f`, `coshf` and `sinhf`. glibc 2.44
+  changed them for `cosh` and `sinh`. `tools/glibc-floor-check`
   keeps the 2.39 floor in one place, runs inside
   `tools/package-armada-appimage.sh` before packing (exiting 3 with each
   offending symbol), and `tools/release.sh` stops the release on exit 3.

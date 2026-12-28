@@ -731,7 +731,7 @@ old time between showing the submitted text and reading the stored copy.
 - **Run the layout check on a consistent working tree.** The lead
   runs `tools/dev/panel-lint` explicitly. A half-finished panel can fail
   the run even when its changes are unstaged. For a new Preferences
-  panel, section or control, regenerate `crates/xdg/src/settings.rs`
+  panel, section or control, regenerate `crates/preferences-index/src/lib.rs`
   with `OLO_WRITE_SETTINGS=1 tools/dev/panel-lint`. On 2026-12-02,
   running only `ui_lint_every_panel` and `ui_lint_rex_host` missed a
   stale settings index.

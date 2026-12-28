@@ -27899,25 +27899,6 @@ spaces when another filter changes. Four tests, each failing on main
     painting the pane 5%. Saying the panes' elements again is 2%: a
     pane's head a view of its own isn't worth its machinery. Not
     worth more until something else points there.
-  - *A mark joined later* (the terminal engine; found 2026-11-22
-    testing the above). A combining mark, a variation selector or a
-    joiner that arrives in a write of its own (an accent typed after
-    its letter and echoed by the shell; a read from the pty that ends
-    between a letter and its mark) is put with the cell before it, and
-    the engine doesn't mark the row dirty: its `print`, where a
-    zero-width character is attached with grapheme clustering off
-    (`Terminal.zig`, "Attach zero-width characters": `appendGrapheme`
-    with no `cursorMarkDirty()` before it, where the clustering path
-    has one). The render state then says nothing changed and keeps the
-    row as it was until something else changes it: the mark shows one
-    key late, in Rex and in whatever else draws from the render state.
-    The cure is that one line in the engine and the library built
-    again (`tools/build-ghostty-vt.sh`, which wants to apply a patch
-    kept in the repository), and the library is a Git LFS object:
-    **blocked on the LFS budget** (the item on it), and it is
-    upstream's bug to hear of too (the person's to report). The test
-    that fails until then: `crates/rex-vt/tests/boundaries.rs`,
-    `a_mark_joined_later_is_seen` (ignored, with why).
   - *The damage path at the edge of a float* (the kit; found by
     Astra's three reviews of the comparison in place, 2026-11-22, with
     reproductions through the painter, the stage and a frame's

@@ -955,7 +955,7 @@ class PilotTest(unittest.TestCase):
             packages = {args[i + 1] for i, flag in enumerate(args) if flag == "-p"}
             self.assertTrue({"olo-preferences", "olo-deskbar", "olo-palette", "app_server", "olo-otalk"} <= packages)
 
-    def test_ordinary_olo_release_excludes_the_pilot(self):
+    def test_olo_stages_the_otalk_host_and_notice_without_installing_the_pilot(self):
         audit = script("otalk-pilot")["audit"]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -972,6 +972,9 @@ class PilotTest(unittest.TestCase):
                 release.write_text(normal)
                 audit()
                 for unsafe in (normal.replace("for b in target/release/olo-*", "for b in target/release/*"),
+                               normal.replace("bin/olo-otalk", "bin/otalk"),
+                               normal.replace("data/otalk/LICENSE-Ply3", "LICENSE"),
+                               normal + "\ncp -r data/otalk $SHARE/\n",
                                normal + "\ncp target/release/otalk bin/\n"):
                     release.write_text(unsafe)
                     with self.assertRaises(SystemExit):
@@ -1285,6 +1288,7 @@ else:
                 self.assertEqual(files.extractfile("otalk/share/olo/otalk/source").read(), b"tested")
                 digest = json.load(files.extractfile("otalk/contents.json"))["sha256"]
                 self.assertIn("RELEASE-NOTES.md", digest)
+                self.assertIn("share/olo/otalk/apps/rex/app.otalk", digest)
                 self.assertIn("share/olo/otalk/layers/sam-trails.otalk", digest)
                 for name in ("olo-activity", "olo-screenshot"):
                     self.assertEqual(files.extractfile("otalk/bin/" + name).read(), name.encode())

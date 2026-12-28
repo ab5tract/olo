@@ -7,8 +7,10 @@
 
 The release suite needs a fresh result for every test, even in the dev
 profile. Build its test programs with `jato cargo test --workspace --no-run`
-and time only `jato cargo test --workspace --no-fail-fast`. Use Cargo
-directly without Jato. Report the slowest tests from libtest's
+and time only `JATO_OBSERVE=compilers jato cargo test --workspace --no-fail-fast`.
+On the verified build, Cargo decides what to rebuild. Jato caches compiler
+calls and leaves the private terminals in Armada's tests alone. Without
+Jato, use Cargo for both steps. Report the slowest tests from libtest's
 `--report-time`. The five-minute goal never decides whether a run passes.
 A build error, a test or program failure, or a timeout makes the command
 exit with status 1.
@@ -183,6 +185,17 @@ if build_only and run_only:
 if not (repo / "Cargo.toml").is_file():
     sys.exit(f"test-budget: {repo} isn't a Cargo workspace (--repo)")
 
+# The kit can read the desktop keyboard profile on its first palette lookup,
+# even in a headless test. Keep the desktop out of both Cargo commands.
+suite_env = os.environ.copy()
+# Always check the build inputs before giving Cargo the timed pass.
+for key in ("JATO_OBSERVE", "JATO_DISABLE"):
+    suite_env.pop(key, None)
+for key in ("OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID", "OLO_REAL_SESSION", "OLO_SHELL_ID",
+            "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "OLO_LANGUAGE", "OLO_THEME", "OLO_LOOK"):
+    suite_env.pop(key, None)
+suite_env["OLO_DATA"] = str(repo / "data")
+
 # (The tests it starts, which inherit it, start with Olo's own number of open files: a
 # stock 1,024 failed a release's tests, 2026-12-09. Never above the hard limit, which is
 # left as it is: what a computer is set to is Set Up's.)
@@ -300,7 +313,7 @@ if not run_only:
     build_began = time.monotonic()
     with build_log.open("w") as log:
         built = subprocess.run([*runner, *profile, "--workspace", "--no-run"],
-                               cwd=repo, stdout=log, stderr=subprocess.STDOUT)
+                               cwd=repo, env=suite_env, stdout=log, stderr=subprocess.STDOUT)
     build = time.monotonic() - build_began
     if built.returncode:
         print(f"test-budget: the test binaries don't build ({build:.1f} s; output {build_log})")
@@ -369,9 +382,12 @@ stuck = None
 COMPILING = re.compile(rb"^\s*Compiling \S")
 STARTED = re.compile(rb"^\s*(Running|Doc-tests) |^running \d+ tests?$")
 compiled = []
+# We checked the checkout, profile and executables above. Only this pass
+# can use Cargo's freshness checks without Jato observing the tests.
+live_env = dict(suite_env, JATO_OBSERVE="compilers") if runner[0] == "jato" else suite_env
 run = subprocess.Popen(
     [*runner, *profile, "--workspace", "--no-fail-fast", "--", "-Z", "unstable-options", "--report-time"],
-    cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    cwd=repo, env=live_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     start_new_session=True,
 )
 

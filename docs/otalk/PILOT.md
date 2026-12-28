@@ -1,27 +1,28 @@
 # Running the otalk pilot
 
-Use the `otalk` binary from the pilot bundle. To try the source in an Olo
-checkout, the lead can run `/usr/bin/python3 tools/dev/otalk --build`
-for a private headless session. See the [developer commands](README.md#developer-commands)
-for the host, Activity and Screenshot builds.
+Olo installs `olo-otalk` beside Deskbar. Run `olo-otalk version` to check
+the installation. The host embeds the examples and sample layers. To
+copy their editable sources to a new directory, run
+`olo-otalk samples "$HOME/otalk-examples"`. Installing or upgrading Olo
+leaves your app profiles, launchers and default file handlers alone.
 
-Olo’s regular release script takes executables whose names start with
-`olo-`. The pilot has its own executable and data directory. Extract a
-pilot archive into a directory of your choice. Enter the extracted
-`otalk` directory and run `bin/otalk version` there. The archive includes
-the source of each example under `share/olo/otalk/apps` and sample layers
-under `share/olo/otalk/layers`. The host embeds the same source.
-It does not start at login or change your default apps.
+The standalone pilot keeps its own `bin/otalk` and a copy of the sources
+under `share/olo/otalk`. Extract the archive, enter its `otalk` directory
+and run `bin/otalk version`. The pilot examples below use `otalk` or
+`bin/otalk`. For the desktop installation, use `olo-otalk` in their place.
+
+For a private headless session in an Olo checkout, see the
+[developer commands](README.md#developer-commands).
 
 ## Enable OTalk
 
 Open **O ▸ Preferences ▸ Experimental** and check **Enable OTalk**.
-This desktop setting starts off, including after an upgrade. It applies
-to all your OTalk profiles. The pilot host and the desktop both need
-versions that support this preference.
+This setting starts off and applies to all your OTalk profiles.
+Upgrades keep your choice. A standalone pilot and the desktop both
+need versions that support this preference.
 
 Deskbar shows your registered apps and adds **New App…** at the bottom
-of the **O** menu when it can find the pilot. Right-click an app’s title
+of the **O** menu when it finds the host. Right-click an app’s title
 tab or its Deskbar button for **Change App** or **Change Game**.
 
 To turn OTalk off, close its windows and clear the checkbox. You can
@@ -212,6 +213,133 @@ doesn’t mount these desktop components.
 Run `bin/otalk guide layout` for working examples of the controls these
 apps use. A new version of the pilot leaves the installed source in
 existing profiles alone. Use a fresh profile to see the new layouts.
+
+## Try Olo Rex Client in OTalk
+
+Enable OTalk in Preferences first. Choose an unused profile. For the
+standalone pilot, replace the first line with `host=bin/otalk`.
+
+```sh
+host=olo-otalk
+profile="$HOME/.local/share/olo/otalk-demo-rex"
+"$host" --profile "$profile" demo rex
+```
+
+The name `demo` refers to how OTalk creates the profile. This client
+can connect to a real Rex server. A shell you open can change your files,
+and another client on the same server can see your sessions. For a
+disposable desktop and server, use the [private test](rex/README.md#what-the-checks-cover).
+
+Keep the profile. Use these commands on subsequent launches.
+
+```sh
+"$host" --profile "$profile" open rex
+"$host" --profile "$profile" open rex "$HOME"
+"$host" --profile "$profile" open rex --quick-terminal
+```
+
+**Get Started** walks through appearance, agent integration, importing
+settings and pairing. Close saves your place. Next never grants access,
+edits a file or starts an agent.
+
+On **Bring your settings**, choose **Import Settings…** to review
+colors and fonts from a file. You can choose which changes to keep.
+**Replace my choices** lets you include conflicting settings. **Undo
+Import** restores the previous values. If another window has changed
+them in the meantime, Rex asks you to review the file again.
+
+Choose **Ask an Agent…** to bring over keyboard shortcuts. Choose the
+terminal you used before and review the request. Each terminal keeps
+its own draft while this window is open. **Copy Prompt** works even
+if you have no local agent.
+
+To work beside the guide, select a local terminal and choose **Open
+Split**. Rex starts the agent in the pane on the right without sending
+the request. **Place in Pane** fills a recognized empty prompt. For OpenCode,
+or when Rex can't confirm that the prompt is empty, copy and paste it
+yourself. Read the text in the terminal before pressing Return.
+
+Check the proposed edits before approving them. **Reload Settings**
+runs your local Rex configuration. If Rex reports a conflict, check
+**Commands and Shortcuts**. **Return to Setup** takes you back to the
+original pane. **Dismiss** hides the review and leaves the agent running.
+
+**View ▸ Focus** leaves the current terminal in place and hides the panels. **View ▸
+Show Sidebar** returns to the previous list. Tabs and Status have their
+own check marks.
+
+For a shell you can put away between commands, choose **Olo Rex
+Client ▸ Show or Hide Quick Terminal**. The shell keeps running while
+the panel is hidden. In **View ▸ Quick Terminal Settings**, choose a
+display, edge and size, then choose **Apply**. In the desktop profile,
+**Keyboard Shortcuts** opens the shortcut recorder. A shortcut you set
+there always opens the desktop profile. It won't start a separate
+`--profile` workspace.
+
+Use **View ▸ Host Tools** to find actions for the selected host. A
+disconnected server still offers recovery options. Switching pages
+doesn’t start a connection or grant access. In **Commands and Shortcuts**,
+choose **My Changes** to review the bindings you saved.
+
+**Hosts ▸ Permissions…** shows the selected host above the controls for
+this computer. **Host Permissions…** opens the grants for that host.
+**Device Access…** asks the connected server which devices it allows.
+Sound and Notifications open local Preferences. When Olo asks you to
+share a window or screen, check the selection before you choose **Share**.
+
+To choose an SSH agent, search for **Custom socket** in Rex Preferences.
+Choose the provider under **Socket for**, enter the absolute path to its
+socket and apply the change. Select it under **SSH agent**. Rex remembers
+each provider’s path separately. If that agent stops, Rex reports the
+problem and waits for you to retry or choose another agent.
+
+Each profile keeps its terminal preferences under `rex/terminal`.
+Search Preferences by label or exact setting ID. Use the scope menu to
+reset a setting, its group or every setting. Revert returns to the
+values you had when you opened the panel. Server access and permissions
+still belong to the host. Review them before sharing a session.
+
+In **Insert Path**, select a recent file or folder and click **Forget**
+to remove it from the list. Turning off **Keep recent paths** hides
+saved visits, including those in an open picker. It keeps the files in
+place. **Quick Look Path…** opens the selected files in their viewers.
+For a web address, select **Visible Links**, choose the address and click
+**Open Link**. Selecting a link alone leaves it unopened.
+
+Choose **View ▸ Activity Window** to keep an eye on jobs while you use
+the sidebar for sessions. Filter by state or type a name. Choose
+**Show in Sidebar** to move the filter back into the workspace. Selecting
+a job takes you to its tab and pane in the window that opened Activity.
+
+**Edit ▸ Copy Pane Link** gives another Olo Rex window a way back to
+the same pane. The link identifies the running server, session, tab and
+pane. It doesn't contain the shell command or give anyone access. A
+link from a previous server instance won't open a replacement pane.
+
+Programs in this client can open a **Program panel**. The header shows
+the host, session, program and process ID. A program might show build
+progress, ask you to choose a file from a list or send a request for
+review. **Send** and **Approve** return the panel’s fields to that
+program. **Decline** and **Close** return no fields. An approval in a
+program panel cannot grant desktop permissions.
+
+To try one, see the [panel examples](../../data/otalk/panels/README.md).
+Only allow **Control Rex windows and panes** on hosts you trust. The
+panel closes when its program exits. **Save a Copy…** keeps the panel
+and your edits in a local file. Opening that file with `olo ui open`
+creates a panel for the program that opens it.
+
+**Review Update When Idle…** waits until all the client’s windows are
+out of sight and uploads have finished. You can minimise the windows
+and leave the shells running. Cancel the request with the close button
+on the status line. Software Update shows what would change and asks
+before installing anything. Rex server updates are separate.
+
+To change how the workspace opens, right-click the title tab and choose
+**Change App**. Try “Put Activity before Sessions, and keep Sessions
+selected when I open a new window.” The change lives in a personal
+layer. The host keeps control of terminal input and permission prompts.
+The separate native Olo Rex Client remains available.
 
 ## Update an older sample profile
 
@@ -408,9 +536,9 @@ management protocol 5 or later.
 Click the **O** at the top of Deskbar. Choose **New App…** at the bottom
 of the menu.
 With a public otalk app in front, New App uses that app’s profile.
-With no otalk app open, Deskbar looks for the pilot executable and
-uses its default profile. If you extracted the pilot elsewhere or have
-an older Deskbar, run `otalk --profile "$profile" new-app`.
+With no OTalk app open, Deskbar looks for `olo-otalk` beside it, then
+for `otalk`. It uses the default profile. To choose a particular pilot
+and profile, run `bin/otalk --profile "$profile" new-app` there.
 
 Give the app a name and describe
 its behavior. Choose **Choose Agent…** and review the prompt as above.

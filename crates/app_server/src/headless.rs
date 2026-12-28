@@ -215,6 +215,20 @@ impl AnvilState<HeadlessData> {
 }
 
 impl Backend for HeadlessData {
+    // A test of clients on an sRGB-only compositor. An sRGB output by
+    // itself still accepts a P3 surface and converts its colors.
+    fn offers_color_management(&self) -> bool {
+        if std::env::var("OLO_HEADLESS_SRGB_ONLY").as_deref() == Ok("1")
+            && std::env::var("OLO_TEST_DESKTOP_ID").is_ok_and(|id| !id.is_empty())
+            && std::env::var(RENDERER_ENV).as_deref() == Ok("software")
+            && self.renderer.is_software()
+        {
+            info!("software test without wp_color_manager_v1");
+            return false;
+        }
+        true
+    }
+
     // (A synthetic touch screen's two fingers pinch: `input_handler`.)
     const HAS_GESTURES: bool = true;
     fn dmabuf_gate(&self, dmabuf: &Dmabuf) -> Option<crate::dmabuf_check::Gate> {

@@ -52,7 +52,9 @@ macro_rules! standalone {
 }
 
 standalone!(
-    "mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot",
+    "mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity",
+    "rex" => ["menus.otalk", "navigation.otalk", "panes.otalk", "status.otalk", "preferences.otalk", "commands.otalk", "keys.otalk", "hosts.otalk", "themes.otalk", "quick-terminal.otalk", "diagnostics.otalk"],
+    "calculator", "screenshot",
     "pantry" => ["recipes.otalk"],
     "fieldbook" => ["survey.otalk"],
     "clatter",
@@ -80,6 +82,9 @@ pub fn matches_demo_base(id: &str, base: &Package) -> Result<bool> {
         ("activity", 1) => package!(@from "../history/activity-v1", "app.otalk", "checks.otalk", "spec.md"),
         ("calculator", 1) => package!(@from "../history/calculator-v1", "app.otalk", "checks.otalk", "spec.md"),
         ("diskusage", 1) => package!(@from "../history/diskusage-v1", "app.otalk", "checks.otalk", "spec.md"),
+        ("rex", 1) => package!(@from "../history/rex-v1", "app.otalk", "checks.otalk", "spec.md",
+            "menus.otalk", "navigation.otalk", "panes.otalk", "status.otalk", "preferences.otalk", "commands.otalk",
+            "keys.otalk", "hosts.otalk", "themes.otalk", "quick-terminal.otalk", "diagnostics.otalk"),
         ("screenshot", 1) => package!(@from "../history/screenshot-v1", "app.otalk", "checks.otalk", "spec.md"),
         ("tracker", 1) => package!(@from "../history/tracker-v1", "app.otalk", "checks.otalk", "spec.md"),
         _ => return Ok(*base == demo(id)?),

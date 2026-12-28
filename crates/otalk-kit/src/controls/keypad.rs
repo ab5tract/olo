@@ -96,7 +96,13 @@ pub(crate) fn menu(n: &Node, inputs: &Inputs, cx: &WindowCx) -> Menu {
             menu.items.push(menu::MenuItem::Action(action));
         }
     }
-    let mut separate = true;
+    append_commands(menu, n)
+}
+
+/// Add only the declared callbacks to a native menu. The owner keeps
+/// its own editing commands, shortcuts and text input.
+pub(crate) fn append_commands(mut menu: Menu, n: &Node) -> Menu {
+    let mut separate = !menu.items.is_empty();
     for child in items(n) {
         if child.kind == "Line" {
             separate = true;

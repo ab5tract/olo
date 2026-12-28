@@ -144,6 +144,8 @@ def apps(home):
             for app in ("convert", "departures", "mixer", "quiz", "diskusage", "tracker", "activity", "calculator", "screenshot",
                         "pantry", "fieldbook", "sam", "clatter", "upkeep")]
     out += [
+        ("otalk's Rex", ["otalk", "--profile", os.path.join(home, ".otalk-rex"), "demo", "rex"],
+         {"OLO_REX_DEMO": "1", "REX_SERVER_SOCKET": "unix://" + os.path.join(home, ".otalk-rex-demo.sock")}, False),
         ("otalk's Planner", ["otalk", "provider-demo", "planner"], {}, False),
         ("otalk's Availability", ["otalk", "provider-demo", "availability"], {}, False),
         ("otalk's Packages", ["otalk", "--profile", os.path.join(home, ".otalk-packages"), "open-package"], {}, False),
@@ -481,6 +483,12 @@ def windows_of(name, pid):
     return [w for w in ipc(name, {"type": "list_windows"}).get("windows", []) if w.get("pid") == pid]
 
 
+def tab_selected(node):
+    # TabStrip marks its active tab as selected. A Control acting as a tab
+    # in a sidebar reports the same state through its check mark.
+    return node.get("selected", node.get("checked")) is True
+
+
 def window_tabs(name, pid, wid, trees=None):
     """Window `wid`'s tabs (its id in list_windows): (tab name, x, y,
     shown), x and y its middle in global logical coordinates, to click.
@@ -496,8 +504,8 @@ def window_tabs(name, pid, wid, trees=None):
     if got is None:
         return None
     w, nodes = got
-    return [(n.get("name"), w["content"]["x"] + n["x"] + n["width"] / 2, w["content"]["y"] + n["y"] + n["height"] / 2, bool(n.get("selected")))
-            for n in nodes if n.get("role") == "Tab" and (n.get("selected") or n.get("clickable"))]
+    return [(n.get("name"), w["content"]["x"] + n["x"] + n["width"] / 2, w["content"]["y"] + n["y"] + n["height"] / 2, tab_selected(n))
+            for n in nodes if n.get("role") == "Tab" and (tab_selected(n) or n.get("clickable"))]
 
 
 # How long window_tree waits for app_server's window size to match the app's
@@ -1769,7 +1777,7 @@ def selected_tab(pid, title):
     for tree in ask_app(pid, {"tree": True}) or []:
         nodes = tree.get("nodes", [])
         if nodes and nodes[0].get("name") == title:
-            return next((n.get("name") for n in nodes if n.get("role") == "Tab" and n.get("selected")), None)
+            return next((n.get("name") for n in nodes if n.get("role") == "Tab" and tab_selected(n)), None)
     return None
 
 
@@ -1979,7 +1987,7 @@ def screen_passwords_row(name, pid, wid):
     deadline = Deadline(5, 120, pid)
     while True:
         _, nodes = window_tree(name, pid, wid) or ({}, [])
-        if not any(n.get("role") == "Tab" and n.get("name") == tab and n.get("selected") for n in nodes):
+        if not any(n.get("role") == "Tab" and n.get("name") == tab and tab_selected(n) for n in nodes):
             return None
         if any(n.get("role") == "Row" and not n.get("offscreen") and n.get("height", 0) >= 19.5
                and any(title in (n.get("name") or "") for title in SCREEN_VAULT_ITEMS) for n in nodes):
@@ -2773,7 +2781,7 @@ def sized(name, pid):
 
 def on_a_tab(d, tree, at):
     c = d["content"]
-    return at is not None and any(n.get("role") == "Tab" and n.get("clickable") and not n.get("selected")
+    return at is not None and any(n.get("role") == "Tab" and n.get("clickable") and not tab_selected(n)
                                   and c["x"] + n["x"] <= at[0] < c["x"] + n["x"] + n["width"] and c["y"] + n["y"] <= at[1] < c["y"] + n["y"] + n["height"]
                                   for n in tree["nodes"])
 

@@ -59,6 +59,8 @@ pub enum Sound {
     Default,
     /// A freedesktop sound theme name (`message-new-instant`).
     Name(String),
+    /// A named sound at a percentage of its recorded volume.
+    NamedAt(String, u8),
     File(std::path::PathBuf),
 }
 
@@ -189,6 +191,8 @@ pub enum In {
     /// An app's banners (by its desktop entry) off the screen as if their
     /// time had run out; `Done` once the screen no longer shows them.
     PutAway(String, Done),
+    /// A named notification sound for an app, with no card or history entry.
+    Cue(String, Sound),
     /// Clear matching notification targets `(id, instance)` in one batch and
     /// one Undo step (never pinned, snoozed or waiting items; when `unread_only`
     /// is true, only notifications still unread in the Inbox and matching
@@ -714,6 +718,16 @@ impl Controls {
         applied.await.map_err(|_| zbus::fdo::Error::Failed("its banners weren't seen off the screen".into()))
     }
 
+    fn play_cue(&self, app: String, name: String, volume: u8) -> zbus::fdo::Result<()> {
+        if app.is_empty() || app.len() > 256 || name.is_empty() || name.len() > 128 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') || volume > 100 {
+            return Err(zbus::fdo::Error::InvalidArgs("Invalid notification sound.".into()));
+        }
+        if volume > 0 {
+            (self.to_ui)(In::Cue(app, Sound::NamedAt(name, volume)));
+        }
+        Ok(())
+    }
+
     async fn clear_history(&self) {
         self.ask(Control::ClearHistory).await
     }
@@ -825,7 +839,11 @@ pub fn note(id: u32, replaces: bool, app_name: String, app_icon: String, summary
     } else if let Some(f) = text("sound-file") {
         Some(Sound::File(f.strip_prefix("file://").unwrap_or(&f).into()))
     } else if let Some(n) = text("sound-name") {
-        Some(Sound::Name(n))
+        match hint(hint::SOUND_VOLUME).and_then(|v| u8::try_from(v).ok()) {
+            Some(0) => None,
+            Some(volume @ 1..=99) => Some(Sound::NamedAt(n, volume)),
+            _ => Some(Sound::Name(n)),
+        }
     } else {
         Some(Sound::Default)
     };
@@ -861,6 +879,7 @@ pub fn note(id: u32, replaces: bool, app_name: String, app_icon: String, summary
     let look = NoteLook {
         shown_only: flag(hint::SHOWN_ONLY),
         answers: flag(hint::ANSWERS),
+        live_target: flag(hint::LIVE_TARGET) && actions.iter().any(|(key, _)| key == "default"),
         accent: text(hint::ACCENT).as_deref().and_then(olo_protocol::notifications::parse_color),
         subtitle: text(hint::SUBTITLE),
         badge: text(hint::BADGE),
@@ -1374,6 +1393,20 @@ mod tests {
     }
 
     #[test]
+    fn cue_only_accepts_theme_names_and_never_posts_a_card() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let service = Controls::new(Default::default(), Default::default(), std::sync::Arc::new(move |msg| tx.send(msg).unwrap()));
+        let play = |name: &str, volume| service.play_cue("Rex".into(), name.into(), volume);
+        assert!(play("../file", 40).is_err());
+        assert!(play("bell", 101).is_err());
+        play("bell", 0).unwrap();
+        assert!(rx.try_recv().is_err());
+        play("message-new-instant", 45).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(In::Cue(app, Sound::NamedAt(name, 45))) if app == "Rex" && name == "message-new-instant"));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn progress_reply_sound_and_kinds() {
         let mut hints = HashMap::new();
         hints.insert("value".to_owned(), OwnedValue::from(42i32));
@@ -1386,6 +1419,11 @@ mod tests {
         let n = note(2, false, "Chat".into(), "".into(), "Ann".into(), "<b>hey</b> you".into(), vec!["inline-reply".into(), "".into()], &hints, -1);
         assert_eq!(n.kind, Kind::Important);
         assert_eq!(n.sound, Some(Sound::Name("message-new-instant".into())));
+        for (volume, expected) in [(0u8, None), (35, Some(Sound::NamedAt("message-new-instant".into(), 35))), (255, Some(Sound::Name("message-new-instant".into())))] {
+            hints.insert(hint::SOUND_VOLUME.into(), OwnedValue::from(volume));
+            let quiet = note(3, false, "Chat".into(), "".into(), "Ann".into(), "".into(), vec![], &hints, -1);
+            assert_eq!(quiet.sound, expected);
+        }
         // (It goes in its time, as any other: it stays while answered.)
         assert_eq!((n.reply.as_deref(), n.actions.len(), n.timeout), (Some("Answer Ann"), 0, Some(DEFAULT_TIMEOUT)));
         assert_eq!(markup::plain(&n.body), "hey you");

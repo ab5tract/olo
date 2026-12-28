@@ -47,7 +47,7 @@ use crate::{WindowKind, scene::Scene};
 pub(crate) struct Callbacks {
     request_frame: Option<Box<dyn FnMut(RequestFrameOptions) -> bool>>,
     turn: Option<crate::platform::WheelTurn>,
-    input: Option<Box<dyn FnMut(PlatformInput, Option<u32>)>>,
+    input: Option<Box<dyn FnMut(PlatformInput, Option<crate::platform::PhysicalKey>)>>,
     active_status_change: Option<Box<dyn FnMut(bool)>>,
     hover_status_change: Option<Box<dyn FnMut(bool)>>,
     resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
@@ -116,6 +116,7 @@ pub struct WaylandWindowState {
     /// Its keys are all its own while it has the keyboard, as the
     /// compositor last said ([`WaylandWindowStatePtr::captures_keyboard`]).
     captures_keyboard: bool,
+    compose_alt: crate::platform::AltKeys,
     /// Olo: its scale's object and, for a dialog, the dialog's, destroyed
     /// with it (left alive, they name a surface or toplevel that's gone,
     /// whose id goes to something else: olo-wlproxy making them again
@@ -548,6 +549,7 @@ impl WaylandWindowState {
             inhibitor: None,
             shortcuts_inhibitor: None,
             captures_keyboard: false,
+            compose_alt: Default::default(),
             fractional_scale: None,
             dialog: None,
             imported: None,
@@ -2218,13 +2220,17 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    pub(super) fn alt_composition(&self) -> crate::platform::AltKeys {
+        self.state.borrow().compose_alt
+    }
+
     pub fn handle_input(&self, input: PlatformInput) {
         // (What a key types when nothing takes it as a key is put in by
         // the window's looper, which knows what has the keyboard.)
         self.handle_input_with_keycode(input, None);
     }
 
-    pub(super) fn handle_input_with_keycode(&self, input: PlatformInput, keycode: Option<u32>) {
+    pub(super) fn handle_input_with_keycode(&self, input: PlatformInput, keycode: Option<crate::platform::PhysicalKey>) {
         if let Some(ref mut fun) = self.callbacks.borrow_mut().input {
             fun(input, keycode);
         }
@@ -2429,8 +2435,9 @@ impl PlatformWindow for WaylandWindow {
             // (Olo: the token knows this window, whatever is asked for
             // before it comes: `Dispatch<XdgActivationTokenV1, ObjectId>`.)
             let token = activation.get_activation_token(&state.globals.qh, state.surface.id());
-            // The serial isn't exactly important here, since the activation is probably going to be rejected anyway.
-            let serial = state.client.get_serial(SerialKind::MousePress);
+            // A keyboard command can raise a window after focus changed.
+            // The last mouse press may predate the new keyboard focus.
+            let serial = state.client.latest_press();
             token.set_app_id(app_id);
             token.set_serial(serial, &state.globals.seat);
             token.set_surface(&state.surface);
@@ -2717,6 +2724,10 @@ impl PlatformWindow for WaylandWindow {
         }
     }
 
+    fn set_alt_composition(&self, compose: crate::platform::AltKeys) {
+        self.borrow_mut().compose_alt = compose;
+    }
+
     fn set_keyboard_capture(&self, on: bool) {
         let mut state = self.borrow_mut();
         match (on, state.shortcuts_inhibitor.take()) {
@@ -2789,7 +2800,7 @@ impl PlatformWindow for WaylandWindow {
         self.on_input_with_keycode(Box::new(move |input, _| callback(input)));
     }
 
-    fn on_input_with_keycode(&self, callback: Box<dyn FnMut(PlatformInput, Option<u32>)>) {
+    fn on_input_with_keycode(&self, callback: Box<dyn FnMut(PlatformInput, Option<crate::platform::PhysicalKey>)>) {
         self.0.callbacks.borrow_mut().input = Some(callback);
     }
 

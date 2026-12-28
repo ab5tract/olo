@@ -45,6 +45,7 @@ pub struct Scratch {
     pub child: Child,
     pub dir: PathBuf,
     pub sock: PathBuf,
+    launcher: Command,
     _scratch: tempfile::TempDir,
 }
 
@@ -57,12 +58,24 @@ impl Drop for Scratch {
 
 impl Scratch {
     pub async fn start() -> Result<Option<Self>> {
-        let rex = find_rex_binary();
+        Self::start_with(std::env::var_os("OLO_REX_TEST_BIN").map(PathBuf::from)).await
+    }
+
+    pub async fn start_with(explicit: Option<PathBuf>) -> Result<Option<Self>> {
+        if let Some(path) = &explicit
+            && (!path.is_absolute() || !path.is_file())
+        {
+            return Err("OLO_REX_TEST_BIN needs the absolute path of a Rex test executable".into());
+        }
+        let rex = explicit.clone().unwrap_or_else(find_rex_binary);
         if !rex.is_file() && !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join(&rex).is_file()) {
             eprintln!("skipping live Rex contract test: rex is not installed");
             return Ok(None);
         }
         if !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| dir.join("bwrap").is_file()) {
+            if explicit.is_some() {
+                return Err("testing OLO_REX_TEST_BIN needs bwrap".into());
+            }
             eprintln!("skipping live Rex contract test: bwrap is not installed");
             return Ok(None);
         }
@@ -88,7 +101,21 @@ impl Scratch {
         // dev server) wasn't there, so every such terminal failed. Bound
         // alone, read-only.
         let shell = login_shell().filter(|s| s.is_file() && !["/usr/", "/bin/", "/lib"].iter().any(|top| s.starts_with(top)));
-        let child = Command::new("bwrap")
+        // Newer releases ship network helpers beside the server. Bind
+        // only the matching files from the selected fixture directory.
+        let fixture = dir.join("rex-under-test");
+        let mut bind = Vec::new();
+        if let Some(path) = &explicit {
+            bind.push((path.clone(), fixture.clone()));
+            for name in ["rex-net-pair", "rex-net-tailscale"] {
+                let helper = path.with_file_name(name);
+                if helper.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                    bind.push((helper, dir.join(name)));
+                }
+            }
+        }
+        let mut launcher = Command::new("bwrap");
+        launcher
             .args([
                 "--die-with-parent",
                 "--unshare-net",
@@ -124,6 +151,7 @@ impl Scratch {
             .arg(dir.join("tmp"))
             .arg("/tmp")
             .args(shell.iter().flat_map(|s| [std::ffi::OsStr::new("--ro-bind"), s.as_os_str(), s.as_os_str()]))
+            .args(bind.iter().flat_map(|(source, dest)| [std::ffi::OsStr::new("--ro-bind"), source.as_os_str(), dest.as_os_str()]))
             .arg("--chdir")
             .arg(&home)
             .args(["--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "SHELL", "/bin/sh", "--setenv", "HOME"])
@@ -135,34 +163,62 @@ impl Scratch {
             .args(["--setenv", "REX_SERVER_SOCKET"])
             .arg(&sock)
             .arg("--")
-            .arg(rex)
+            .arg(if explicit.is_some() { fixture } else { rex })
             .args(["-S", &addr, "server", "run", "--listen", &addr, "--state-dir"])
             .arg(dir.join("rex-state"))
             .arg("--restore=false")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(fs::File::create(dir.join("server.log"))?)
-            .spawn()?;
-        let mut server = Self { child, dir, sock, _scratch: scratch };
+            .stderr(fs::File::create(dir.join("server.log"))?);
+        let child = launcher.spawn()?;
+        let mut server = Self { child, dir, sock, launcher, _scratch: scratch };
+        server.ready().await?;
+        Ok(Some(server))
+    }
+
+    /// Replace only the test server. Keep its home, socket path, build and
+    /// state directory so the client must notice the new process identity.
+    pub async fn replace(&mut self) -> Result {
+        use std::os::unix::fs::FileTypeExt;
+        self.child.kill()?;
+        self.child.wait()?;
+        if let Ok(meta) = self.sock.symlink_metadata() {
+            assert!(meta.file_type().is_socket());
+            fs::remove_file(&self.sock)?;
+        }
+        self.child = self.launcher.spawn()?;
+        self.ready().await
+    }
+
+    async fn ready(&mut self) -> Result {
         timeout(Duration::from_secs(5), async {
             loop {
-                if tokio::net::UnixStream::connect(&server.sock).await.is_ok() {
+                if tokio::net::UnixStream::connect(&self.sock).await.is_ok() {
                     return Ok::<(), std::io::Error>(());
                 }
-                if let Some(status) = server.child.try_wait()? {
-                    return Err(std::io::Error::other(format!("scratch Rex exited {status}: {}", fs::read_to_string(server.dir.join("server.log"))?)));
+                if let Some(status) = self.child.try_wait()? {
+                    return Err(std::io::Error::other(format!("scratch Rex exited {status}: {}", fs::read_to_string(self.dir.join("server.log"))?)));
                 }
                 sleep(Duration::from_millis(20)).await;
             }
         })
         .await
         .map_err(|_| "scratch Rex did not start in five seconds")??;
-        Ok(Some(server))
+        Ok(())
     }
 
     pub async fn connect(&self) -> Result<(ControlClient, Events)> {
+        let range = match std::env::var("OLO_REX_TEST_REVISION") {
+            Ok(rev) => ApiRange::pinned(rev.parse()?),
+            Err(std::env::VarError::NotPresent) => ApiRange::default(),
+            Err(e) => return Err(e.into()),
+        };
+        self.connect_with_range(range).await
+    }
+
+    pub async fn connect_with_range(&self, range: ApiRange) -> Result<(ControlClient, Events)> {
         let stream = tokio::net::UnixStream::connect(&self.sock).await?;
-        Ok(ControlClient::connect_unix(stream, ClientIdentity::olo_rex(None)).await?)
+        Ok(ControlClient::connect_unix_with_range(stream, ClientIdentity::olo_rex(None), range).await?)
     }
 
     pub async fn session(&self, ctrl: &ControlClient, label: &str) -> Result<(String, String, String)> {

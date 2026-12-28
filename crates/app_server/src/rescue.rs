@@ -188,6 +188,7 @@ pub fn in_rescue(action: Action) -> Option<Action> {
             S::Overview
             | S::AppOverview
             | S::Palette
+            | S::QuickTerminal
             | S::EmojiPicker
             | S::Find
             | S::NextWorkspace

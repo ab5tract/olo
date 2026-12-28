@@ -242,7 +242,8 @@ pub(crate) struct WindowCore {
     /// The number of the input `mouse` came with (0: one the looper made
     /// itself, `click_at`).
     pub(crate) mouse_from: u64,
-    input_keycode: Option<u32>,
+    input_key: Option<crate::platform::PhysicalKey>,
+    compose_alt: crate::platform::AltKeys,
     pub(crate) captured_keys: Vec<(Option<u32>, String)>,
     key_cancel: Option<fn(&mut WindowCx)>,
     /// Where the pointer last moved, kept by the stage: moves that
@@ -291,6 +292,8 @@ pub(crate) struct WindowCore {
     /// The window has the keyboard.
     pub(crate) active: bool,
     pub(crate) closed: bool,
+    /// The view will answer this close request after its pending work.
+    deferred_close: bool,
     /// Signalled once the display server has seen the window close
     /// (`WindowCx::close_window_seen`).
     close_seen: Vec<std::sync::mpsc::Sender<()>>,
@@ -808,7 +811,8 @@ impl WindowCore {
             guarding: Default::default(),
             mouse: Point::default(),
             mouse_from: 0,
-            input_keycode: None,
+            input_key: None,
+            compose_alt: Default::default(),
             captured_keys: Vec::new(),
             key_cancel: None,
             pointer: opened.pointer,
@@ -831,6 +835,7 @@ impl WindowCore {
             window_listeners: Vec::new(),
             active: false,
             closed: false,
+            deferred_close: false,
             close_seen: Vec::new(),
             counted: false,
             ended: false,
@@ -1556,9 +1561,9 @@ impl<'a> WindowCx<'a> {
                     self.core.mouse_from = number;
                 }
                 crate::platform::taking_input(command);
-                self.core.input_keycode = keycode;
+                self.core.input_key = keycode;
                 self.dispatch_input(input);
-                self.core.input_keycode = None;
+                self.core.input_key = None;
             }
             WindowEvent::Ime(ime) => self.dispatch_ime(ime),
             WindowEvent::Drawn(drawn) => self.offscreen_drawn(drawn),
@@ -1595,13 +1600,14 @@ impl<'a> WindowCx<'a> {
                 }
             }
             WindowEvent::CloseRequested => {
+                self.core.deferred_close = false;
                 let may = match self.core.main_view.or(self.core.root_view) {
                     Some(view) => self.with_any_view(view, |v, id, cx| v.close_requested(id, cx)).unwrap_or(true),
                     None => true,
                 };
                 if may {
                     self.close_window();
-                } else {
+                } else if !self.core.deferred_close {
                     crate::app::close_refused();
                 }
             }
@@ -2455,7 +2461,23 @@ impl<'a> WindowCx<'a> {
     /// physical key position such as a web page's KeyboardEvent.code.
     /// Input method commits and synthetic kit events have no hardware key.
     pub fn physical_keycode(&self) -> Option<u32> {
-        self.core.input_keycode
+        self.core.input_key.map(|key| key.code)
+    }
+
+    /// Let either Alt key participate in text composition on this window.
+    /// Both default to off. Shortcuts still see the Alt modifier.
+    pub fn set_alt_composition(&mut self, left: bool, right: bool) {
+        let compose = crate::platform::AltKeys { left, right };
+        if self.core.compose_alt != compose {
+            self.core.compose_alt = compose;
+            self.on_display(move |window| window.set_alt_composition(compose));
+        }
+    }
+
+    /// Whether this key can use Alt for text after checking shortcuts.
+    /// Without a hardware key, both sides must be enabled.
+    pub fn alt_as_text(&self) -> bool {
+        self.core.input_key.map_or(self.core.compose_alt.left && self.core.compose_alt.right, |key| key.alt_as_text)
     }
 
     /// Take this press through its repeats and release, even if a shortcut
@@ -3598,6 +3620,22 @@ impl<'a> WindowCx<'a> {
                 stage.with_window(f);
             }
         });
+    }
+
+    /// Keep the window open while it saves a draft or asks for a decision.
+    /// Call this in [`View::close_requested`] before returning false, including
+    /// on repeat requests. Finish with [`Self::close_window`] on success or
+    /// [`Self::cancel_deferred_close`] to keep the window and cancel Quit.
+    pub fn defer_close(&mut self) {
+        self.core.deferred_close = true;
+    }
+
+    /// Decline the pending close once. A resident app can then stay
+    /// open after its other windows finish saving.
+    pub fn cancel_deferred_close(&mut self) {
+        if std::mem::take(&mut self.core.deferred_close) {
+            crate::app::close_refused();
+        }
     }
 
     /// Closes the window.
