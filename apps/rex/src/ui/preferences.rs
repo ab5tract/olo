@@ -17,10 +17,30 @@ pub(super) type Edit = Box<dyn FnOnce(&mut SettingsModel) -> Result<(Effect, Val
 pub(super) type Done = Box<dyn FnOnce(Result<Value, String>) + Send>;
 
 pub(super) fn enqueue(edit: Edit, done: Done) -> Result<(), String> {
+    queue(edit, done, Permit::current().unwrap_or_default())
+}
+
+fn remember_opening_values() -> Result<(), String> {
+    // The caller is opening a window now. Its request can finish while
+    // earlier changes are still saving. Revert belongs to the open panel
+    // and must see those changes before the first edit in that panel.
+    if let Some(permit) = Permit::current() {
+        permit.begin()?;
+    }
+    queue(
+        Box::new(|model| {
+            model.begin_edit();
+            Ok((Effect::None, Value::Null))
+        }),
+        Box::new(|_| {}),
+        Permit::default(),
+    )
+}
+
+fn queue(edit: Edit, done: Done, permit: Permit) -> Result<(), String> {
     use std::sync::{LazyLock, mpsc};
 
     type Request = (Edit, Done, Permit);
-    let permit = Permit::current().unwrap_or_default();
     permit.waiting()?;
     static WRITER: LazyLock<Result<mpsc::SyncSender<Request>, std::io::Error>> = LazyLock::new(|| {
         let (send, receive) = mpsc::sync_channel::<Request>(64);

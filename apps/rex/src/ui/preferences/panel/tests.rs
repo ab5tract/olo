@@ -26,6 +26,51 @@ fn fixture() -> Book {
 }
 
 #[test]
+fn opening_preferences_keeps_the_queued_revert_point_after_the_opener_returns() {
+    use crate::ui::automation::Permit;
+    use std::sync::mpsc;
+    let Some(_desk) = crate::ui::client_tests::Desk::open_otalk("ui::preferences::panel::tests::opening_preferences_keeps_the_queued_revert_point_after_the_opener_returns") else {
+        return;
+    };
+    install(Ok(fixture())).unwrap();
+    let wait = Duration::from_secs(8);
+    let (resume, paused) = mpsc::channel();
+    let (started, ready) = mpsc::channel();
+    enqueue(
+        Box::new(move |model| {
+            started.send(()).unwrap();
+            paused.recv_timeout(wait).unwrap();
+            model.apply(SIZE, &json!({"value":17}))?;
+            Ok((Effect::None, Value::Null))
+        }),
+        Box::new(|result| {
+            result.unwrap();
+        }),
+    )
+    .unwrap();
+    ready.recv_timeout(wait).unwrap();
+    let (opener, request) = Permit::test(std::time::Instant::now() + wait);
+    opener.invoke(|| open(Some(SIZE))).unwrap().unwrap();
+    // The panel is open, but the edit queued before it is still saving.
+    request.cancel();
+    resume.send(()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    enqueue(
+        Box::new(|model| {
+            assert_eq!(model.number(SIZE), 17.);
+            assert!(!model.changed(SIZE), "Revert must start with the preceding write");
+            model.apply(SIZE, &json!({"value":19}))?;
+            assert!(model.changed(SIZE));
+            model.revert(SIZE)?;
+            Ok((Effect::None, model.read(SIZE).unwrap()))
+        }),
+        Box::new(move |result| tx.send(result).unwrap()),
+    )
+    .unwrap();
+    assert_eq!(rx.recv_timeout(wait).unwrap().unwrap().as_f64(), Some(17.));
+}
+
+#[test]
 fn reduce_motion_explains_the_override_at_both_panel_sizes() {
     let test = "ui::preferences::panel::tests::reduce_motion_explains_the_override_at_both_panel_sizes";
     if !crate::ui::client_tests::isolated(test, false) {

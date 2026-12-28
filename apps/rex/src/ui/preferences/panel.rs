@@ -61,13 +61,7 @@ pub(crate) fn open(focus: Option<&str>) -> Result<(), String> {
         windows::raise_panel(window);
         return Ok(());
     }
-    enqueue(
-        Box::new(|model| {
-            model.begin_edit();
-            Ok((Effect::None, Value::Null))
-        }),
-        Box::new(|_| {}),
-    )?;
+    remember_opening_values()?;
     panel.window = Some(crate::ui::open_tool_window(options(&layout), move |cx| Panel::new(layout, focus, cx)));
     Ok(())
 }
