@@ -25,24 +25,38 @@ Each line is a JSON object. Keep its ID and argument contract unchanged.
 Fill in the location, entry points, check and observed outcome as evidence
 arrives. Clear `remaining` only after every part of the row passes.
 
+On December 28, the 239 IDs and 164 shortcut entries in the
+[Mac Actions table](https://www.superlogical.com/rex/docs/reference/mac-actions)
+matched the build 2522 reference. The table gives the order of the default
+chords. See [Mac settings](https://www.superlogical.com/rex/docs/reference/mac-settings)
+for when an option appears. The [Mac changelog](https://www.superlogical.com/rex/changelog?platform=mac)
+also describes outcomes outside the table. [Desktop checks](mac-2522.md)
+keeps those separate from command registration.
+
+Save the Mac Actions page as HTML to compare it again. The check accepts
+a local file and never needs network access or the Mac project at build time.
+
 ```sh
 tools/dev/otalk-rex-coverage --inventory
+tools/dev/otalk-rex-coverage --inventory --mac-actions "$scratch/mac-actions.html"
 ```
 
-The inventory verifies the reference fingerprint. To compare the compiled
-registry, use a temporary test profile and pass the actual negotiated API
-number to the example. The full check also needs the client's live action
-list and effective keymap on the same private server.
+The desktop fixture starts a private session in Bubblewrap. It gets the
+compiled registry and the effective shortcuts from the running OTalk
+process, then asks the server for that same client's action list.
+Set `CARGO_TARGET_DIR` and `TSESSION_PROFILE` to the dev programs being
+tested. Choose an empty output directory and a pinned Rex executable.
 
 ```sh
-jato dev run -j 3 --locked -p olo-rex --example command_report -- 75 > "$scratch/registry.json"
-rex -C "$client" actions --json > "$scratch/actions.json"
-tools/dev/otalk-rex-coverage --report "$scratch/registry.json" \
-  --actions "$scratch/actions.json" --keymap "$scratch/keymap.json"
+/usr/bin/python3 -IB tools/dev/otalk-rex --client --server-bin "$server" --out "$scratch/client"
+tools/dev/otalk-rex-coverage --report "$scratch/client/registry.json" \
+  --actions "$scratch/client/actions.json" --keymap "$scratch/client/keymap.json"
 ```
 
-Use the `client.keymap` response payload for `keymap.json`. Compare the
-same profile, revision, server configuration and enabled features. Keep
+For a private test profile, `otalk --profile "$profile" rex commands`
+reports the negotiated revision and `otalk --profile "$profile" rex keymap`
+reports bindings and diagnostics from the running window. It includes
+user-defined arguments. Keep
 host names, commands, tokens and paths out of committed evidence. The
 full check fails while a provider, argument contract or observation is
 missing. Registration and key bindings alone cannot verify a command.
