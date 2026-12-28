@@ -88,6 +88,60 @@ async fn timed_forwards_close_active_connections_only_at_a_fixed_cutoff() -> Res
 }
 
 #[tokio::test]
+async fn a_retired_session_or_transferred_block_ends_the_suspended_listener() -> Result {
+    let Some(server) = Scratch::start().await? else { return Ok(()) };
+    std::fs::set_permissions(&server.dir, std::fs::Permissions::from_mode(0o700))?;
+    let endpoint = RexEndpoint::Unix(server.sock.clone());
+    for (retired, limit) in [(true, Lifetime::After(60)), (false, Lifetime::Idle(60))] {
+        let (before, _events) = server.connect().await?;
+        let (session, _, _) = server.session(&before, "Listener lifetime").await?;
+        before.session_attach(&session).await?;
+        let (other, _events) = server.connect().await?;
+        other.session_attach(&session).await?;
+        let listener = server.dir.join("temporary");
+        let target = server.dir.join("destination");
+        let request = Request::read(false, listener.to_str().unwrap(), target.to_str().unwrap())?.with_lifetime(limit)?;
+        let handle = approved::open(request, before.clone(), endpoint.clone(), session.clone(), None).await?;
+        let saved = handle.save().ok_or("Missing listener handoff")?;
+        assert!(listener.exists());
+        before.close();
+        timeout(Duration::from_secs(3), before.disconnected()).await?;
+
+        // A transport failure alone cannot establish that the session ended.
+        assert!(handle.resume(before.clone(), endpoint.clone()).await.is_err());
+        assert!(listener.exists() && handle.save().is_some());
+        if retired {
+            other.session_destroy(&session).await?;
+        } else {
+            other.session_claim_blocks(&session, &[handle.block().to_owned()], true).await?;
+            let blocks = other.session_list_blocks(&session).await?.payload.blocks;
+            assert!(blocks.iter().any(|b| b.block_id.as_deref() == Some(handle.block()) && b.owner.as_deref() == other.client_id()));
+        }
+        let (next, _events) = server.connect().await?;
+        next.session_bootstrap("all", None, None, &[]).await?;
+        let failure = handle.resume(next.clone(), endpoint.clone()).await.unwrap_err();
+        if let olo_rex_client::RexError::Api(api) = &failure {
+            eprintln!("Resume after session retirement returned {} ({})", api.code, api.status);
+        }
+        timeout(Duration::from_secs(2), handle.stopped()).await.map_err(|_| "The retired listener stayed bound after reconnect")?;
+        assert!(!listener.exists() && handle.save().is_none());
+        assert_eq!(handle.expiry_confirmed(), None);
+        assert!(saved.restore(next.clone(), endpoint.clone(), None).await.is_err());
+        assert!(!listener.exists());
+        if !retired {
+            // Retiring the old listener must leave the new owner's block intact.
+            let blocks = other.session_list_blocks(&session).await?.payload.blocks;
+            assert!(blocks.iter().any(|b| b.block_id.as_deref() == Some(handle.block()) && b.owner.as_deref() == other.client_id()));
+            other.tunnel_info(&session, handle.block()).await?;
+            other.session_destroy(&session).await?;
+        }
+        next.close();
+        other.close();
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn unix_forwards_connect_only_the_owner_and_resume_after_interruption() -> Result {
     let Some(server) = Scratch::start().await? else { return Ok(()) };
     std::fs::set_permissions(&server.dir, std::fs::Permissions::from_mode(0o700))?;

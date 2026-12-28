@@ -280,7 +280,7 @@ impl Saved {
             return Err(RexError::Protocol("The saved listener address is incomplete.".into()));
         }
         request.available(&control).await?;
-        verify(&control, &self.session, &self.block, self.owner.as_deref(), request.flavor(), &self.target, Some(&self.bind)).await?;
+        verify(&control, &self.session, &self.block, self.owner.as_deref(), request.flavor(), &self.target, Some(&self.bind)).await?.require()?;
         if timer.as_ref().is_some_and(|t| t.elapsed(Instant::now())) {
             return Err(RexError::Closed("This forward expired. Check the host for a remaining listener.".into()));
         }
@@ -364,6 +364,10 @@ impl Handle {
         self.link.borrow().control.same_connection(control)
     }
 
+    pub fn is_released(&self) -> bool {
+        self.released.load(Ordering::Acquire)
+    }
+
     /// A later server event revoked ownership. Stop local traffic without
     /// closing a block now owned by another client.
     pub fn release(&self, control: &ControlClient, seq: u64) -> bool {
@@ -388,7 +392,15 @@ impl Handle {
         }
         self.request.available(&control).await?;
         let old = previous.control.client_id();
-        verify(&control, &self.session, &self.block, old, self.request.flavor(), &self.request.target.label(), Some(&self.request.bind.label())).await?;
+        let verified = verify(&control, &self.session, &self.block, old, self.request.flavor(), &self.request.target.label(), Some(&self.request.bind.label())).await?;
+        if let Verification::Revoked(error) = verified {
+            // The disconnect may have hidden the event that revoked the listener.
+            // Leave the remote block alone and guard against a newer connection.
+            if previous.control.is_closed() && !control.is_closed() {
+                self.release(&previous.control, 0);
+            }
+            return Err(error);
+        }
         if self.released.load(Ordering::Acquire) || self.refs.is_closed() || self.timer.as_ref().is_some_and(|t| t.elapsed(Instant::now())) {
             return Err(RexError::Closed("The forward has stopped.".into()));
         }
@@ -402,18 +414,38 @@ fn valid_ref(reference: &str) -> bool {
 }
 
 pub async fn verify_dial(control: &ControlClient, session: &str, block: &str, previous: Option<&str>, target: &str, address: &str) -> Result<(), RexError> {
-    verify(control, session, block, previous, DIAL, target, Some(address)).await
+    verify(control, session, block, previous, DIAL, target, Some(address)).await?.require()
 }
 
-/// Reclaim only the exact block the person approved. An API failure does
-/// not establish that a block disappeared.
-async fn verify(control: &ControlClient, session: &str, block: &str, previous: Option<&str>, flavor: &str, target: &str, address: Option<&str>) -> Result<(), RexError> {
-    let listed = control.session_list_blocks(session).await?.payload;
+enum Verification {
+    Current,
+    Revoked(RexError),
+}
+
+impl Verification {
+    fn require(self) -> Result<(), RexError> {
+        match self {
+            Self::Current => Ok(()),
+            Self::Revoked(error) => Err(error),
+        }
+    }
+}
+
+/// Lose the listener only when Rex confirms a change. If the request
+/// failed, keep it suspended for the next connection.
+async fn verify(control: &ControlClient, session: &str, block: &str, previous: Option<&str>, flavor: &str, target: &str, address: Option<&str>) -> Result<Verification, RexError> {
+    use Verification::Revoked;
+
+    let listed = match control.session_list_blocks(session).await {
+        Ok(reply) => reply.payload,
+        Err(RexError::Api(api)) if api.status == 404 && api.code == "session_not_found" => return Ok(Revoked(RexError::Api(api))),
+        Err(error) => return Err(error),
+    };
     let Some(record) = listed.blocks.iter().find(|b| b.block_id.as_deref() == Some(block)) else {
-        return Err(RexError::Api(crate::error::ApiError { code: "not_found".into(), status: 404, message: "The forward is no longer on this server.".into() }));
+        return Ok(Revoked(RexError::Api(crate::error::ApiError { code: "not_found".into(), status: 404, message: "The forward is no longer on this server.".into() })));
     };
     if record.flavor != flavor || record.creator_name != "com.superlogical.tunnel" || record.owner.as_deref().is_some_and(|owner| Some(owner) != previous && Some(owner) != control.client_id()) {
-        return Err(RexError::Protocol("Another client owns this block or it is no longer the selected forward.".into()));
+        return Ok(Revoked(RexError::Protocol("Another client owns this block or it is no longer the selected forward.".into())));
     }
     let info = control.tunnel_info(session, block).await?.payload;
     let matches = if flavor == DIAL {
@@ -422,9 +454,9 @@ async fn verify(control: &ControlClient, session: &str, block: &str, previous: O
         info.client_target.as_deref() == Some(target) && info.address.as_deref() == address
     };
     if !matches || info.ssh_agent {
-        return Err(RexError::Protocol("The forward now connects different endpoints.".into()));
+        return Ok(Revoked(RexError::Protocol("The forward now connects different endpoints.".into())));
     }
-    Ok(())
+    Ok(Verification::Current)
 }
 
 pub async fn open(request: Request, control: ControlClient, endpoint: RexEndpoint, session: String, agent: Option<PathBuf>) -> Result<Handle, RexError> {

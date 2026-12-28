@@ -374,8 +374,15 @@ impl RexHubInner {
                     _ = control.disconnected() => return,
                     result = handle.resume(control.clone(), ep) => result,
                 };
-                if let Some(owned) = inner.listeners.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id) {
-                    owned.error = result.err().map(|e| e.to_string());
+                {
+                    let mut listeners = inner.listeners.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(owned) = listeners.get_mut(&id) {
+                        if owned.handle.is_released() {
+                            listeners.remove(&id);
+                        } else if !handle.is_released() {
+                            owned.error = result.err().map(|e| e.to_string());
+                        }
+                    }
                 }
                 (inner.notify)(HubNotice::StateChanged);
             });
