@@ -1966,7 +1966,9 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
         }
         smithay::wayland::xdg_system_bell::XdgSystemBellState::new::<Self>(&dh);
         // Programs' own colours, and each display's (HDR, wide colour).
-        crate::color_management::init::<BackendData>(&dh);
+        if backend_data.offers_color_management() {
+            crate::color_management::init::<BackendData>(&dh);
+        }
         smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager::new::<Self>(&dh);
         IdleInhibitManagerState::new::<Self>(&dh);
         let lock = crate::lock::Lock::new::<BackendData>(&dh);
@@ -2727,6 +2729,9 @@ pub trait Backend {
     fn buffer_gone(&self) {}
     const HAS_RELATIVE_MOTION: bool = false;
     const HAS_GESTURES: bool = false;
+    fn offers_color_management(&self) -> bool {
+        true
+    }
     /// Running as the real desktop session (not nested for development).
     /// Only then do we touch user-global settings like the GTK colour scheme.
     const IS_SESSION: bool = false;

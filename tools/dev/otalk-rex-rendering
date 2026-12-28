@@ -39,7 +39,8 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
     root = Path("/work")
     desk = root / "desk"
     env = session.desktop()
-    check(session.args.client_case == ["rendering"] and Path.cwd() == root and session.scratch == desk
+    srgb_only = session.args.client_case == ["rendering-srgb"]
+    check((srgb_only or session.args.client_case == ["rendering"]) and Path.cwd() == root and session.scratch == desk
           and session.profile.resolve(strict=True) == session.profile == desk / "profile"
           and sample.resolve(strict=True) == sample == root / "home/Term Project"
           and env["OLO_TEST_DESKTOP"] == session.name and env.get("OLO_TEST_DESKTOP_ID")
@@ -58,6 +59,19 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
         results[label] = values
         save_report("rendering", results)
         print("Checked", label, flush=True)
+
+    if srgb_only:
+        check(env.get("OLO_HEADLESS_RENDERER") == "software" and env.get("LIBGL_ALWAYS_SOFTWARE") == "1"
+              and env.get("GALLIUM_DRIVER") == "llvmpipe" and env.get("VK_LOADER_DRIVERS_SELECT") == "lvp*"
+              and not Path("/dev/dri").exists(), "Expected software EGL and lavapipe without GPU devices.")
+        [output] = session.ipc("outputs")["outputs"]
+        check(output["name"] == "HEADLESS-1" and output["model"] == "Headless", "Expected one virtual display.")
+        server_log = desk / "desks" / session.name / "app_server.log"
+        check(server_log.resolve(strict=True) == server_log, "Expected the private compositor log.")
+        with server_log.open("rb") as stream:
+            omitted = b"software test without wp_color_manager_v1" in stream.read(65536)
+        record("software_display", output=output["name"], scale=output["scale"], driver=env["VK_LOADER_DRIVERS_SELECT"],
+               no_gpu_devices=True, omitted_color_manager=omitted)
 
     def profile():
         check(file.resolve(strict=True) == file and not file.stat().st_mode & 0o077, "Expected private settings.")
@@ -477,17 +491,20 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
     # The renderer reports the swapchain it obtained independently of
     # the saved preference and the screenshot's sRGB encoding.
     log = desk / "desks" / session.name / "otalk.log"
-    display = None
+    surfaces = []
     if log.is_file() and log.resolve() == log:
         with log.open("rb") as stream:
             stream.seek(max(0, log.stat().st_size - 65536))
             notices = stream.read(65536).splitlines()
         for line in notices:
             if b"asked to draw in DisplayP3: drawing in it" in line:
-                display = "DisplayP3"
+                surfaces.append("DisplayP3")
             elif b"asked to draw in DisplayP3: the surface doesn't offer it, sRGB" in line:
-                display = "sRGB"
-    record("srgb_swatches", samples=samples, surface_after_p3_request=display)
+                surfaces.append("sRGB")
+    record("srgb_swatches", samples=samples, surface_after_p3_request=surfaces[-1] if surfaces else None,
+           p3_requests=len(surfaces))
+    if srgb_only:
+        check(omitted and surfaces == ["sRGB"], f"Expected one Display P3 refusal on a software desktop. Got {surfaces}.")
 
     def letters(im, row):
         # A fractional cell origin can include one device pixel of the
@@ -785,4 +802,7 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
         set_value(path, before[PREFIX+path])
     check(profile() == dict(initial, custom_themes=imported) and guard() == pid,
           "Restoring the original selection changed the imported colors, other settings or the shell.")
+    if srgb_only:
+        check(session.ipc("outputs")["outputs"] == [output], "The test changed the virtual display.")
+        record("display_unchanged", output=output["name"], scale=output["scale"])
     record("restored", preferences=True, same_shell=True)
