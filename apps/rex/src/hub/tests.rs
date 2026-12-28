@@ -2194,6 +2194,49 @@ fn ordered_paint_keeps_rows_from_an_update_finished_before_the_paint() {
 }
 
 #[test]
+fn ordered_paint_an_incomplete_redraw_cannot_publish_the_previous_grids_output() {
+    let begin = b"\x1b[?25;02026h";
+    for cut in 0..=begin.len() {
+        let mut b = resizing_shell();
+        let now = Instant::now();
+        let old = (b.frame.revision, b.frame.header.as_ref().unwrap().0.background);
+        let resized = |cols| InlineApc::Resize { cols, rows: 20, cell_width_px: 8, cell_height_px: 16, owner: None };
+        b.resize_for_view((60, 20, 8, 16), true, now);
+        b.inline(resized(64), None).unwrap();
+        b.live_output(b"\x1b[H\x1b[Kstale\x1b]11;#ab1155\x07");
+        b.inline(resized(60), None).unwrap();
+        b.live_output(&begin[..cut]);
+        b.paint_frame(now, true);
+        assert_eq!(first_painted_line(&b), "prompt", "cut {cut} before the suffix");
+        b.live_output(&[&begin[cut..], b"\x1b[H\x1b[Kpartial\x1b]11;#197c72\x07"].concat());
+        let later = now + Duration::from_millis(200);
+        assert!(b.paint_frame(later, true).0.is_some());
+        assert_eq!(first_painted_line(&b), "prompt", "cut {cut} inside the redraw");
+        assert_eq!(b.frame.order.len(), 24);
+        assert_eq!((b.frame.revision, b.frame.header.as_ref().unwrap().0.background), old);
+        b.live_output(b" done\x1b[?2026l");
+        assert_eq!(b.paint_frame(later, true).0, None);
+        assert_eq!(first_painted_line(&b), "partial done");
+        assert_eq!(b.frame.order.len(), 20);
+        assert_eq!(b.frame.header.as_ref().unwrap().0.background.to_hex(), "#197c72");
+    }
+}
+
+#[test]
+fn ordered_paint_a_completed_redraw_at_the_requested_grid_can_precede_another_one() {
+    for first in [b"\x1b[H\x1b[Kready".as_slice(), b"\x1b[?2026h\x1b[H\x1b[Kready\x1b[?2026l"] {
+        let mut b = resizing_shell();
+        let now = Instant::now();
+        b.resize_for_view((60, 20, 8, 16), true, now);
+        b.inline(InlineApc::Resize { cols: 60, rows: 20, cell_width_px: 8, cell_height_px: 16, owner: None }, None).unwrap();
+        b.live_output(&[first, b"\x1b[?2026h\x1b[H\x1b[Kpartial"].concat());
+        assert!(b.paint_frame(now, true).0.is_some());
+        assert_eq!(first_painted_line(&b), "ready");
+        assert_eq!(b.frame.order.len(), 20);
+    }
+}
+
+#[test]
 fn ordered_paint_resizing_ends_the_hold_once_and_the_next_update_has_its_own_deadline() {
     let now = Instant::now();
     let mut b = resizing_shell();
@@ -2294,7 +2337,7 @@ fn ordered_paint_leaves_empty_reads_and_printed_mode_names_alone() {
     assert_eq!(b.terminal.revision(), revision);
     b.live_output(b"\r\x1b[K?2026h \x1b]2;heading ?2026h\x07");
     b.live_output(b"h");
-    assert!(!b.staged);
+    assert_eq!(b.staged, StagedFrame::None);
     assert_eq!(b.paint_frame(now, true).0, None);
     assert_eq!(first_painted_line(&b), "?2026h h");
 }

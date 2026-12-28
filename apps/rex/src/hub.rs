@@ -368,8 +368,7 @@ pub struct BlockRuntime {
     /// its screen (its synchronized output, DEC mode 2026): the pane
     /// goes on showing the frame from before it.
     updating_since: Option<Instant>,
-    /// The render state holds a complete update ahead of the displayed frame.
-    staged: bool,
+    staged: StagedFrame,
     resize_wait: Option<ResizeWait>,
     pub received_bytes: u64,
     /// A file going to or from its host, said in the window's status bar
@@ -387,12 +386,42 @@ pub struct BlockRuntime {
     pub ended: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum StagedFrame {
+    None,
+    /// A complete screen saved before a synchronized update.
+    Ready,
+    /// The first output at the requested size began a synchronized update.
+    /// Keep the displayed frame until the new screen is ready.
+    Redrawing,
+}
+
 /// A resize reply can overtake output on the data stream. Only a resize
 /// on that stream orders the bytes that follow it.
 struct ResizeWait {
     size: TermSize,
-    ordered: bool,
+    /// After the matching resize, track a possible leading CSI across reads.
+    prefix: Option<u8>,
     since: Instant,
+}
+
+impl ResizeWait {
+    /// Locate the first ordinary byte or the end of the leading control.
+    /// Ghostty decides whether the control actually entered mode 2026.
+    fn first_output(&mut self, bytes: &[u8]) -> Option<usize> {
+        let at = self.prefix.as_mut()?;
+        for (i, &byte) in bytes.iter().enumerate() {
+            if let Some(&expected) = b"\x1b[?".get(usize::from(*at)) {
+                if expected != byte {
+                    return Some(i);
+                }
+                *at += 1;
+            } else if !byte.is_ascii_digit() && byte != b';' {
+                return Some(i);
+            }
+        }
+        None
+    }
 }
 
 // A shell at an idle prompt may send nothing after a resize.
@@ -711,7 +740,7 @@ impl BlockRuntime {
             host_reads: None,
             stall_said: None,
             updating_since: None,
-            staged: false,
+            staged: StagedFrame::None,
             resize_wait: None,
             received_bytes: 0,
             upload_progress: None,
@@ -746,7 +775,7 @@ impl BlockRuntime {
         self.finding = self.find_query.is_some();
         self.geometry = None;
         self.updating_since = None;
-        self.staged = false;
+        self.staged = StagedFrame::None;
         self.resize_wait = None;
         self.mouse = None;
         self.mouse_held = None;
@@ -776,8 +805,9 @@ impl BlockRuntime {
                 if let Some(wait) = &mut self.resize_wait {
                     // Older streams omit both cell dimensions.
                     let wanted = wait.size;
-                    wait.ordered = (cols, rows) == (wanted.0, wanted.1)
+                    let ordered = (cols, rows) == (wanted.0, wanted.1)
                         && ((cell_width_px, cell_height_px) == (0, 0) || (cell_width_px, cell_height_px) == (wanted.2, wanted.3));
+                    wait.prefix = ordered.then_some(wait.prefix.unwrap_or(0));
                 }
                 if self.owner_seq == 0 {
                     self.update_size_owner(owner.as_deref(), client);
@@ -882,6 +912,7 @@ impl BlockRuntime {
         if bytes.is_empty() {
             return;
         }
+        let first = self.resize_wait.as_mut().and_then(|wait| wait.first_output(bytes));
         let mut from = 0;
         for i in crate::frame::sync_candidates(bytes).into_iter().flatten() {
             if from < i {
@@ -891,14 +922,20 @@ impl BlockRuntime {
             self.terminal.vt_write(&bytes[i..=i]);
             if !held && self.terminal.dec_mode(2026) {
                 self.updating_since = None;
-                self.staged = self.render_state.update(&self.terminal).is_ok();
+                self.staged = if first == Some(i) {
+                    StagedFrame::Redrawing
+                } else if self.render_state.update(&self.terminal).is_ok() {
+                    StagedFrame::Ready
+                } else {
+                    StagedFrame::None
+                };
             }
             from = i + 1;
         }
         if from < bytes.len() {
             self.terminal.vt_write(&bytes[from..]);
         }
-        if self.resize_wait.as_ref().is_some_and(|wait| wait.ordered) {
+        if first.is_some() {
             self.resize_wait = None;
         }
     }
@@ -908,17 +945,17 @@ impl BlockRuntime {
     pub(crate) fn paint_frame(&mut self, now: Instant, smooth: bool) -> (Option<Duration>, Vec<(u32, u64)>) {
         let wait = self.held(now, smooth);
         let result = if wait.is_some() {
-            if !self.staged || self.resize_wait.is_some() {
+            if self.staged != StagedFrame::Ready || self.resize_wait.is_some() {
                 return (wait, Vec::new());
             }
             self.frame.capture_updated(&mut self.render_state)
-        } else if self.staged {
+        } else if self.staged != StagedFrame::None {
             self.render_state.update(&self.terminal).and_then(|()| self.frame.capture_updated(&mut self.render_state))
         } else {
             self.frame.capture(&mut self.render_state, &self.terminal)
         };
         if result.is_ok() {
-            self.staged = false;
+            self.staged = StagedFrame::None;
         }
         (wait, result.unwrap_or_default())
     }
@@ -939,7 +976,7 @@ impl BlockRuntime {
         if changed && wait {
             // A continuous drag must still let a quiet shell repaint.
             let since = self.resize_wait.as_ref().map_or(now, |wait| wait.since);
-            self.resize_wait = Some(ResizeWait { size, ordered: false, since });
+            self.resize_wait = Some(ResizeWait { size, prefix: None, since });
         }
         changed
     }
