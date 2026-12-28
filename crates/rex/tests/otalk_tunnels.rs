@@ -2,7 +2,7 @@
 //! No listener uses a host network or the person's SSH agent.
 use olo_rex_client::{
     ControlClient, ControlEvent, RexEndpoint,
-    tunnel::approved::{self, Handle, Request},
+    tunnel::approved::{self, Handle, Lifetime, Request},
 };
 use std::{os::unix::fs::PermissionsExt, path::Path, time::Duration};
 use tokio::{
@@ -42,6 +42,48 @@ async fn round_trip(listener: &Path, target: &UnixListener, control: &ControlCli
     bytes.clear();
     input.read_to_end(&mut bytes).await?;
     assert_eq!(bytes, b"answer");
+    Ok(())
+}
+
+#[tokio::test]
+async fn timed_forwards_close_active_connections_only_at_a_fixed_cutoff() -> Result {
+    let Some(server) = Scratch::start().await? else { return Ok(()) };
+    let endpoint = RexEndpoint::Unix(server.sock.clone());
+    let (control, _events) = server.connect().await?;
+    let (session, _, _) = server.session(&control, "Timed forward fixture").await?;
+    control.session_attach(&session).await?;
+    // The client and server have separate loopbacks. Only the server's
+    // private directory is visible on both sides of the forward.
+    let target = server.dir.join("timed-peer");
+    let destination = UnixListener::bind(&target)?;
+    for limit in [Lifetime::After(3), Lifetime::Idle(1)] {
+        let request = Request::read(false, "0", target.to_str().unwrap())?.with_lifetime(limit)?;
+        let handle = approved::open(request, control.clone(), endpoint.clone(), session.clone(), None).await?;
+        let listener = handle.request().bind().label();
+        let mut input = tokio::net::TcpStream::connect(&listener).await?;
+        input.write_all(b"a").await?;
+        let mut peer = timeout(Duration::from_secs(3), destination.accept()).await??.0;
+        let mut data = [0u8; 1];
+        timeout(Duration::from_secs(3), peer.read_exact(&mut data)).await??;
+        assert_eq!(&data, b"a");
+        assert!(handle.save().is_some());
+        if matches!(limit, Lifetime::Idle(_)) {
+            assert!(timeout(Duration::from_millis(1250), handle.stopped()).await.is_err());
+            input.write_all(b"b").await?;
+            timeout(Duration::from_secs(3), peer.read_exact(&mut data)).await??;
+            assert_eq!(&data, b"b");
+            input.shutdown().await?;
+            peer.shutdown().await?;
+        }
+        timeout(Duration::from_secs(6), handle.stopped()).await?;
+        assert_eq!(handle.expiry_confirmed(), Some(true));
+        assert_eq!(handle.active(), 0);
+        assert!(handle.save().is_none());
+        assert!(tokio::net::TcpStream::connect(&listener).await.is_err());
+        let blocks = control.session_list_blocks(&session).await?.payload;
+        assert!(!blocks.blocks.iter().any(|b| b.block_id.as_deref() == Some(handle.block())));
+    }
+    control.session_destroy(&session).await?;
     Ok(())
 }
 

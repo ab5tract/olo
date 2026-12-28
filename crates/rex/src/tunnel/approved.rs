@@ -1,10 +1,15 @@
 //! Explicit listener and destination pairs. Only the client owning a
 //! listener can use a connection ref, and the ref never names a local target.
 
+mod lifetime;
+pub use lifetime::Lifetime;
+use lifetime::Timer;
+
 use super::*;
 use std::{
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::net::{UnixListener, UnixStream};
 
@@ -57,6 +62,7 @@ pub struct Request {
     reverse: bool,
     bind: Address,
     target: Address,
+    lifetime: Option<Lifetime>,
 }
 
 impl Request {
@@ -65,10 +71,26 @@ impl Request {
         if matches!(bind, Address::Loopback(1..=1023)) {
             return Err("Choose a listener port above 1023 or use 0 for a free port.".into());
         }
-        Ok(Self { reverse, bind, target: Address::read(target, false)? })
+        Ok(Self { reverse, bind, target: Address::read(target, false)?, lifetime: None })
+    }
+
+    pub fn with_lifetime(mut self, limit: Lifetime) -> Result<Self, String> {
+        if matches!(limit, Lifetime::After(0) | Lifetime::Idle(0)) {
+            return Err("Choose a positive time for this forward.".into());
+        }
+        self.lifetime = Some(limit);
+        Ok(self)
+    }
+
+    pub fn lifetime(&self) -> Option<Lifetime> {
+        self.lifetime
     }
 
     pub fn ordinary(&self) -> Option<(u16, u16)> {
+        // Timed ports share the same expiry logic as reverse and Unix listeners.
+        if self.lifetime.is_some() {
+            return None;
+        }
         match (&self.bind, &self.target) {
             (Address::Loopback(port), Address::Loopback(target)) if !self.reverse => Some((*port, *target)),
             _ => None,
@@ -229,6 +251,8 @@ pub struct Saved {
     bind: String,
     target: String,
     socket: Option<(u32, u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<lifetime::Saved>,
 }
 
 impl std::fmt::Debug for Saved {
@@ -250,11 +274,16 @@ impl Saved {
             return Err(RexError::InvalidEndpoint("This forward belongs to another account.".into()));
         }
         let mut request = Request::read(self.reverse, &self.bind, &self.target).map_err(RexError::Protocol)?;
+        let timer = self.limit.as_ref().map(|saved| saved.restore(Instant::now(), SystemTime::now())).transpose()?.map(Arc::new);
+        request.lifetime = timer.as_ref().map(|timer| timer.lifetime);
         if request.ordinary().is_some() || matches!(request.bind, Address::Loopback(0)) {
             return Err(RexError::Protocol("The saved listener address is incomplete.".into()));
         }
         request.available(&control).await?;
         verify(&control, &self.session, &self.block, self.owner.as_deref(), request.flavor(), &self.target, Some(&self.bind)).await?;
+        if timer.as_ref().is_some_and(|t| t.elapsed(Instant::now())) {
+            return Err(RexError::Closed("This forward expired. Check the host for a remaining listener.".into()));
+        }
         let listener = if self.reverse {
             None
         } else {
@@ -276,7 +305,7 @@ impl Saved {
             Some(Listener::bind(&mut request.bind).await?)
         };
         let owned_at = control.session_own_block(&self.session, &self.block).await?.seq;
-        Ok(run(request, listener, Link { control, endpoint, owned_at }, self.session.clone(), self.block.clone(), agent))
+        Ok(run(request, listener, Link { control, endpoint, owned_at }, self.session.clone(), self.block.clone(), agent, timer))
     }
 }
 
@@ -290,6 +319,7 @@ pub struct Handle {
     active: Arc<AtomicU64>,
     released: Arc<std::sync::atomic::AtomicBool>,
     socket: Option<(u32, u64, u64)>,
+    timer: Option<Arc<Timer>>,
 }
 
 impl Handle {
@@ -308,7 +338,13 @@ impl Handle {
             bind: self.request.bind.label(),
             target: self.request.target.label(),
             socket: self.socket,
+            limit: self.timer.as_ref().map(|timer| timer.save(Instant::now(), SystemTime::now())),
         })
+    }
+
+    /// The result of an automatic close, available once the relay loop has ended.
+    pub fn expiry_confirmed(&self) -> Option<bool> {
+        self.timer.as_ref()?.closed()
     }
 
     pub fn request(&self) -> &Request {
@@ -353,7 +389,7 @@ impl Handle {
         self.request.available(&control).await?;
         let old = previous.control.client_id();
         verify(&control, &self.session, &self.block, old, self.request.flavor(), &self.request.target.label(), Some(&self.request.bind.label())).await?;
-        if self.released.load(Ordering::Acquire) {
+        if self.released.load(Ordering::Acquire) || self.refs.is_closed() || self.timer.as_ref().is_some_and(|t| t.elapsed(Instant::now())) {
             return Err(RexError::Closed("The forward has stopped.".into()));
         }
         let owned_at = control.session_own_block(&self.session, &self.block).await?.seq;
@@ -430,10 +466,11 @@ pub async fn open_if(
             return Err(error);
         }
     };
-    Ok(run(request, listener, Link { control, endpoint, owned_at }, session, block, agent))
+    let timer = request.lifetime.map(|limit| Arc::new(Timer::start(limit, Instant::now())));
+    Ok(run(request, listener, Link { control, endpoint, owned_at }, session, block, agent, timer))
 }
 
-fn run(request: Request, listener: Option<Listener>, current: Link, session: String, block: String, agent: Option<PathBuf>) -> Handle {
+fn run(request: Request, listener: Option<Listener>, current: Link, session: String, block: String, agent: Option<PathBuf>, timer: Option<Arc<Timer>>) -> Handle {
     let socket = match &listener {
         Some(Listener::Socket(_, guard)) => Some((std::process::id(), guard.dev, guard.ino)),
         _ => None,
@@ -442,18 +479,24 @@ fn run(request: Request, listener: Option<Listener>, current: Link, session: Str
     let (refs, mut incoming) = mpsc::channel::<(ControlClient, String)>(LIMIT);
     let active = Arc::new(AtomicU64::new(0));
     let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let handle = Handle { session: session.clone(), block: block.clone(), request: request.clone(), link, refs, active: active.clone(), released: released.clone(), socket };
+    let handle = Handle { session: session.clone(), block: block.clone(), request: request.clone(), link, refs, active: active.clone(), released: released.clone(), socket, timer: timer.clone() };
     tokio::spawn(async move {
         let mut relays = tokio::task::JoinSet::new();
         let mut current = links.borrow_and_update().clone();
         let mut connected = true;
+        let mut expired = false;
         loop {
             // A release before this task first ran is already marked seen by borrow_and_update.
             if released.load(Ordering::Acquire) {
                 break;
             }
+            let deadline = timer.as_ref().and_then(|timer| timer.deadline(!relays.is_empty(), Instant::now()));
             let (stream, reference) = tokio::select! {
                 biased;
+                _ = async { tokio::time::sleep_until(deadline.unwrap().into()).await }, if deadline.is_some() => {
+                    expired = true;
+                    break;
+                }
                 result = links.changed() => {
                     if result.is_err() || released.load(Ordering::Acquire) { break; }
                     relays.shutdown().await;
@@ -482,6 +525,12 @@ fn run(request: Request, listener: Option<Listener>, current: Link, session: Str
                     (Some(stream), format!("conn:{}", uuid::Uuid::new_v4()))
                 }
             };
+            // Acceptance can wake just before the timer in the same turn.
+            // An idle deadline must not be cleared by a late connection.
+            if deadline.is_some_and(|due| Instant::now() >= due) {
+                expired = true;
+                break;
+            }
             if !connected || relays.len() >= LIMIT {
                 continue;
             }
@@ -505,8 +554,17 @@ fn run(request: Request, listener: Option<Listener>, current: Link, session: Str
         drop(listener);
         relays.shutdown().await;
         active.store(0, Ordering::Relaxed);
+        let mut confirmed = false;
         if connected && !released.load(Ordering::Acquire) {
-            let _ = current.control.block_close(&session, &block).await;
+            let close = current.control.block_close(&session, &block);
+            if expired {
+                confirmed = matches!(tokio::time::timeout(Duration::from_secs(10), close).await, Ok(Ok(_)));
+            } else {
+                let _ = close.await;
+            }
+        }
+        if expired && let Some(timer) = timer {
+            timer.finish(confirmed);
         }
     });
     handle
