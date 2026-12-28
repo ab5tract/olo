@@ -5580,16 +5580,18 @@ mod tests {
     }
 
     /// What reading a box costs (a pane's screen is read at each change
-    /// of it): `jato dev test --release -p olo-agent-screen -- --ignored
-    /// the_cost --nocapture`, the least of twenty rounds a box. A plain
+    /// of it). Build with `jato dev test --profile release -p
+    /// olo-agent-screen --no-run`. From the package directory, run the
+    /// test binary with `--ignored the_cost --nocapture`. Take the
+    /// least of twenty rounds per box. A plain
     /// box of 16 lines; one of 216, whose two "always allow" answers
     /// each quote a script of a hundred lines. (2026-11-27, when every
     /// line under an answer stopped looking ahead for the next answer:
     /// the long box 809 µs before and 78 µs after, the plain one 13.8
     /// µs and 12.6 µs.)
     /// What telling a Codex at rest from one at work costs, on a screen of
-    /// thirty lines read at each change of it (`jato dev test --release -p
-    /// olo-agent-screen -- --ignored the_cost_of_telling --nocapture`),
+    /// thirty lines read at each change. Build it the same way and run
+    /// the reported test binary with `--ignored the_cost_of_telling --nocapture`,
     /// the same screen and the same classifier before and after the look
     /// over its field for its status line (2026-11-27): 32.7 µs a
     /// reading before (the hint's words looked for in the last six

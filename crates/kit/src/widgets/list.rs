@@ -216,8 +216,9 @@ enum Drag {
     /// pointer is; `defer`: a press on a selected row leaves the
     /// selection (to drag it) and takes the row alone at the release;
     /// `open`: the second press of a double click, which opens the row
-    /// at its release unless it was dragged.
-    Press { from: Point<Pixels>, at: Point<Pixels>, row: Option<usize>, base: SelectionBand, band: bool, now: Point<Pixels>, defer: bool, open: bool },
+    /// at its release unless it was dragged; `click`: a press alone, no
+    /// key held with it, which hasn't moved ([`ColumnListView::on_click`]).
+    Press { from: Point<Pixels>, at: Point<Pixels>, row: Option<usize>, base: SelectionBand, band: bool, now: Point<Pixels>, defer: bool, open: bool, click: bool },
     /// A column's title held (by its own index, wherever it shows): it
     /// sorts at the release over it, or, dragged sideways (`moved`), it
     /// moves the column.
@@ -247,6 +248,10 @@ struct Model {
     mark: Option<Option<usize>>,
     typing: TypeSelect,
     drag: Option<Drag>,
+    /// The row the left button last went down on (None: past the rows).
+    pressed: Option<usize>,
+    // A cancelled band gets no mouse-up to repaint the overlay.
+    band_cancellations: u64,
     rows_revision: u64,
     /// How many rows it had and how tall each was, as last shown.
     rows: usize,
@@ -281,6 +286,19 @@ struct Model {
     link_pressed: Option<(usize, usize)>,
     /// The layer over the rows that draws the lit link's underline.
     link_by: Option<olo_interface::NodeRef>,
+}
+
+impl Model {
+    fn cancel_row_press(&mut self) {
+        self.link_pressed = None;
+        self.pressed = None;
+        if let Some(Drag::Press { band, .. }) = &self.drag {
+            if *band {
+                self.band_cancellations += 1;
+            }
+            self.drag = None;
+        }
+    }
 }
 
 /// A cell that is a link, as its row last drew it: its column, where its
@@ -329,6 +347,8 @@ impl ListModel {
             mark: None,
             typing: TypeSelect::default(),
             drag: None,
+            pressed: None,
+            band_cancellations: 0,
             rows_revision: 0,
             rows: 0,
             row_height: m::LIST_ROW,
@@ -413,19 +433,12 @@ impl ListModel {
     /// let go, it opens, selects and drags nothing. For rows changed under
     /// the press, its row showing another item now (the one pressed gone,
     /// or moved), which its release would otherwise open, and take alone.
+    /// Between the two presses, the second is a click on what is there now.
     pub fn cancel_pending_open(&self) {
         let mut m = self.0.borrow_mut();
+        m.pressed = None;
         if matches!(m.drag, Some(Drag::Press { open: true, band: false, .. })) {
             m.drag = None;
-        }
-    }
-
-    /// Drop a held row or selection band when the row order changes.
-    /// A press on a column title or divider still belongs to that column.
-    pub fn cancel_row_press(&self) {
-        let mut model = self.0.borrow_mut();
-        if matches!(model.drag, Some(Drag::Press { .. })) {
-            model.drag = None;
         }
     }
 
@@ -443,6 +456,20 @@ impl ListModel {
     pub fn reveal(&self, cx: &mut WindowCx, row: usize) {
         let (scroll, row_h) = (self.scroll(), self.0.borrow().row_height);
         scroll.reveal_in_middle(cx, px(row as f32 * row_h), px((row + 1) as f32 * row_h));
+    }
+
+    /// Keeps `row`, if any of it shows now, wholly in sight once the
+    /// list is next laid out, by the least scroll: for a view that says
+    /// something of the row chosen under its list, which is shorter for
+    /// it. A row scrolled out of sight stays there. Said each time the
+    /// view builds the list.
+    pub fn keep_in_sight(&self, row: usize) {
+        let (scroll, row_h) = (self.scroll(), self.0.borrow().row_height);
+        let (top, bottom) = (row as f32 * row_h, (row + 1) as f32 * row_h);
+        let from = -f32::from(scroll.offset().y);
+        if bottom > from && top < from + f32::from(scroll.bounds().size.height) {
+            scroll.reveal_span(px(top), px(bottom));
+        }
     }
 
     /// Whether its last row shows (scrolled to the end, or all fit): a
@@ -498,8 +525,9 @@ impl ListModel {
     /// ([`ListModel::selected_rows`]). Where the order changes, what is
     /// selected, the ⇧ range's anchor and the row the keyboard is on
     /// stay on the same rows of the app's, and where the sort changed,
-    /// the keyboard's row is scrolled into view. Said in the view's
-    /// `body`, before the list.
+    /// the keyboard's row is scrolled into view. If the pressed row
+    /// moves or disappears, the list cancels the press. Call this in
+    /// the view's `body`, before the list.
     pub fn sort_rows(&self, cx: &mut WindowCx, rows: usize, key: impl Fn(usize, usize) -> SortKey) -> Rc<[usize]> {
         use std::cmp::Ordering;
         let sort = self.0.borrow().state.sort;
@@ -548,6 +576,13 @@ impl ListModel {
                 shown_of.get(row).copied().filter(|&s| s != usize::MAX)
             };
             m.state.remap_rows(follow);
+            if let Some(Drag::Press { row, base: selection, .. }) = &mut m.drag {
+                if row.is_some_and(|r| follow(r) != Some(r)) {
+                    m.cancel_row_press();
+                } else {
+                    selection.base = selection.base.iter().filter_map(|&s| follow(s)).collect();
+                }
+            }
         }
         let cursor = m.state.cursor();
         m.sorted = Some(Sorted { order: order.clone(), by: sort });
@@ -609,13 +644,23 @@ impl ListModel {
         Bounds { origin: point(body.left(), body.top() + m.scroll.offset().y + px(row as f32 * m.row_height)), size: size(body.size.width, px(m.row_height)) }
     }
 
+    /// Cancels a press on a row or link, or a selection band. Use this
+    /// when replacing rows while the user may still be dragging a column
+    /// title or divider. [`Self::let_go`] ends those drags too.
+    pub fn cancel_row_press(&self) {
+        self.0.borrow_mut().cancel_row_press();
+    }
+
     /// Forgets what a held button is doing to the list (a press on a row
     /// waiting for its release, a band, a column's title or divider
-    /// held), so its moves and its release do nothing: for a list whose
-    /// rows or columns are replaced under it (another file shown in the
-    /// same list).
+    /// held), so its moves and its release do nothing, and the row last
+    /// pressed, so a quick press now is the first on whatever is there: for a
+    /// list whose rows or columns are replaced under it (another file shown
+    /// in the same list).
     pub fn let_go(&self) {
-        self.0.borrow_mut().drag = None;
+        let mut m = self.0.borrow_mut();
+        m.cancel_row_press();
+        m.drag = None;
     }
 
     /// Put away the held interaction and invalidate input handlers built
@@ -739,6 +784,9 @@ pub struct Cell<'a> {
     pub column: usize,
     pub selected: bool,
     pub text_color: Hsla,
+    /// What the row is drawn on, for an ink worked out to be read there
+    /// ([`style::secondary_on`]).
+    pub ground: olo_theme::Rgba,
     pub align: style::Align,
     texts: &'a mut RowTexts,
     /// Its row's corner, and its row's link cells ([`Cell::link`]).
@@ -910,6 +958,8 @@ struct Handlers {
     context_past: Option<PointFn>,
     /// A press on a row, before it selects: taken (true) or not.
     press: Option<PressFn>,
+    /// A row pressed and let go ([`ColumnListView::on_click`]).
+    click: Option<RowFn>,
     select: Option<Handler>,
     sort: Option<Handler>,
     /// ↑ on the first row or ↓ on the last ([`ColumnListView::on_past_end`]).
@@ -1106,7 +1156,9 @@ impl<V: View> ColumnListView<V> {
     }
 
     /// A row double-clicked, or Return on it
-    /// (`cx.msg_with(|row: &usize| Msg::Open(*row))`).
+    /// (`cx.msg_with(|row: &usize| Msg::Open(*row))`). Both presses and the
+    /// second's release are on that row, with neither ⌘ nor ⇧, which choose
+    /// rows: two quick clicks over the edge of two rows are a click on each.
     pub fn on_open(mut self, f: impl Fn(&usize, &mut WindowCx) + 'static) -> Self {
         self.handlers.open = Some(Rc::new(f));
         self
@@ -1142,6 +1194,19 @@ impl<V: View> ColumnListView<V> {
     /// (`cx.asks(..)` makes one that asks the view).
     pub fn on_press(mut self, f: impl Fn(&(usize, Point<Pixels>), &mut WindowCx) -> Option<bool> + 'static) -> Self {
         self.handlers.press = Some(Rc::new(f));
+        self
+    }
+
+    /// A row clicked: pressed (the left button, with no key held) and let
+    /// go on, not dragged, the row selected by then. For a list that goes
+    /// on to the row a click chooses (one pane at a time, where the item
+    /// comes in front of its list), also when it was the one selected.
+    /// Not the second click of two quick ones, which is
+    /// [`on_open`](Self::on_open)'s. (The row by its number: a list whose
+    /// rows change by themselves notes what was in it in
+    /// [`on_press`](Self::on_press).)
+    pub fn on_click(mut self, f: impl Fn(&usize, &mut WindowCx) + 'static) -> Self {
+        self.handlers.click = Some(Rc::new(f));
         self
     }
 
@@ -1525,7 +1590,10 @@ impl<V: View> IntoElement for ColumnListView<V> {
                 }
             }
         })
-        .paint_key(style::key(model.0.borrow().mark))
+        .paint_key({
+            let m = model.0.borrow();
+            style::key((m.mark, m.band_cancellations))
+        })
         .absolute()
         .inset_0()
         .on_any_mouse_down(move |e, cx| {
@@ -1879,24 +1947,25 @@ fn paint_row<V>(
     spots: &mut LinkSpots,
 ) {
     let p = theme::palette();
-    let text_color = if bare {
+    let (text_color, ground) = if bare {
         // (On a sidebar's ground, as the sidebar's own rows.)
         if let Some(ground) = super::sidebar::row_ground(&p, selected, focused, false) {
             style::fill_rect(g, r, ground);
         }
-        super::sidebar::row_text(&p, selected, focused)
+        (super::sidebar::row_text(&p, selected, focused), super::sidebar::row_behind(&p, selected, focused))
+    } else if selected {
+        let ground = style::selection_ground(&p, p.list_background, focused);
+        style::fill_rect(g, r, style::c(ground));
+        (style::c(style::selection_text(&p, p.list_item_text, focused)), ground)
     } else {
-        if selected {
-            style::fill_rect(g, r, style::c(style::selection_ground(&p, p.list_background, focused)));
-        }
-        style::c(if selected { style::selection_text(&p, p.list_item_text, focused) } else { p.list_item_text })
+        (style::c(p.list_item_text), p.list_background)
     };
     let mut texts = RowTexts::new();
     for (at, (x0, x1)) in spans(widths, r.left(), r.right(), sideways).into_iter().enumerate() {
         let i = order[at];
         let b = Bounds::from_corners(point(x0, r.top()), point(x1, r.bottom()));
         g.with_content_mask(Some(ContentMask { bounds: b }), |g| {
-            cell(view, &mut Cell { bounds: b, row, column: i, selected, text_color, align: columns[i].align, texts: &mut texts, corner: r.origin, spots }, g);
+            cell(view, &mut Cell { bounds: b, row, column: i, selected, text_color, ground, align: columns[i].align, texts: &mut texts, corner: r.origin, spots }, g);
         });
     }
     let name = row_name(&texts);
@@ -1948,7 +2017,9 @@ fn rows_pressed(model: &ListModel, h: &Handlers, e: &MouseDownEvent, cx: &mut Wi
             // drag (or a band), the second of two quick ones too. It
             // opened at the press, so a row clicked and then dragged at
             // once opened and never dragged.
-            let open = e.click_count >= 2 && row.is_some();
+            // (With ⌘ or ⇧ the first chose rows: the next opens nothing.)
+            let first = std::mem::replace(&mut model.0.borrow_mut().pressed, row.filter(|_| !mods.command && !mods.shift));
+            let open = e.click_count >= 2 && row.is_some() && first == row && !mods.command && !mods.shift;
             // (A press on a link cell's words opens it at the release, where
             // it is let go on them; the second of a double click is
             // nothing more.)
@@ -1981,7 +2052,7 @@ fn rows_pressed(model: &ListModel, h: &Handlers, e: &MouseDownEvent, cx: &mut Wi
                     }
                     _ => {}
                 }
-                m.drag = Some(Drag::Press { from, at: e.position, row, base, band: false, now: e.position, defer, open });
+                m.drag = Some(Drag::Press { from, at: e.position, row, base, band: false, now: e.position, defer, open, click: !open && !e.modifiers.modified() });
                 m.state.selected != before
             };
             if changed {
@@ -1989,6 +2060,11 @@ fn rows_pressed(model: &ListModel, h: &Handlers, e: &MouseDownEvent, cx: &mut Wi
             }
         }
         MouseButton::Right => {
+            // (A menu comes up over a press still held: its release is no
+            // click, nor does it open the row.)
+            if model.0.borrow_mut().drag.take().is_some() {
+                cx.repaint();
+            }
             let Some(r) = row else {
                 if let Some(f) = &h.context_past {
                     f(&e.position, cx);
@@ -2020,9 +2096,8 @@ fn rows_dragged(model: &ListModel, h: &Handlers, revision: u64, first_width: f32
     if let (Some(dragged), Some(Drag::Press { at, row: Some(r), band: false, .. })) = (&h.drag, &drag)
         && *r < model.0.borrow().rows
     {
-        let d = e.position - *at;
         let on_item = model.state().selected.contains(r) || at.x < body.left() + px(first_width);
-        if on_item && f32::from(d.x).hypot(f32::from(d.y)) > 3.0 {
+        if on_item && dragged_off(*at, e.position) {
             let fresh = {
                 let mut m = model.0.borrow_mut();
                 m.drag = None;
@@ -2042,12 +2117,13 @@ fn rows_dragged(model: &ListModel, h: &Handlers, revision: u64, first_width: f32
     let band = {
         let mut m = model.0.borrow_mut();
         let multiple = m.state.multiple;
-        let Some(Drag::Press { at, band, now, .. }) = m.drag.as_mut() else { return };
+        let Some(Drag::Press { at, band, now, click, .. }) = m.drag.as_mut() else { return };
         *now = e.position;
-        // A band once it has moved a little.
+        // A band once it has moved a little, and a click no more.
         if !*band {
-            let d = e.position - *at;
-            *band = multiple && f32::from(d.x).hypot(f32::from(d.y)) > 3.0;
+            let moved = dragged_off(*at, e.position);
+            *band = multiple && moved;
+            *click &= !moved;
         }
         *band
     };
@@ -2088,23 +2164,30 @@ fn band_scroll(model: &ListModel, h: &Handlers, revision: u64, cx: &mut WindowCx
     cx.on_next_frame(move |cx| cx.with_node(node, |cx| band_scroll(&model, &h, revision, cx)));
 }
 
+/// Whether a press at `at` has moved far enough, at `now`, to be a drag.
+fn dragged_off(at: Point<Pixels>, now: Point<Pixels>) -> bool {
+    let d = now - at;
+    f32::from(d.x).hypot(f32::from(d.y)) > 3.0
+}
+
 /// The left button came up, wherever.
 fn rows_released(model: &ListModel, h: &Handlers, e: &MouseUpEvent, cx: &mut WindowCx) {
     if e.button != MouseButton::Left {
         return;
     }
     let link = model.0.borrow_mut().link_pressed.take();
-    let Some(Drag::Press { row, band, defer, open, at, .. }) = model.0.borrow().drag.clone() else { return };
+    let Some(Drag::Press { row, band, defer, open, at, click, .. }) = model.0.borrow().drag.clone() else { return };
     model.0.borrow_mut().drag = None;
     // (Let go on the words it was pressed on: the link opens, once its
     // row is selected.)
     let link = link.filter(|&(r, c)| !band && model.link_in(e.position, cx.listener_bounds()) == Some((r, c)) && r < model.0.borrow().rows);
+    // On the row it was pressed on, by where it is let go: near its edge a
+    // point or two is another row, or none.
+    let on_row = row.filter(|&r| !dragged_off(at, e.position) && model.row_at(e.position, cx.listener_bounds()) == Some(r));
     // A double click let go where it was pressed: its row opens (a row
     // the list still has).
     if open {
-        let d = e.position - at;
-        if let (Some(r), false, Some(f)) = (row, band, &h.open)
-            && f32::from(d.x).hypot(f32::from(d.y)) <= 3.0
+        if let (Some(r), false, Some(f)) = (on_row, band, &h.open)
             && r < model.0.borrow().rows
         {
             f(&r, cx);
@@ -2134,6 +2217,10 @@ fn rows_released(model: &ListModel, h: &Handlers, e: &MouseUpEvent, cx: &mut Win
     }
     if let (Some(at), Some(f)) = (link, &h.link) {
         f(&at, cx);
+        return;
+    }
+    if let (Some(r), true, Some(f)) = (on_row, click, &h.click) {
+        f(&r, cx);
     }
 }
 
@@ -2378,125 +2465,8 @@ fn divider_at(x: Pixels, b: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds { origin: point(x - px(3.0), b.top()), size: size(px(6.0), b.size.height) }
 }
 
+#[cfg(all(test, feature = "lint"))]
+mod live_tests;
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn changing_rows_cancels_a_held_row_but_leaves_the_header_alone() {
-        let list = ListModel::new(false);
-        for (row, band, open) in [(Some(1), false, true), (Some(1), false, false), (None, true, false)] {
-            let base = list.state().band(Mods::default());
-            list.0.borrow_mut().drag = Some(Drag::Press { from: Point::default(), at: Point::default(), row, base, band, now: Point::default(), defer: row.is_some(), open });
-            list.cancel_row_press();
-            assert!(list.0.borrow().drag.is_none());
-        }
-        let revision = list.0.borrow().rows_revision;
-        list.0.borrow_mut().drag = Some(Drag::Title { column: 0, x: px(6.), moved: false });
-        list.cancel_row_press();
-        assert!(matches!(list.0.borrow().drag, Some(Drag::Title { column: 0, .. })));
-        list.0.borrow_mut().drag = Some(Drag::Divider { column: 1, x: px(86.), width: 80. });
-        list.cancel_row_press();
-        assert!(matches!(list.0.borrow().drag, Some(Drag::Divider { column: 1, .. })));
-        assert_eq!(list.0.borrow().rows_revision, revision);
-    }
-
-    #[test]
-    fn a_cell_is_where_its_column_is_shown() {
-        let model = ListModel::new(false);
-        let columns = [Column::new("Name", 220.0), Column::new("Size", 80.0), Column::new("Kind", 120.0)];
-        let row = m::LIST_ROW;
-        // As given: Size is the second, on the third row.
-        let b = model.cell_bounds(&columns, 2, 1);
-        assert_eq!((b.left(), b.top(), b.size.width, b.size.height), (px(220.0), px(2.0 * row), px(80.0), px(row)));
-        // Moved first and widened by the person: Name follows it.
-        {
-            let mut m = model.0.borrow_mut();
-            m.order = vec!["Size".into(), "Name".into(), "Kind".into()];
-            m.widths.insert("Size".into(), 100.0);
-        }
-        let b = model.cell_bounds(&columns, 0, 0);
-        assert_eq!((b.left(), b.top(), b.size.width), (px(100.0), px(0.0), px(220.0)));
-    }
-
-    #[cfg(feature = "lint")]
-    #[test]
-    fn ui_lint_a_shorter_list_keeps_a_visible_selection_without_undoing_a_scroll() {
-        use crate::{WindowHandle, WindowOptions, lint};
-
-        fn ask<R: Send + 'static>(w: &WindowHandle<Tracks>, f: impl FnOnce(&mut Tracks, &mut Cx<Tracks>) -> R + Send + 'static) -> R {
-            lint::drawn(w, move |cx| cx.update_main_view(f).unwrap())
-        }
-
-        struct Tracks {
-            list: ListModel,
-            height: f32,
-        }
-
-        impl View for Tracks {
-            type Message = ();
-
-            fn body(&mut self, cx: &mut Cx<Self>) -> Element {
-                let list = ColumnListView::new(cx, "tracks", &self.list, vec![Column::new("Name", 140.)], 26, |_: &Tracks, cell, g| cell.text(g, format!("Track {}", cell.row + 1)));
-                div().size_full().child(div().w_full().h(px(self.height)).child(list))
-            }
-        }
-
-        let _lint = lint::Lint::new();
-        let w = crate::open_window(WindowOptions::new("Tracks", 320., 480.), |_| Tracks { list: ListModel::new(false), height: 440. });
-        let resize = |height| {
-            ask(&w, move |v, cx| {
-                v.height = height;
-                cx.invalidate();
-            });
-            lint::settle(&w);
-        };
-        let visible = || {
-            ask(&w, |v, _| {
-                let view = v.list.rows_bounds();
-                let row = v.list.row_bounds(23);
-                row.top() >= view.top() - px(0.5) && row.bottom() <= view.bottom() + px(0.5)
-            })
-        };
-        for scale in [1., 1.25, 1.5, 1.75, 2.] {
-            ask(&w, move |_, cx| cx.set_headless_scale(scale));
-            resize(440.);
-            ask(&w, |v, cx| {
-                v.list.select_row(23);
-                v.list.reveal(cx, 23);
-                cx.invalidate();
-            });
-            assert!(visible(), "reveal at {scale}");
-            resize(238.);
-            assert!(visible(), "shorter list at {scale}");
-            // A hosted panel can shrink before its footer folds. The list
-            // has less than one row of space on that intermediate pass.
-            resize(26.);
-            resize(68.);
-            assert!(visible(), "after folding the footer at {scale}");
-            // A new layout clamps the offset to a fractional bottom.
-            // The next pass draws on the nearest whole device pixel.
-            resize(387.);
-            ask(&w, |v, cx| {
-                v.height = 302.;
-                let handle = v.list.scroll();
-                let at = handle.offset();
-                handle.set_offset(cx, point(at.x, at.y + px(0.003)));
-                cx.invalidate();
-            });
-            lint::settle(&w);
-            assert!(visible(), "after opening the footer at {scale}");
-            resize(26.);
-            resize(63.);
-            assert!(visible(), "after returning to the short layout at {scale}");
-            ask(&w, |v, cx| v.list.reveal(cx, 0));
-            assert!(!visible(), "browsing other rows at {scale}");
-            resize(146.);
-            resize(26.);
-            resize(68.);
-            assert!(!visible(), "preserve the user's scroll at {scale}");
-            assert_eq!(ask(&w, |v, _| v.list.selected_row()), Some(23));
-        }
-        w.close();
-    }
-}
+mod tests;

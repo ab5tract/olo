@@ -244,7 +244,7 @@ impl Page {
     /// `to_defaults`, or as they were when its window opened), and
     /// nothing else: only what the page shows, never a setting of
     /// another section's that isn't in sight. It's also how the page
-    /// asks whether that would change anything (at every drawing).
+    /// asks whether that would change anything (`would_reset`).
     pub fn reset(self, settings: &mut Settings, from: &Settings, to_defaults: bool) {
         match self {
             // (Its default layout is the computer's: the one Olo has from
@@ -297,6 +297,16 @@ impl Page {
             }
         }
     }
+
+    /// Whether `reset` would change a setting this app_server keeps: the
+    /// page's Defaults and Revert are there for that alone. (Asked at
+    /// every drawing.)
+    fn would_reset(self, settings: &Settings, from: &Settings, to_defaults: bool) -> bool {
+        let mut after = settings.clone();
+        self.reset(&mut after, from, to_defaults);
+        crate::keep_server_support(&mut after, settings);
+        after != *settings
+    }
 }
 
 /// Defaults and Revert can only replace the app rules the user can see.
@@ -318,6 +328,9 @@ fn restore_rules(to: &mut olo_protocol::TilingSettings, from: &olo_protocol::Til
     let show = |id: &str| otalk_enabled || !olo_xdg::experimental::is_otalk_id(id);
     visible(&mut to.floating_apps, &from.floating_apps, |id| show(id));
     visible(&mut to.app_workspaces, &from.app_workspaces, |rule| show(&rule.app_id));
+    if let Some(opacity) = &mut to.app_opacity {
+        visible(opacity, from.app_opacities(), |rule| show(&rule.app_id));
+    }
 }
 
 impl Panel {
@@ -437,7 +450,7 @@ impl Panel {
         const CAMERA: &[Section] = &[section("General", "camera", Page::Camera)];
         const TELEGRAM: &[Section] = &[section("Account", "integrations", Accounts(&["Telegram"])), section("Notifications", "notifications", Whole(Panel::Notifications))];
         const WEATHER: &[Section] = &[section("Assistant", "ai", Ai(&[ai::Part::Weather]))];
-        const VIEWER: &[Section] = &[section("Default Apps", "default-apps", Whole(Panel::DefaultApps)), section("AirPlay", "airplay", Whole(Panel::AirPlay))];
+        const VIEWER: &[Section] = &[section("Default Apps", "default-apps", Whole(Panel::DefaultApps)), section("AirPlay & Chromecast", "airplay", Whole(Panel::AirPlay))];
         const STYLED_EDIT: &[Section] =
             &[section("Saving", "save-document", Page::StyledEdit), section("Default Apps", "default-apps", Whole(Panel::DefaultApps)), section("Appearance", "appearance", Whole(Panel::Appearance))];
         const DOCTOR: &[Section] = &[section("Performance", "performance", Whole(Panel::Performance)), section("Power", "power", Whole(Panel::Power))];
@@ -447,7 +460,7 @@ impl Panel {
         const SCREENS: &[Section] = &[
             section("History", "agent-screens", Ai(&[ai::Part::Screens])),
             section("Coding Agents", "terminal", Page::Terminal(terminal::Page::Agents)),
-            section("AirPlay", "airplay", Whole(Panel::AirPlay)),
+            section("AirPlay & Chromecast", "airplay", Whole(Panel::AirPlay)),
         ];
         match self {
             Panel::Network => NETWORK,
@@ -558,7 +571,7 @@ impl Panel {
             "bt" => Some(Panel::Bluetooth),
             "airpods" | "airpod" | "headphones" => Some(Panel::AirPods),
             "iphone" | "messages" | "sms" | "codes" | "one-time-codes" | "blueferry" => Some(Panel::Phone),
-            "air-play" | "mirroring" | "screen-mirroring" | "apple-tv" | "tv" => Some(Panel::AirPlay),
+            "air-play" | "mirroring" | "screen-mirroring" | "apple-tv" | "tv" | "chromecast" | "google-cast" | "cast" => Some(Panel::AirPlay),
             "wifi" | "wi-fi" | "networks" => Some(Panel::Network),
             "rdp" | "remote" | "remote-access" | "screen-sharing" => Some(Panel::RemoteDesktop),
             "notification" | "dnd" | "do-not-disturb" => Some(Panel::Notifications),
@@ -651,7 +664,7 @@ impl Panel {
     pub fn title(self) -> &'static str {
         match self {
             Panel::Ai => "AI",
-            Panel::AirPlay => "AirPlay",
+            Panel::AirPlay => "AirPlay & Chromecast",
             Panel::AirPods => "AirPods",
             Panel::Appearance => "Appearance",
             Panel::Backgrounds => "Backgrounds",
@@ -817,11 +830,17 @@ impl Panel {
             Panel::Display => (1000, 300),
             Panel::Experimental => (420, 120),
             Panel::Integrations => (540, 344),
-            Panel::Keyboard => (580, 556),
+            // 104 points more than before the Hyper key, so the Shortcuts
+            // tab's list keeps its height: its three rows (98), the profile
+            // box's first row 2 points lower, and section headings as tall
+            // as their Reset link (4).
+            Panel::Keyboard => (580, 660),
             Panel::Language => (446, 222),
             Panel::Network => (504, 456),
             Panel::Notifications => (550, 260),
-            Panel::Performance => (performance::WIDTH as u32, 720),
+            // (728 for the Disks tab, whose section headings are as tall as
+            // their Reset link: `Ui::settings_section`.)
+            Panel::Performance => (performance::WIDTH as u32, 728),
             Panel::Phone => (500, 398),
             Panel::Power => (532, 200),
             Panel::ScreenSaver => (500, 400),
@@ -982,8 +1001,7 @@ impl Panel {
                 *p = olo_protocol::PowerSettings { lock_on_display_off: p.lock_on_display_off, lock_when_away_seconds: p.lock_when_away_seconds, ..from.power.clone() };
             }
             Panel::ScreenSaver => {
-                let saver = &mut settings.screen_saver;
-                *saver = olo_protocol::ScreenSaverSettings { lock: saver.lock, lock_minutes: saver.lock_minutes, ..from.screen_saver.clone() };
+                settings.screen_saver = from.screen_saver.clone();
                 settings.reconcile_saver_corners();
                 // Revert supplies only the actions this pane displaced.
                 // Leave any newer use from Hot Corners alone.
@@ -1190,9 +1208,7 @@ pub fn render(v: &mut PanelView, cx: &mut Cx<PanelView>) -> Element {
     if page.places_revert()
         && let State::Rex(st) = &mut v.state
     {
-        let mut probe = s.clone();
-        page.reset(&mut probe, &v.opened, false);
-        st.reverts = probe != s;
+        st.reverts = page.would_reset(&s, &v.opened, false);
     }
     let items = {
         let mut ui = Ui::new(cx, &s, &mut v.fields);
@@ -1213,7 +1229,7 @@ pub fn render(v: &mut PanelView, cx: &mut Cx<PanelView>) -> Element {
             (Page::Accounts(tabs), State::Integrations(st)) => integrations::ui_of(&mut ui, st, tabs),
             (Page::Ai(parts), _) => ai::ui_of(&mut ui, parts),
             (Page::Passwords, _) => security::passwords_ui(&mut ui),
-            (Page::Security(_), State::Security(st)) => security::ui(&mut ui, st, power.is_some_and(|p| p.policy.percent.is_some())),
+            (Page::Security(_), State::Security(st)) => security::ui(&mut ui, st, power),
             (Page::Whole(panel), state) => match (panel, state) {
                 (Panel::Appearance, _) => appearance::ui(&mut ui),
                 (Panel::Backgrounds, State::Backgrounds(st)) => workspaces::backgrounds_ui(&mut ui, st),
@@ -1293,11 +1309,6 @@ pub fn render(v: &mut PanelView, cx: &mut Cx<PanelView>) -> Element {
     {
         (defaults.keyboard.layout, defaults.keyboard.variant) = theirs;
     }
-    let differs = |from: &Settings, to_defaults: bool| {
-        let mut probe = s.clone();
-        page.reset(&mut probe, from, to_defaults);
-        probe != s
-    };
     // (While a shortcut's keys are typed, only Esc is the way out: they'd
     // throw the change away under the hand typing it.)
     let typing = matches!(&v.state, State::Keyboard(k) if k.shortcuts.recording());
@@ -1313,7 +1324,7 @@ pub fn render(v: &mut PanelView, cx: &mut Cx<PanelView>) -> Element {
     if let State::Keyboard(st) = &mut v.state {
         st.keep_opened_layout(&mut opened.keyboard, &s.keyboard);
     }
-    let (to_defaults, to_opened) = (differs(&defaults, true) && !typing && page.has_defaults(), differs(&opened, false) && !typing);
+    let (to_defaults, to_opened) = (page.would_reset(&s, &defaults, true) && !typing && page.has_defaults(), page.would_reset(&s, &opened, false) && !typing);
     let footer = div()
         .flex()
         .flex_row()
@@ -1382,9 +1393,12 @@ mod tests {
         let mut active = olo_protocol::TilingSettings { floating_apps: vec!["olo.mail".into(), id.into(), "olo.tracker".into()], ..Default::default() };
         active.set_app_workspace("olo.mail", Some(0));
         active.set_app_workspace(id, Some(1));
+        active.set_app_opacity(id, Some((96, 87)));
+        active.set_app_opacity("olo.mail", Some((100, 80)));
         let mut opened = active.clone();
         opened.floating_apps.remove(1);
         opened.set_app_workspace(id, Some(2));
+        opened.set_app_opacity(id, Some((90, 80)));
         let mut probe = active.clone();
         restore_rules(&mut probe, &opened, false);
         assert_eq!(probe, active);
@@ -1393,10 +1407,14 @@ mod tests {
         assert_eq!(active.floating_apps, [id]);
         assert_eq!(active.app_workspace(id), Some(1));
         assert_eq!(active.app_workspace("olo.mail"), None);
+        assert_eq!(active.app_opacity(id), (96, 87));
+        assert_eq!(active.app_opacities().len(), 1);
         restore_rules(&mut active, &opened, false);
         assert!(active.floating_apps.iter().any(|app| app == id));
         assert_eq!(active.app_workspace(id), Some(1));
         assert_eq!(active.app_workspace("olo.mail"), Some(0));
+        assert_eq!(active.app_opacity(id), (96, 87));
+        assert_eq!(active.app_opacity("olo.mail"), (100, 80));
         restore_rules(&mut active, &opened, true);
         assert_eq!(active, opened);
     }
@@ -1412,6 +1430,7 @@ mod tests {
         t.snap = !t.snap;
         t.edge_snap = Some(!t.edge_snap());
         t.app_workspaces.push(olo_protocol::AppWorkspace { app_id: "olo.mail".into(), workspace: 2 });
+        t.set_app_opacity("olo.mail", Some((100, 80)));
         let mut now = opened.clone();
         let defaults = Settings::default();
         Page::Whole(Panel::Windows).reset(&mut now, &defaults, true);
@@ -1476,8 +1495,6 @@ mod tests {
     #[test]
     fn defaults_and_revert_leave_the_screen_lock_and_manager_choices_in_security() {
         let mut settings = Settings::default();
-        settings.screen_saver.lock = true;
-        settings.screen_saver.lock_minutes = 30;
         settings.power.lock_on_display_off = false;
         settings.power.lock_when_away_seconds = 60;
         settings.security.never_lock_by_itself = Some(true);
@@ -1488,7 +1505,7 @@ mod tests {
         let security = settings.clone();
         for defaults in [true, false] {
             settings.security.passwords.clear_seconds = 300;
-            settings.screen_saver.run_minutes = 30;
+            settings.screen_saver.set_run_minutes(30);
             settings.power.wake_on_return = !security.power.wake_on_return;
             for page in [Page::Whole(Panel::ScreenSaver), Page::Whole(Panel::Power), Page::Passwords] {
                 page.reset(&mut settings, &Settings::default(), defaults);
@@ -1507,6 +1524,24 @@ mod tests {
         assert!(settings.security.passwords.unlock_with_screen);
         manager.reset(&mut settings, &security, false);
         assert!(settings == security, "Revert did not restore the manager's settings");
+    }
+
+    /// The saver's password lock is on two pages, and each one's Defaults
+    /// and Revert reach it. Screen Lock leaves the saver's start alone.
+    #[test]
+    fn both_pages_with_the_password_lock_reset_and_revert_it() {
+        let mut opened = Settings::default();
+        opened.screen_saver.lock = true;
+        opened.screen_saver.set_run_minutes(4);
+        opened.screen_saver.set_lock_delay(30);
+        for (page, start) in [(Page::Whole(Panel::ScreenSaver), Settings::default().screen_saver.run_minutes), (Page::Security(security::Tab::ScreenLock), 4)] {
+            let mut settings = opened.clone();
+            page.reset(&mut settings, &Settings::default(), true);
+            let saver = &settings.screen_saver;
+            assert_eq!((saver.lock, saver.lock_delay(), saver.run_minutes, saver.lock_minutes), (false, 0, start, start));
+            page.reset(&mut settings, &opened, false);
+            assert!(settings == opened, "Revert did not restore the password lock");
+        }
     }
 
     /// Defaults goes back to the computer's own layout, keeping the name of

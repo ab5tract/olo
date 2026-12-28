@@ -29,10 +29,10 @@ checked in so that a build needs neither tree-sitter's CLI nor Node):
   `ply` is a Polygon File Format mesh. Olo skips it.
 - `udev`: udev's rules.
 
-After changing a `grammar.js`: `tools/dev/grammars` (it runs
-`tree-sitter generate` in each, with the CLI of the `tree-sitter` crate's
-version, and keeps only what a build needs), then the crate's tests
-(`jato dev test -p olo-syntax`), which parse a sample of each with no error.
+After changing a `grammar.js`, run `tools/dev/grammars`. It runs
+`tree-sitter generate` with the CLI version that matches the `tree-sitter`
+crate and keeps only the files the build needs. Run
+`jato dev test -p olo-syntax` to check that each grammar parses its sample.
 `tools/dev/grammars parse NAME FILE` prints a file's tree.
 
 **Another's, as it publishes it:**

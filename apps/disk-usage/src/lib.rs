@@ -2144,7 +2144,6 @@ impl View for DiskUsage {
 
 /// Run the standalone DiskUsage application.
 pub fn run() {
-    olo_crash::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if instance::forward(APP_ID, &args) {
         return;

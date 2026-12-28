@@ -336,7 +336,7 @@ Every app shares the same Rust widget kit, keyboard profiles, light, dark, and n
 </tr>
 </table>
 
-Also included: **To-Do**, **Phone** (iPhone and Android over Bluetooth), **Telegram**, **Weather**, **Screenshot** and MP4 screen recording, **DiskBackup**, **Drive Setup**, **Disk Usage**, **OS Updates** (DNF5 and pacman), **Log Viewer**, **Speed Test**, **Kache**, **DeskCalc**, **Viewer**, **Notifications**, and 29 **Preferences** panels.
+Also included: **Browser**, **To-Do**, **Phone** (iPhone and Android over Bluetooth), **Telegram**, **Weather**, **Screenshot** and MP4 screen recording, **DiskBackup**, **Drive Setup**, **Disk Usage**, **OS Updates** (DNF5 and pacman), **Log Viewer**, **Speed Test**, **Kache**, **DeskCalc**, **Viewer**, **Notifications**, and 29 **Preferences** panels.
 
 ## User’s Guide
 

@@ -182,6 +182,46 @@ Enable OTalk lets the desktop show the pilot’s apps and menus. It applies to e
 
 ![OTalk starts off in Experimental](2026-12-27/171816-otalk-starts-off-in-experimental.png)
 
+### Preferences warns about sharing with older AirPlay receivers
+
+*13:32*
+
+Olo can now pair with AirPlay receivers from before AirPlay 2, play films on them and show a screen there. When you choose one, the panel warns that a screen shown on it is a few seconds behind and that others on the network could see what you send. Before, its status was Older AirPlay and it couldn’t be paired.
+
+![Preferences warns about sharing with older AirPlay receivers](2026-12-27/133204-preferences-warns-about-sharing-with-older-airpl.png)
+
+### Passwords: the buttons under an SSH key fit
+
+*13:08*
+
+Before on the left, after on the right, at the size the window first opens at. New, Import… and Show shared the width under the key equally, and Show was cut at the edge of the form. Each is now as wide as its label needs, with an equal share of what is left, and the last one ends with the field’s −. Where they don’t fit under the value, the row starts under the label.
+
+![Passwords: the buttons under an SSH key fit](2026-12-27/130853-passwords-the-buttons-under-an-ssh-key-fit.png)
+
+### Two StyledEdit windows at different opacities
+
+*12:54*
+
+Reading room.txt is active at 90% opacity. At 60%, Library hours.txt lets the wallpaper and the Notifications panel show through.
+
+![Two StyledEdit windows at different opacities](2026-12-27/125405-two-stylededit-windows-at-different-opacities.png)
+
+### Window opacity in App Rules
+
+*12:54*
+
+Select an app and set one percentage for its active window and another for the rest. Both start at 100%. Full-screen windows and captures of a single window ignore the setting.
+
+![Window opacity in App Rules](2026-12-27/125404-window-opacity-in-app-rules.png)
+
+### App Rules before window opacity
+
+*12:54*
+
+App Rules could keep an app’s windows floating or open them on a chosen workspace. It had no control for opacity.
+
+![App Rules before window opacity](2026-12-27/125404-app-rules-before-window-opacity.png)
+
 ### Undo takes Counter back to one
 
 *12:48*
@@ -197,6 +237,22 @@ The Edit menu shows which commands the app can run. Redo can now restore the sec
 The app already knew how to subtract one. The Edit menu had no way to ask it.
 
 ![Counter kept Undo dimmed after two clicks](2026-12-27/124805-counter-kept-undo-dimmed-after-two-clicks.png)
+
+### Security: choose how many touches type a security key’s code
+
+*12:44*
+
+A security key can type its code after one touch, two or three in a row, or never. It was three touches or never. The note above the menu says what a touch of a key that is set up does, and the note below it says where the key types. One touch adds a warning, as an accidental touch then types the code too.
+
+![Security: choose how many touches type a security key’s code](2026-12-27/124421-security-choose-how-many-touches-type-a-security.png)
+
+### The desktop's grid takes a folded Deskbar's column
+
+*12:26*
+
+With Deskbar folded away, the icons start at the screen's edge, and Snap to Grid and Clean Up use the column Deskbar keeps free while it's open. The columns are the same either way, so snapped icons stay in line. An icon you placed in that column can be under Deskbar when it opens, and Clean Up brings it out.
+
+![The desktop's grid takes a folded Deskbar's column](2026-12-27/122627-the-desktop-s-grid-takes-a-folded-deskbar-s-colu.png)
 
 ### Willow keeps its first ring
 
@@ -406,6 +462,14 @@ OTalk reopened the columns for Island and Harbor, but Back was disabled. Opening
 
 ![Tracker forgot how it reached Harbor](2026-12-27/101546-tracker-forgot-how-it-reached-harbor.png)
 
+### Snap to Grid and Clean Up on the desktop
+
+*09:57*
+
+Turn on Snap to Grid in the desktop menu to drop icons in the nearest free cells. Clean Up moves icons you placed to nearby cells. A group can spread out at an edge or around other icons. Hold Shift as you open the menu for Clean Up All, which puts every icon back on the grid: the disks and Home, then folders, then files, by name.
+
+![Snap to Grid and Clean Up on the desktop](2026-12-27/095752-snap-to-grid-and-clean-up-on-the-desktop.png)
+
 ### Reopen the same file selection in OTalk Tracker
 
 *09:16*
@@ -446,6 +510,22 @@ A toaster catches Sam as he splashes in a bowl. His extra life puts him back on 
 
 ![Sam lands on his paws in Sunset Run](2026-12-27/074646-sam-lands-on-his-paws-in-sunset-run.png)
 
+### Bluetooth: where the AirPods setting is
+
+*07:37*
+
+While paired AirPods are in the list, a second note under “Pause music when you take your headphones off” says that AirPods have this setting in Preferences ▸ AirPods.
+
+![Bluetooth: where the AirPods setting is](2026-12-27/073753-bluetooth-where-the-airpods-setting-is.png)
+
+### Permission: which devices a program will control, in your language
+
+*07:37*
+
+A program that asks to control the computer was described in English in every language, and the dialog said it could type even when it had asked for the pointer alone (left, in a German desktop). The question now names the devices the program asked for, in all 13 languages, and says how to stop it: click the sharing icon in Deskbar and choose Stop Remote Control. The dialog for choosing a screen or window names them too.
+
+![Permission: which devices a program will control, in your language](2026-12-27/073753-permission-which-devices-a-program-will-control-.png)
+
 ### Read a graph in a small Activity window
 
 *06:54*
@@ -485,6 +565,30 @@ The Collector marks entries from an older save as unverified. Select a name to s
 In a short otalk window, the toolbar can move trailing commands into More. The menu keeps their full names, checkmarks and disabled states.
 
 ![Keep toolbar commands within reach](2026-12-27/040039-keep-toolbar-commands-within-reach.png)
+
+### Window text with the kit’s stroke weight and contrast
+
+*03:33*
+
+At the same 4× magnification, the display dimensions and the tab title now have the stroke weight and edge contrast of the kit’s own small text. In StyledEdit’s menu, LCD rendering now thickens upright strokes and crossbars equally.
+
+![Window text with the kit’s stroke weight and contrast](2026-12-27/033353-window-text-with-the-kit-s-stroke-weight-and-con.png)
+
+### Window text before the change
+
+*03:29*
+
+At 1×, the display badge and tab title used plain coverage for letter edges. In the menu below the tab, LCD rendering added only a third as much weight to upright strokes as to crossbars. This view enlarges each pixel four times.
+
+![Window text before the change](2026-12-27/032935-window-text-before-the-change.png)
+
+### Screen Saver: the password lock counts from its start
+
+*01:25*
+
+Before (left) and after (right). The password lock was only in Security ▸ Screen Lock, where it counted whole minutes from the last input. It is in Screen Saver ▸ Fade now as well. On both pages the slider sets when the screen locks after the screen saver starts: immediately, 5 seconds later, or up to 3 hours later. The line under it says how long the computer goes unused before it locks, or that the displays turn off first. Run module is now called Start after.
+
+![Screen Saver: the password lock counts from its start](2026-12-27/012524-screen-saver-the-password-lock-counts-from-its-s.png)
 
 ### Count birds by species in Fieldbook
 
@@ -539,6 +643,18 @@ Set the number of servings beside Lemon couscous. Pantry updates the ingredient 
 *19:22* — A bowl restores half a heart. When Sam has all three, he can still splash with his front paws and leave the water for later.
 
 ![Sam splashes in Biscuit Bay](2026-12-26/192245-sam-splashes-in-biscuit-bay.png)
+
+### AirPlay & Chromecast: a Chromecast in the same menus
+
+*18:57* — Preferences ▸ AirPlay & Chromecast. A Chromecast is listed beside the AirPlay receivers and added without a code. A window is then shown on it from Show on TV, and a film plays on it from Play On, with Pause and Stop in Deskbar's tray. While one is chosen, Preferences says to use it only on a network you trust, because a Chromecast has no pairing to prove which device answers.
+
+![AirPlay & Chromecast: a Chromecast in the same menus](2026-12-26/185701-airplay-chromecast-a-chromecast-in-the-same-menu.png)
+
+### Screenshot says why it can't record
+
+*16:54* — Record Active Window with no other window active used to record the whole screen, and choosing Record Screen ended a recording that had begun since the menu was opened. Screenshot now says why it can't record and leaves the other recording going.
+
+![Screenshot says why it can't record](2026-12-26/165437-screenshot-says-why-it-can-t-record.png)
 
 ### Review the grouping change in Hours
 
@@ -606,6 +722,12 @@ Set the number of servings beside Lemon couscous. Pantry updates the ingredient 
 
 ![Quiz shows the count above the full progress bar](2026-12-26/160849-quiz-shows-the-count-above-the-full-progress-bar.png)
 
+### Bluetooth: pause music when headphones come off
+
+*14:45* — Preferences ▸ Bluetooth has a check box under the device list for headphones with a wear sensor. While it is on, app_server registers a player with BlueZ that says whether music plays, so the headphones pause it when taken off and play it again when put back on.
+
+![Bluetooth: pause music when headphones come off](2026-12-26/144553-bluetooth-pause-music-when-headphones-come-off.png)
+
 ### Crumpet in Viewer
 
 *14:17* — Viewer and Quick Look use the same colors for Crumpet declarations, capabilities, numbers and function calls as StyledEdit.
@@ -654,6 +776,12 @@ Set the number of servings beside Lemon couscous. Pantry updates the ingredient 
 
 ![Ask for a Change from Deskbar](2026-12-26/133756-ask-for-a-change-from-deskbar.png)
 
+### Keyboard: a Hyper key
+
+*13:33* — Preferences ▸ Keyboard ▸ Shortcuts can make one key the Hyper key: Caps Lock, the right Command, Option or Control key, or the Menu key. Held, it is ⌃⌥⌘ pressed together, or ⌃⌥⇧⌘ with its Shift box ticked. A shortcut that uses all of its modifiers is written with ✦, so “Focus the window to the left” reads ✦H. The same mark is in menus, on the shortcuts sheet, and in the notice that a window has captured the keyboard. A tap of Caps Lock or the Menu key alone can type Escape or the key itself. No key is the Hyper key until someone chooses one.
+
+![Keyboard: a Hyper key](2026-12-26/133332-keyboard-a-hyper-key.png)
+
 ### Try a new otalk app beside the agent
 
 *12:23* — New App keeps the last working preview while the agent fixes a failing check. Here the example counts booklets in fives. Create App installs the reviewed submission.
@@ -665,6 +793,24 @@ Set the number of servings beside Lemon couscous. Pantry updates the ingredient 
 *12:23* — Ask for a Change shows project totals from sample entries. Accept checks that the reply still matches the draft on screen.
 
 ![Review an Hours change beside its Rex terminal](2026-12-26/122359-review-an-hours-change-beside-its-rex-terminal.png)
+
+### The lock screen asks for a code too
+
+*11:52* — On a computer whose login also asks for a verification code, the lock screen took the password alone and couldn’t be unlocked. It now asks each question in the same field, with the question under it. Escape goes back to the password. The lock and login screens also keep a password typed while the last one is checked.
+
+![The lock screen asks for a code too](2026-12-26/115252-the-lock-screen-asks-for-a-code-too.png)
+
+### Olo Rescue: End keeps to the process you chose
+
+*11:31* — Above, before: the chosen process had quit by itself, the row below it was chosen in its place, and End would have ended that one. Now nothing is chosen once a process has quit, and End and Force End are dimmed. If it quits as End is clicked, Rescue says that it has already quit.
+
+![Olo Rescue: End keeps to the process you chose](2026-12-26/113110-olo-rescue-end-keeps-to-the-process-you-chose.png)
+
+### AirPlay: an older receiver is called one
+
+*11:28* — Preferences ▸ AirPlay. Before on the left: Pair… on a receiver from before AirPlay 2 could only fail, and the reason ran off the window's edge. Now its status says Older AirPlay, selecting it says that Olo can't send to it, and there is no Pair… button (middle). When another receiver doesn't answer, the whole message shows in red (right), and a long one goes on to a second line.
+
+![AirPlay: an older receiver is called one](2026-12-26/112836-airplay-an-older-receiver-is-called-one.png)
 
 ### Review an otalk app before creating it
 
@@ -707,6 +853,18 @@ Set the number of servings beside Lemon couscous. Pantry updates the ingredient 
 *06:56* — The earlier message pushed the bottom border out of view at 320 × 176 points.
 
 ![The draft warning at the smallest window size](2026-12-26/065634-the-draft-warning-at-the-smallest-window-size.png)
+
+### Passwords: an item changed elsewhere while you edit it
+
+*06:53* — When a browser or another app changes the item you are editing, your draft stays and takes in what it can. If both sides changed the same value, the form asks which to keep, on the left. Show reveals both passwords, in the middle. On the right the item was deleted elsewhere: Save became Add, which makes a new item from the draft.
+
+![Passwords: an item changed elsewhere while you edit it](2026-12-26/065359-passwords-an-item-changed-elsewhere-while-you-ed.png)
+
+### Deskbar: drag running apps into another order
+
+*06:27* — Drag a running app along Deskbar to change its place, in a corner column or in a row. A blue line shows where it will go, and Escape puts it back. Dragged 24 points past Deskbar's edge, it is a link to its program as before.
+
+![Deskbar: drag running apps into another order](2026-12-26/062732-deskbar-drag-running-apps-into-another-order.png)
 
 ### Hours keeps the week total in view
 
@@ -767,6 +925,26 @@ Set the number of servings beside Lemon couscous. Pantry updates the ingredient 
 *00:53* — The otalk Data Inspector shows which fields Billing can read. Changing the 120 minutes moves the end time. The project stays read only and the note stays private.
 
 ![How Billing reads an Hours entry](2026-12-26/005348-how-billing-reads-an-hours-entry.png)
+
+### Olo asks before an app takes the keyboard
+
+*00:10* — A virtual machine or a remote desktop viewer can ask for every key pressed in its window. Olo asks once each time the app runs, and Return refuses. Release keyboard capture and Olo Rescue still work while the app has the keyboard. Both now have a row in Preferences ▸ Keyboard ▸ Shortcuts, where Olo Rescue's keys can't be changed.
+
+![Olo asks before an app takes the keyboard](2026-12-26/001021-olo-asks-before-an-app-takes-the-keyboard.png)
+
+## 2026-12-25
+
+### The login screen says why it refused
+
+*23:44* — Before on the left, now on the right. Above, the right password for an expired account: it was called incorrect and the panel shook, and now it says Can’t sign in with the system's reason under it. Below, the login screen as it comes back after a session that couldn't start: it said nothing, and now it says so with the cause. The reason stays until the person types, and the card grows downwards for a long one. An account locked after too many wrong passwords says Can’t sign in too, with the minutes left. The lock screen says Can’t unlock the same way.
+
+![The login screen says why it refused](2026-12-25/234435-the-login-screen-says-why-it-refused.png)
+
+### Passwords: the item you press opens in a narrow window
+
+*22:55* — Before on the left, after on the right. In a window that shows one pane at a time, pressing the item already selected now opens it, after Back too. A new password’s Show can be pressed from the first character, and New and Show end where the field’s row does. An SSH public key wraps beside the scroll bar with none of its characters cut.
+
+![Passwords: the item you press opens in a narrow window](2026-12-25/225530-passwords-the-item-you-press-opens-in-a-narrow-w.png)
 
 ## 2026-12-24
 

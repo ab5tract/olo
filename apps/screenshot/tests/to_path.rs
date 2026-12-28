@@ -65,6 +65,7 @@ fn a_picture_sent_to_a_path_goes_there_and_nowhere_else() {
             .env("TSESSION_DIR", dir)
             .env("TSESSION_TREE_ONLY", "1")
             .env("OLO_LANGUAGE", "en")
+            .env("TSESSION_PROFILE", "debug")
             .env("CARGO_TARGET_DIR", &target)
             .envs(own.clone())
             .env("OLO_POOL_PORT", "0")

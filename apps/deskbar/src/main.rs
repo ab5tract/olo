@@ -49,6 +49,8 @@ mod bluetooth;
 #[cfg(test)]
 mod bluetooth_test;
 mod coming;
+#[cfg(test)]
+mod drag_test;
 mod ending;
 mod glances;
 mod home;
@@ -152,9 +154,12 @@ const PLATE: f32 = 3.0;
 /// Below the well, before the applications (on the 2-point grid, so
 /// the rows below land on pixels at 1.5×).
 const TRAY_FOOT: f32 = 4.0;
-/// How far a press on an application moves before it's a drag (a link
-/// to the program, dragged out).
+/// How far a press on an application moves before it's a drag (to
+/// another place in its list, or out as a link to its program).
 const DRAG_START: f32 = 6.0;
+/// How far past the bar's edge a held application goes before it leaves
+/// as a link: a drag to the end of the list often overshoots the bar.
+const DRAG_OUT: f32 = ROW_H;
 /// Between the tray's well and its first and last rows of icons, over
 /// what each icon's place gives it: a count's pill, which stands a
 /// little proud of its glyph's corner, came to a device pixel of the
@@ -692,7 +697,7 @@ impl Launchers {
             return None;
         }
         let found = self.entries.entry(app.to_owned()).or_insert_with(|| desktop_entry::find_among_with_otalk(&self.installed.entries, app, self.otalk.is_some()).cloned()).clone();
-        if found.is_none() && !app.is_empty() && !self.scanning && self.scanned_at.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+        if found.is_none() && !app.is_empty() && !self.scanning && self.scanned_at.is_some_and(|t| t.elapsed().as_secs() >= 10) {
             self.rescan(olo_kit::proxy());
         }
         found
@@ -1152,10 +1157,77 @@ fn now_secs() -> u64 {
 }
 
 impl Deskbar {
+    /// Deskbar as it starts, with nothing heard from app_server yet.
+    fn new(order: Vec<String>, spot: Spot, glances: glances::Glances, home: home::Home, tray_host: sni::Host) -> Self {
+        Deskbar {
+            drawing_for: None,
+            outputs: Vec::new(),
+            windows: Vec::new(),
+            maps: HashMap::new(),
+            order,
+            gone: HashMap::new(),
+            workspace: (0, 1),
+            showing: Vec::new(),
+            status: status::Status::default(),
+            power_policy: Default::default(),
+            seat: false,
+            caffeinated: false,
+            caffeinated_until: None,
+            caffeinated_lid: false,
+            clock: Default::default(),
+            menu_icons: true,
+            launchers: Launchers::default(),
+            appimages: None,
+            home,
+            asked_process: Default::default(),
+            last_focused: None,
+            recent: authoring::Recent::default(),
+            tiling: Default::default(),
+            menu_output: None,
+            menu_workspace: None,
+            keys: KeyboardProfile::default(),
+            unread_dots: true,
+            folded: false,
+            spot,
+            over_tray: HashMap::new(),
+            others_collapsed: false,
+            apps: Vec::new(),
+            placement: Placement::default(),
+            running_group: false,
+            others_shown: Default::default(),
+            approval: approve::Status::default(),
+            approval_notes: None,
+            bluetooth_asks: Default::default(),
+            bluetooth_notes: None,
+            arrangement: (None, None),
+            notes_seen: None,
+            shaking: HashMap::new(),
+            tray_apps: Vec::new(),
+            tray_host,
+            badges: Vec::new(),
+            tray_pictures: HashMap::new(),
+            live: widgets::Live::new(),
+            glances,
+            pool_notes: None,
+            portal_notes: None,
+            portal_told: None,
+            sources: Default::default(),
+        }
+    }
+
     /// Whether Deskbar may ask the system to restart, shut down or sleep
     /// the computer: on its own session alone.
     fn may_power(&self) -> bool {
         self.seat && !on_an_agents_screen()
+    }
+
+    /// Whether Deskbar offers this application, Preferences panel or
+    /// change to the order of applications (`BarView::command`).
+    fn offers(&self, command: &str) -> bool {
+        match command.strip_prefix("place-app:") {
+            Some(rest) => self.placing(rest).is_some(),
+            None => self.launchers.offers(command),
+        }
     }
 
     /// Who opens files dropped on the team `key`: the app itself.
@@ -1317,6 +1389,33 @@ impl Deskbar {
     /// Keep each app in launch order as its windows open and close.
     fn place(&self, key: &str) -> usize {
         self.order.iter().position(|k| k == key).unwrap_or(usize::MAX)
+    }
+
+    /// Puts the application `team` just before `beside` in the list, or
+    /// just after it. There is one order for every workspace and display.
+    fn move_app(&mut self, team: &str, beside: &str, after: bool) {
+        if team == beside || !self.order.iter().any(|k| k == beside) {
+            return;
+        }
+        let Some(from) = self.order.iter().position(|k| k == team) else { return };
+        let key = self.order.remove(from);
+        let at = self.place(beside) + usize::from(after);
+        self.order.insert(at, key);
+    }
+
+    /// What `place-app:APP:BEFORE` names: the application to move, and the
+    /// one it goes before (None, for an empty BEFORE: the end). An
+    /// application with no id is listed as "pid:N", so each colon is tried,
+    /// and what can be read two ways names nothing. Nor does one that has
+    /// quit, though it keeps its place in the order a while.
+    fn placing(&self, rest: &str) -> Option<(String, Option<String>)> {
+        let listed = |k: &str| !self.gone.contains_key(k) && self.order.iter().any(|o| o == k);
+        let mut ways = rest.match_indices(':').filter_map(|(i, _)| {
+            let (app, before) = (&rest[..i], &rest[i + 1..]);
+            (listed(app) && (before.is_empty() || listed(before))).then(|| (app.to_owned(), (!before.is_empty()).then(|| before.to_owned())))
+        });
+        let way = ways.next();
+        way.filter(|_| ways.next().is_none())
     }
 
     /// The applications that run on with no windows, each given its place
@@ -1600,7 +1699,7 @@ impl Deskbar {
         let mut m = Menu::new("Workspaces");
         for i in 0..count {
             m = m.item(self.workspace_name(display, i), format!("workspace:{i}")).checked(i == current);
-            if let Some(keys) = shortcuts::working_keys(&format!("workspace-{}", i + 1), &self.keys).first().map(|c| c.label(self.keys.platform)) {
+            if let Some(keys) = shortcuts::working_keys(&format!("workspace-{}", i + 1), &self.keys).first().map(|c| c.label_in(&self.keys)) {
                 m = m.keys(keys);
             }
         }
@@ -1646,7 +1745,7 @@ impl Deskbar {
         // Live on a television, though the display shows another (Ben,
         // 2026-11-12: "a specific workspace … by right clicking the …
         // workspace").
-        m = m.submenu(Menu::airplay("Show on AirPlay", &self.status.airplay_paired, &format!("ws-airplay:{ws}:")));
+        m = m.submenu(Menu::airplay("Show on TV", &self.status.airplay_paired, &format!("ws-airplay:{ws}:")));
         m = m.separator().item("Close All", format!("ws-close:{ws}")).enabled(any);
         m.separator().settings_item("workspaces", "pref:workspaces")
     }
@@ -1655,7 +1754,7 @@ impl Deskbar {
     /// (`heading_menu`); false if it isn't one. `drawn` are the windows
     /// on the workspace when the menu opened: Show All, Hide All, Close
     /// All and Agent Screen take those of them still open, and no window
-    /// that came to the workspace since. Move All and Show on AirPlay
+    /// that came to the workspace since. Move All and Show on TV
     /// are the workspace's own, whatever is on it.
     fn heading_command(&mut self, display: Option<&str>, cmd: &str, drawn: &[u64]) -> bool {
         if let Some((ws, chosen)) = cmd.strip_prefix("ws-airplay:").and_then(|r| r.split_once(':')) {
@@ -1771,9 +1870,9 @@ impl Deskbar {
         // right clicking the … deskbar row"): its window, or one of them.
         let paired = &self.status.airplay_paired;
         m = match &team.windows[..] {
-            [_] => m.submenu(Menu::airplay("Show on AirPlay", paired, "")),
+            [_] => m.submenu(Menu::airplay("Show on TV", paired, "")),
             windows => {
-                let mut each = Menu::new("Show on AirPlay");
+                let mut each = Menu::new("Show on TV");
                 for w in windows {
                     let title = if w.title.is_empty() { team.name.clone() } else { w.title.chars().take(60).collect() };
                     each = each.submenu(Menu::airplay(&title, paired, &format!("airplay-win:{}:", w.id)));
@@ -1950,6 +2049,15 @@ impl Deskbar {
 
     fn run_command(&mut self, cmd: &str) {
         match cmd.split_once(':') {
+            // An application's place in the list, asked for by an agent
+            // ("APP:BEFORE"): what dragging its row does.
+            Some(("place-app", rest)) => {
+                if let Some((app, before)) = self.placing(rest)
+                    && let Some(beside) = before.clone().or_else(|| self.order.last().cloned())
+                {
+                    self.move_app(&app, &beside, before.is_none());
+                }
+            }
             // An inbox's card put under, the next (or the one before) on top.
             Some((direction @ ("inbox-prev" | "inbox-next"), id)) => {
                 // (Drawn on the layer over the bar, as readings are.)
@@ -2032,7 +2140,7 @@ impl Deskbar {
                     olo_system::network::open_portal(p);
                 }
             }
-            // An agent screen shown on an AirPlay receiver (its tray item's
+            // An agent screen shown on a receiver (its tray item's
             // menu).
             Some(("screen-airplay", rest)) => {
                 if let Some((name, chosen)) = rest.split_once(':') {
@@ -2070,7 +2178,7 @@ impl Deskbar {
             // stays locked), or its panel opens.
             Some(("remote-desktop", "disconnect")) => spawn("olo-remote-desktop --disconnect"),
             Some(("remote-desktop", "preferences")) => spawn("olo-preferences remote-desktop"),
-            // A film on an AirPlay receiver: its play is told (a process
+            // A film on a receiver: its play is told (a process
             // of olo-airplay's, by its number), or every one.
             Some(("airplay", told)) => match told.split_once(':') {
                 Some((verb @ ("stop" | "pause" | "resume"), "all")) => spawn(&format!("olo-airplay {verb}")),
@@ -2400,7 +2508,7 @@ impl Deskbar {
             }
             return;
         }
-        // Show on AirPlay: the team's one window, or the one chosen.
+        // Show on TV: the team's one window, or the one chosen.
         let (window, airplay) = match cmd.strip_prefix("airplay-win:").and_then(|r| r.split_once(':')) {
             Some((id, rest)) => (id.parse::<u64>().ok(), olo_protocol::airplay::menu_command(rest)),
             None => (ids.first().copied().filter(|_| drawn.len() == 1), olo_protocol::airplay::menu_command(cmd)),
@@ -2410,7 +2518,7 @@ impl Deskbar {
                 if let Some(w) = window.and_then(|id| self.windows.iter().find(|w| w.id == id)) {
                     let what = olo_protocol::airplay::Shown::Window { id: w.id, title: w.title.clone() };
                     if let Err(e) = olo_protocol::airplay::show_on(receiver, &what) {
-                        tracing::warn!("couldn't show the window on AirPlay: {e}");
+                        tracing::warn!("couldn't show the window on the receiver: {e}");
                     }
                 }
                 return;
@@ -2515,6 +2623,9 @@ impl Deskbar {
                 if let Some(note) = self.approval.update(p.auto_approve_until, p.auto_approve_rejected) {
                     let notes = self.approval_notes.get_or_insert_with(|| olo_kit::notify::Notifier::with_events("Olo", "olo-deskbar", |_| {}));
                     notes.show(None, note);
+                }
+                if p.locked {
+                    return Taken::Locked;
                 }
             }
             Msg::Settings(s) => {
@@ -2739,6 +2850,8 @@ enum Taken {
     Map(String),
     /// Every bar drawn again.
     Changed,
+    /// The screen locked. Each bar must cancel its drag.
+    Locked,
     /// The displays changed: a bar on each, each drawn again.
     Displays,
     /// Settings the app itself acts on: the clock shows seconds now or
@@ -2867,7 +2980,7 @@ fn add_keys(menu: &mut Menu, profile: &KeyboardProfile) {
                     c => c.strip_prefix("arrange:").unwrap_or(c),
                 };
                 if let Some(info) = shortcuts::by_id(id) {
-                    a.keys = shortcuts::working_keys(info.id, profile).first().map(|c| c.label(profile.platform).into());
+                    a.keys = shortcuts::working_keys(info.id, profile).first().map(|c| c.label_in(profile).into());
                 }
             }
             MenuItem::Submenu(m) => add_keys(m, profile),
@@ -2954,7 +3067,7 @@ fn backup_menu(clock: &olo_protocol::ClockSettings) -> Menu {
     let when = |t: i64| {
         let at = status::time_of_day(t.max(0) as u64, clock);
         match status::local_day(now) - status::local_day(t) {
-            0 => format!("at {at}"),
+            0 => olo_kit::tr!("at {}", at),
             1 => olo_kit::tr!("yesterday at {}", at),
             -1 => olo_kit::tr!("tomorrow at {}", at),
             d if d > 0 => olo_kit::words::count(d as u64, "1 day ago", "{n} days ago"),
@@ -3020,7 +3133,7 @@ fn backup_menu(clock: &olo_protocol::ClockSettings) -> Menu {
         _ => said.push(olo_kit::words::tr("Not backed up yet").into()),
     }
     if let Some(n) = st.next.filter(|_| st.doing == Doing::Idle) {
-        said.push(format!("Next {}", when(n)));
+        said.push(olo_kit::tr!("Next {}", when(n)));
     }
     let mut m = Menu::new("DiskBackup");
     for line in said {
@@ -3029,10 +3142,10 @@ fn backup_menu(clock: &olo_protocol::ClockSettings) -> Menu {
     let busy = matches!(st.doing, Doing::BackingUp | Doing::Pruning | Doing::Validating | Doing::Deleting { .. });
     m = m.separator();
     let stop = match st.doing {
-        Doing::Pruning => "Stop Tidying",
-        Doing::Validating => "Stop Validating",
-        Doing::Deleting { .. } => "Stop Deleting",
-        _ => "Stop Backing Up",
+        Doing::Pruning => olo_kit::en!("Stop Tidying"),
+        Doing::Validating => olo_kit::en!("Stop Validating"),
+        Doing::Deleting { .. } => olo_kit::en!("Stop Deleting"),
+        _ => olo_kit::en!("Stop Backing Up"),
     };
     m = if busy { m.item(stop, "backup:stop") } else { m.item("Back Up Now", "backup:now").enabled(st.pid != 0 && s.enabled) };
     m = if s.enabled { m.item("Pause Backups", "backup:enabled=off") } else { m.item("Resume Backups", "backup:enabled=on") };
@@ -3041,12 +3154,11 @@ fn backup_menu(clock: &olo_protocol::ClockSettings) -> Menu {
 
 /// What a play is, in a line: "A film.mp4 on Front Room".
 fn play_said(p: &olo_protocol::airplay::Playing) -> String {
-    let doing = match p.state.as_str() {
-        "paused" => " (paused)",
-        "loading" => " (loading)",
-        _ => "",
-    };
-    format!("{} on {}{doing}", p.title, p.receiver)
+    match p.state.as_str() {
+        "paused" => olo_kit::tr!("{} on {} (paused)", p.title, p.receiver),
+        "loading" => olo_kit::tr!("{} on {} (loading)", p.title, p.receiver),
+        _ => olo_kit::tr!("{} on {}", p.title, p.receiver),
+    }
 }
 
 /// Whether a play is going on (a film playing, a screen showing), and
@@ -3055,10 +3167,10 @@ fn play_going(p: &olo_protocol::airplay::Playing) -> bool {
     p.state == "playing" || p.state == "showing"
 }
 
-/// The films playing on AirPlay receivers: each with Pause (or Resume)
-/// and Stop.
+/// What plays or shows on AirPlay receivers and Chromecasts: each with
+/// Pause (or Resume) and Stop.
 fn airplay_menu(plays: &[olo_protocol::airplay::Playing]) -> Menu {
-    let mut m = Menu::new("AirPlay");
+    let mut m = Menu::new("AirPlay & Chromecast");
     for (i, p) in plays.iter().enumerate() {
         if i > 0 {
             m = m.separator();
@@ -3073,14 +3185,14 @@ fn airplay_menu(plays: &[olo_protocol::airplay::Playing]) -> Menu {
     m.separator().settings_item("airplay", "pref:airplay")
 }
 
-/// The agent screens' menu (right click): watch them, or show one on an
-/// AirPlay receiver.
+/// The agent screens' menu (right click): watch them, or show one on a
+/// television.
 fn screens_menu(screens: &[olo_kit::moving::RunningScreen], paired: &[olo_protocol::airplay::Paired]) -> Menu {
     let m = Menu::new("Agent Screens").item(if screens.len() == 1 { "Watch Agent Screen" } else { "Watch Agent Screens" }, "run:olo-screen watch").separator();
     match screens {
-        [one] => m.submenu(Menu::airplay("Show on AirPlay", paired, &format!("screen-airplay:{}:", one.name))),
+        [one] => m.submenu(Menu::airplay("Show on TV", paired, &format!("screen-airplay:{}:", one.name))),
         many => {
-            let mut each = Menu::new("Show on AirPlay");
+            let mut each = Menu::new("Show on TV");
             for s in many {
                 each = each.submenu(Menu::airplay(&s.label, paired, &format!("screen-airplay:{}:", s.name)));
             }
@@ -3107,7 +3219,7 @@ fn sharing_menu(shares: &[olo_protocol::sharing::Share]) -> Menu {
             m = m.separator();
         }
         // (A program controlling the computer: the RemoteDesktop portal.)
-        let stop = if s.control.is_empty() { "Stop Sharing" } else { "Stop Remote Control" };
+        let stop = if s.control.is_empty() { olo_kit::en!("Stop Sharing") } else { olo_kit::en!("Stop Remote Control") };
         m = m.item(olo_protocol::SharingState::said(s), "").enabled(false).item(stop, format!("share:{}", s.session));
     }
     if shares.len() > 1 {
@@ -3451,8 +3563,10 @@ fn open_bar(model: Model, output: Option<String>) -> WindowHandle<BarView> {
             lookup: None,
             otalk_menu: None,
             press: None,
+            app_click: None,
+            app_rows: Vec::new(),
             pager_press: None,
-            pager_focus: olo_kit::FocusHandle::new(),
+            drag_focus: olo_kit::FocusHandle::new(),
             inbox_press: None,
             picture_press: None,
             picture_found: None,
@@ -3475,13 +3589,73 @@ fn row_zone(spot: Spot) -> i32 {
     if spot.is_row() { BAR_ROW as i32 } else { 0 }
 }
 
-/// A press on an application that may become a drag out of it.
+/// A press on an application that may become a drag: to another place in
+/// its list, or out of the bar as a link to its program.
 #[derive(Clone)]
 struct Press {
     at: Point<Pixels>,
+    /// Its row (`AppRow::key`).
+    key: String,
     team: String,
     icon: String,
     name: String,
+    /// Where the pointer is, once it has moved far enough to be a drag.
+    now: Option<Point<Pixels>>,
+    /// It was taken out of the bar and has no program to link to.
+    no_link: bool,
+}
+
+/// An application's row or button, as last drawn.
+struct AppRow {
+    key: String,
+    team: String,
+    /// The display and workspace it is listed under (no workspace: in
+    /// Background). A drag stays among these.
+    group: (Option<String>, Option<u32>),
+    bounds: Bounds<Pixels>,
+}
+
+/// Where a dragged application would go: before `beside`, or after it,
+/// and the line that shows it.
+#[derive(Debug, PartialEq)]
+struct AppDrop {
+    beside: String,
+    after: bool,
+    /// Its own place among the rows shown. (In the order they share, other
+    /// workspaces' applications may lie between it and `beside`.)
+    own: bool,
+    line: Bounds<Pixels>,
+}
+
+/// Where the application in row `key` goes if let go of at `at`, among the
+/// `rows` of its own group, on a bar of this `size` (`across`: a row of
+/// buttons). None once its row has gone.
+fn drop_among(rows: &[AppRow], key: &str, at: Point<Pixels>, across: bool, size: olo_kit::Size<Pixels>) -> Option<AppDrop> {
+    const LINE: f32 = 2.0;
+    let group = &rows.iter().find(|r| r.key == key)?.group;
+    let mut last = None;
+    let mut next = None;
+    for row in rows.iter().filter(|r| r.group == *group) {
+        let middle = row.bounds.center();
+        if if across { at.x < middle.x } else { at.y < middle.y } {
+            next = Some(row);
+            break;
+        }
+        last = Some(row);
+    }
+    let (row, after) = next.map(|r| (r, false)).or(last.map(|r| (r, true)))?;
+    let own = row.key == key || last.is_some_and(|r| r.key == key);
+    let b = row.bounds;
+    // (At the bar's very end, clear of its edge.)
+    let line = if across {
+        let x = if after { f32::from(b.right()) + ROW_BUTTON_GAP / 2.0 } else { f32::from(b.left()) - ROW_BUTTON_GAP / 2.0 };
+        rect(x - LINE / 2.0, f32::from(b.top()), LINE, f32::from(b.size.height))
+    } else {
+        let y = f32::from(if after { b.bottom() } else { b.top() });
+        let y = (y - LINE / 2.0).min(f32::from(size.height) - LINE - 1.0);
+        rect(f32::from(b.left()) + olo_kit::metrics::TIGHT, y, f32::from(b.size.width) - 2.0 * olo_kit::metrics::TIGHT, LINE)
+    };
+    Some(AppDrop { beside: row.team.clone(), after, own, line })
 }
 
 /// An inbox button press captured at mouse-down so a redraw while the button
@@ -3517,8 +3691,15 @@ struct BarView {
     lookup: Option<authoring::Lookup>,
     otalk_menu: Option<(OTalk, LocalWindow<menu::MenuPopup>)>,
     press: Option<Press>,
+    /// Only the row whose press ended without a drag can take this click.
+    /// If the lock swallowed a release, the kit can report both presses
+    /// on the next release over that row. Take the click once.
+    app_click: Option<String>,
+    /// The applications as last drawn.
+    app_rows: Vec<AppRow>,
     pager_press: Option<pager::Press>,
-    pager_focus: olo_kit::FocusHandle,
+    /// Takes Escape while a window or an application is dragged.
+    drag_focus: olo_kit::FocusHandle,
     /// Inbox footer/receipt button captured at mouse-down.
     inbox_press: Option<InboxPress>,
     /// An inbox card's picture held, to be dragged out as its file.
@@ -3556,6 +3737,7 @@ struct BarView {
 enum BarMsg {
     /// The model changed.
     Changed,
+    Locked,
     /// A reading came: the widgets drawn again, and this widget's tip
     /// made again if the pointer is on it.
     Meters(Option<u32>),
@@ -3576,6 +3758,15 @@ enum BarMsg {
 }
 
 impl BarView {
+    fn cancel_drag(&mut self, cx: &mut Cx<Self>) -> bool {
+        let pager = self.end_pager(cx).is_some();
+        if self.end_app_press(cx).is_some() {
+            cx.invalidate();
+            return true;
+        }
+        pager
+    }
+
     fn end_pager(&mut self, cx: &mut Cx<Self>) -> Option<pager::Press> {
         let press = self.pager_press.take()?;
         if press.captured {
@@ -3593,6 +3784,92 @@ impl BarView {
             if !current {
                 self.end_pager(cx);
             }
+        }
+    }
+
+    /// Whether an application is being dragged, not only pressed. No tip
+    /// opens under it.
+    fn dragging(&self) -> bool {
+        self.press.as_ref().is_some_and(|p| p.now.is_some())
+    }
+
+    /// Where the application being dragged would go.
+    fn app_drop(&self) -> Option<AppDrop> {
+        let press = self.press.as_ref()?;
+        let at = press.now.filter(|at| !self.off_bar(*at))?;
+        drop_among(&self.app_rows, &press.key, at, self.spot.is_row(), size(px(self.width), px(self.height)))
+    }
+
+    fn off_bar(&self, at: Point<Pixels>) -> bool {
+        let out = |v: Pixels, end: f32| f32::from(v) < -DRAG_OUT || f32::from(v) > end + DRAG_OUT;
+        out(at.x, self.width) || out(at.y, self.height)
+    }
+
+    /// The press on an application over, dragged or not, with nothing moved.
+    fn end_app_press(&mut self, cx: &mut Cx<Self>) -> Option<Press> {
+        let press = self.press.take()?;
+        if press.now.is_some() {
+            cx.set_layer_keyboard(LayerKeyboard::None);
+        }
+        Some(press)
+    }
+
+    /// The pointer moved with an application held: far enough, and a line
+    /// shows where it would go; off the bar, it is a link to its program,
+    /// wherever it's dropped (BeOS's Deskbar made links the same way).
+    fn app_moved(&mut self, e: &MouseMoveEvent, cx: &mut Cx<Self>) {
+        let was = self.app_drop();
+        let off = self.off_bar(e.position);
+        let Some(press) = &mut self.press else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.end_app_press(cx);
+            cx.invalidate();
+            return;
+        }
+        if press.now.is_none() {
+            let moved = e.position - press.at;
+            if f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_START {
+                return;
+            }
+            tip::cancel(cx);
+            self.drag_focus.focus_if_none(cx);
+            cx.set_layer_keyboard(LayerKeyboard::Exclusive);
+        }
+        press.now = Some(e.position);
+        if off && !press.no_link {
+            let program = self.model.read().program(&press.team);
+            match program {
+                Some(program) => {
+                    let mut drag = dnd::as_link(dnd::files(&[program], true, false));
+                    drag.icon = dnd::picture(cx, &press.icon, 32.0, Some(&press.name), point(px(16.0), px(16.0)));
+                    self.end_app_press(cx);
+                    cx.invalidate();
+                    dnd::start(cx, drag, |_| BarMsg::Changed);
+                    return;
+                }
+                None => press.no_link = true,
+            }
+        }
+        if self.app_drop() != was {
+            cx.invalidate();
+        }
+    }
+
+    /// The button let go at `at`: a dragged application takes its place.
+    fn app_released(&mut self, at: Point<Pixels>, cx: &mut Cx<Self>) {
+        self.app_click = None;
+        if let Some(now) = self.press.as_mut().and_then(|p| p.now.as_mut()) {
+            *now = at;
+        }
+        let to = self.app_drop();
+        let Some(press) = self.end_app_press(cx) else { return };
+        if press.now.is_none() {
+            self.app_click = Some(press.key);
+            return;
+        }
+        cx.invalidate();
+        if let Some(to) = to.filter(|to| !to.own) {
+            self.model.update(|d| d.move_app(&press.team, &to.beside, to.after));
         }
     }
 
@@ -3823,6 +4100,8 @@ impl Pointer {
 struct Drawing {
     paint: Vec<Box<dyn Fn(&mut Painter)>>,
     hits: Vec<Element>,
+    /// The applications, for a drag among them.
+    apps: Vec<AppRow>,
     /// A dot is shaking: drawn again next frame.
     animating: bool,
     /// A dot has begun to drain.
@@ -4047,7 +4326,7 @@ fn hit_tipped(view: &ViewRef<BarView>, key: &str, r: Bounds<Pixels>, tip_text: O
             if let Some(id) = widget_of(&key) {
                 v.update(cx, move |v, cx| {
                     v.set_hot(&key, on, cx);
-                    let card = if on { v.model.read().card(id) } else { None };
+                    let card = if on && !v.dragging() { v.model.read().card(id) } else { None };
                     let (beside, side) = widget_card_place(v.spot, r);
                     match card {
                         Some(card) => tip::hover_card_beside(cx, key, card, r, beside, side, on),
@@ -4056,10 +4335,13 @@ fn hit_tipped(view: &ViewRef<BarView>, key: &str, r: Bounds<Pixels>, tip_text: O
                 });
                 return;
             }
-            v.update(cx, move |v, cx| v.set_hot(&key, on, cx));
-            if let Some(t) = &t {
-                tip::hover(cx, k.clone(), t.clone(), anchor, on);
-            }
+            let t = t.clone();
+            v.update(cx, move |v, cx| {
+                if let Some(t) = t {
+                    tip::hover(cx, key.clone(), t, anchor, on && !v.dragging());
+                }
+                v.set_hot(&key, on, cx);
+            });
         })
         .on_mouse_down(MouseButton::Left, move |_, cx| tip::pressed(cx, pk.clone()))
         .on_mouse_down(MouseButton::Right, move |_, cx| tip::pressed(cx, rk.clone()))
@@ -4159,7 +4441,7 @@ impl View for BarView {
         if command == authoring::CREATE {
             return authoring::new_app(&self.model);
         }
-        if !self.model.read().launchers.offers(command) {
+        if !self.model.read().offers(command) {
             return false;
         }
         self.model.update(|d| d.run_command(command));
@@ -4171,6 +4453,13 @@ impl View for BarView {
             BarMsg::Changed => {
                 self.check_otalk(cx);
                 self.check_pager(cx);
+                cx.invalidate();
+            }
+            BarMsg::Locked => {
+                // If the screen locks before Deskbar gets the keyboard,
+                // Deskbar won't receive a keyboard leave.
+                self.cancel_lookup(cx);
+                self.cancel_drag(cx);
                 cx.invalidate();
             }
             BarMsg::PictureFound(file, id, still) => self.picture_found = Some((file, id, still)),
@@ -4203,17 +4492,25 @@ impl View for BarView {
         }
     }
 
+    fn window_activated(&mut self, active: bool, cx: &mut Cx<Self>) {
+        if !active {
+            self.cancel_drag(cx);
+        }
+    }
+
     /// Closed under it (the compositor took its display's surface): the
     /// app opens another as soon as its display is listed again.
     fn window_closing(&mut self, cx: &mut Cx<Self>) {
         self.cancel_lookup(cx);
-        self.end_pager(cx);
+        self.cancel_drag(cx);
         tell(Msg::BarClosing(cx.window_id()));
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
         let view = cx.view_ref();
-        let pointer = Pointer { hot: self.hot.clone(), open: self.open.clone() };
+        // (The application being dragged stays lit, not the one it is over.)
+        let held = self.press.as_ref().filter(|p| p.now.is_some()).map(|p| p.key.clone().into());
+        let pointer = Pointer { hot: held.or_else(|| self.hot.clone()), open: self.open.clone() };
         let model = self.model.clone();
         // (At the bottom, drawn again at once if what's over the tray
         // changed height: the tray and the tile go under it.)
@@ -4262,15 +4559,29 @@ impl View for BarView {
             self.fading = true;
             cx.after(Duration::from_secs(20), BarMsg::Faded);
         }
+        self.app_rows = std::mem::take(&mut drawing.apps);
+        // (The application held quit, or its group folded: the drag ends.)
+        if self.press.as_ref().is_some_and(|p| !self.app_rows.iter().any(|r| r.key == p.key)) {
+            self.end_app_press(cx);
+        }
+        if let Some(AppDrop { line, .. }) = self.app_drop() {
+            drawing.paint(move |g| {
+                let at = style::snap_centred(g, line.center(), f32::from(line.size.width), f32::from(line.size.height));
+                g.paint_quad(olo_kit::fill(at, c(theme::palette().control_highlight)).corner_radii(px(1.0)));
+            });
+        }
         let paint = drawing.paint;
         let bar = if self.lookup.is_some() { div().on_window_mouse_down(cx.listener(|bar: &mut Self, _, cx| bar.cancel_lookup(cx))) } else { div() };
-        bar.track_focus(&self.pager_focus)
+        bar.on_drag_move(cx.listener(|bar: &mut Self, e: &MouseMoveEvent, cx| bar.app_moved(e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|bar: &mut Self, e: &olo_kit::MouseUpEvent, cx| bar.app_released(e.position, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|bar: &mut Self, e: &olo_kit::MouseUpEvent, cx| bar.app_released(e.position, cx)))
+            .track_focus(&self.drag_focus)
             .on_key_down(cx.listener(|bar: &mut Self, e: &olo_kit::KeyDownEvent, cx| {
                 if e.keystroke.key == "escape" {
                     if bar.lookup.is_some() {
                         bar.cancel_lookup(cx);
                         cx.stop_propagation();
-                    } else if bar.end_pager(cx).is_some() {
+                    } else if bar.cancel_drag(cx) {
                         cx.stop_propagation();
                     }
                 }
@@ -4304,7 +4615,7 @@ impl Deskbar {
         let pager_press = bar.pager_press.as_ref();
         let display = self.shown_on(output);
         self.drawing_for = display.clone();
-        let mut d = Drawing { paint: Vec::new(), hits: Vec::new(), animating: false, fading: false, placed: Vec::new(), retext: Vec::new() };
+        let mut d = Drawing { paint: Vec::new(), hits: Vec::new(), apps: Vec::new(), animating: false, fading: false, placed: Vec::new(), retext: Vec::new() };
 
         // ---- folded away: only the button that unfolds it
         // Where it is: at the bottom it stacks upward, its tile in the
@@ -4747,27 +5058,19 @@ impl Deskbar {
                 }
             }));
         }
-        // A film playing on an AirPlay receiver, or a screen shown on
+        // A film playing on a receiver, or a screen shown on
         // one: what, where, and Pause and Stop.
         if !st.airplay.is_empty() {
             let tip_text = match st.airplay.as_slice() {
                 [one] if one.paused() => olo_kit::tr!("{}. Click to resume or stop.", play_said(one)),
                 [one] => olo_kit::tr!("{}. Click to pause or stop.", play_said(one)),
-                many if many.iter().all(|p| p.live) => olo_kit::words::count(
-                    many.len() as u64,
-                    "1 screen shown on an AirPlay receiver. Click to pause or stop it.",
-                    "{n} screens shown on AirPlay receivers. Click to pause or stop them.",
-                ),
-                many if many.iter().any(|p| p.live) => olo_kit::words::count(
-                    many.len() as u64,
-                    "1 playing or shown on an AirPlay receiver. Click to pause or stop it.",
-                    "{n} playing and shown on AirPlay receivers. Click to pause or stop them.",
-                ),
-                many => olo_kit::words::count(
-                    many.len() as u64,
-                    "1 film playing on an AirPlay receiver. Click to pause or stop it.",
-                    "{n} films playing on AirPlay receivers. Click to pause or stop them.",
-                ),
+                many if many.iter().all(|p| p.live) => {
+                    olo_kit::words::count(many.len() as u64, "1 screen shown on a TV. Click to pause or stop it.", "{n} screens shown on TVs. Click to pause or stop them.")
+                }
+                many if many.iter().any(|p| p.live) => {
+                    olo_kit::words::count(many.len() as u64, "1 playing or shown on a TV. Click to pause or stop it.", "{n} playing and shown on TVs. Click to pause or stop them.")
+                }
+                many => olo_kit::words::count(many.len() as u64, "1 film playing on a TV. Click to pause or stop it.", "{n} films playing on TVs. Click to pause or stop them."),
             };
             let (paused, count) = (st.airplay.iter().all(|p| p.paused()), st.airplay.len());
             let (r, h) = tray_item(&mut d, "airplay", tip_text, Box::new(move |g, r| status::draw_airplay(g, r, &theme::palette(), paused, count)));
@@ -4810,7 +5113,7 @@ impl Deskbar {
             }));
         }
         // Agents at work on screens of their own: click to watch them;
-        // the right button, a menu with each shown on AirPlay too.
+        // the right button, a menu with each shown on a TV too.
         if !st.agent_screens.is_empty() {
             let n = st.agent_screens.len();
             let tip_text = olo_kit::words::count(n as u64, "An agent screen is running. Click to watch it.", "{n} agent screens are running. Click to watch them.");
@@ -5368,9 +5671,9 @@ impl Deskbar {
     /// An application's row at `r`: its icon and name, recessed while
     /// it has the focus, highlighted while Twitcher is on it. A click
     /// brings it forward, all its windows; the right button opens the
-    /// menu of them; files dropped on it open with it; dragged out, it is
-    /// a link to the program. Under workspace `ws`'s heading, it is its
-    /// windows there.
+    /// menu of them; files dropped on it open with it; dragged, it goes
+    /// elsewhere in its list, or off the bar as a link to the program.
+    /// Under workspace `ws`'s heading, it is its windows there.
     #[allow(clippy::too_many_arguments)]
     fn team_row(
         &mut self,
@@ -5555,49 +5858,35 @@ impl Deskbar {
         let dsp = display.map(str::to_owned);
         let (m, v, k) = (model.clone(), view.clone(), key.clone());
         let menu_team = team.clone();
-        let (m_down, v_down, m_move, v_move, v_up) = (model.clone(), view.clone(), model.clone(), view.clone(), view.clone());
-        let press = Press { at: point(px(0.0), px(0.0)), team: team.key.clone(), icon: team.icon.clone().unwrap_or_else(|| "application".into()), name: team.name.clone() };
+        d.apps.push(AppRow { key: key.clone(), team: team.key.clone(), group: (dsp.clone(), ws), bounds: r });
+        let press = Press {
+            at: point(px(0.0), px(0.0)),
+            key: key.clone(),
+            team: team.key.clone(),
+            icon: team.icon.clone().unwrap_or_else(|| "application".into()),
+            name: team.name.clone(),
+            now: None,
+            no_link: false,
+        };
         let mut row = hit(view, &key, r, (!show_name).then(|| team.name.clone()))
             .on_any_button(move |e, cx| match button(e) {
                 // A click brings the application forward, every window of
                 // it (with ⌘ held, starts a copy of it of its own, where
                 // the app can run beside one); the right button opens the
                 // menu of them, to choose one.
+                MouseButton::Left if cx.update_main_view(|bar: &mut BarView, _| bar.app_click.take()).flatten().as_ref() != Some(&k) => {}
                 MouseButton::Left if command_held() && !runs_once(&team_key_) => m.update(|d| d.launch_again(&team_key_)),
                 MouseButton::Left => m.read().bring_forward(&team_key_, dsp.as_deref(), ws),
                 MouseButton::Right => authoring::team_menu(cx, &v, &m, &k, r, &menu_team),
                 _ => {}
             })
-            // Dragged out: a link to its program, wherever it's dropped
-            // (BeOS's Deskbar made links the same way).
+            // Held, it may be dragged (`BarView::app_moved`).
             .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, cx| {
                 let side = (32.0 * cx.scale_factor().ceil()).round() as u32;
                 let _ = icons::bitmap(&press.icon, side);
-                let _ = &m_down;
-                let press = Press { at: e.position, ..press.clone() };
-                v_down.update(cx, move |v, _| v.press = Some(press));
-            })
-            .moves_matter_while_pressed()
-            .on_mouse_move(move |e: &MouseMoveEvent, cx| {
-                if e.pressed_button != Some(MouseButton::Left) {
-                    return;
-                }
-                let (at, m) = (e.position, m_move.clone());
-                v_move.update(cx, move |v, cx| {
-                    let Some(p) = v.press.clone() else { return };
-                    let moved = at - p.at;
-                    if f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_START {
-                        return;
-                    }
-                    v.press = None;
-                    let Some(program) = m.read().program(&p.team) else { return };
-                    let mut drag = dnd::as_link(dnd::files(&[program], true, false));
-                    drag.icon = dnd::picture(cx, &p.icon, 32.0, Some(&p.name), point(px(16.0), px(16.0)));
-                    tip::hide(cx);
-                    dnd::start(cx, drag, |_| BarMsg::Changed);
-                });
-            })
-            .on_mouse_up(MouseButton::Left, move |_, cx| v_up.update(cx, move |v, _| v.press = None));
+                // A click from `click_at` already has its release queued.
+                cx.update_main_view(|bar: &mut BarView, _| bar.press = Some(Press { at: e.position, ..press.clone() }));
+            });
         if takes_drops {
             let (m, tk) = (model.clone(), team.key.clone());
             row = row.on_drop(move |paths: &ExternalPaths, _cx| {
@@ -5667,7 +5956,7 @@ impl Deskbar {
                             press.position = position;
                             if !press.captured && press.window.is_some() && pager::moved(press) {
                                 press.captured = true;
-                                view.pager_focus.focus_if_none(cx);
+                                view.drag_focus.focus_if_none(cx);
                                 cx.set_layer_keyboard(LayerKeyboard::Exclusive);
                             }
                             cx.invalidate();
@@ -6620,6 +6909,7 @@ impl Hub {
                         }
                     }
                     Taken::Changed => self.tell_bars(|| BarMsg::Changed),
+                    Taken::Locked => self.tell_bars(|| BarMsg::Locked),
                     Taken::Settings { seconds, bars } => {
                         if let Some(on) = seconds {
                             let _ = self.seconds.send(on);
@@ -6708,10 +6998,6 @@ fn main() {
     olo_kit::run("olo.deskbar", |app| {
         let proxy = olo_kit::proxy();
         watch_server(proxy.clone());
-        // Wait for our own GetSettings reply before offering OTalk. The
-        // independent theme watcher may still have the previous value.
-        let mut launchers = Launchers::default();
-        launchers.rescan(proxy.clone());
         std::thread::spawn(|| tell(Msg::Sources(olo_system::meters::sources())));
         // Applications installed or removed: listed again at once.
         let rescan = proxy.clone();
@@ -6731,60 +7017,12 @@ fn main() {
         let mut glances = glances::Glances::new();
         glances.restore_receipts(restored_receipts);
         let initial = olo_kit::settings::current();
-        let model: Model = Arc::new(Mutex::new(Deskbar {
-            drawing_for: None,
-            outputs: Vec::new(),
-            windows: Vec::new(),
-            maps: HashMap::new(),
-            order,
-            gone: HashMap::new(),
-            workspace: (0, 1),
-            showing: Vec::new(),
-            status: status::Status::default(),
-            power_policy: Default::default(),
-            seat: false,
-            caffeinated: false,
-            caffeinated_until: None,
-            caffeinated_lid: false,
-            clock: Default::default(),
-            menu_icons: true,
-            launchers,
-            appimages: None,
-            home: home::Home::follow(proxy.clone()),
-            asked_process: Default::default(),
-            last_focused: None,
-            recent: authoring::Recent::default(),
-            tiling: Default::default(),
-            menu_output: None,
-            menu_workspace: None,
-            keys: KeyboardProfile::default(),
-            unread_dots: true,
-            folded: false,
-            spot: initial.as_ref().map(|s| s.deskbar.spot()).unwrap_or_default(),
-            over_tray: HashMap::new(),
-            others_collapsed: false,
-            apps: Vec::new(),
-            placement: Placement::default(),
-            running_group: false,
-            others_shown: Default::default(),
-            approval: approve::Status::default(),
-            approval_notes: None,
-            bluetooth_asks: Default::default(),
-            bluetooth_notes: None,
-            arrangement: (None, None),
-            notes_seen: None,
-            shaking: HashMap::new(),
-            tray_apps: Vec::new(),
-            tray_host,
-            badges: Vec::new(),
-            tray_pictures: HashMap::new(),
-            live: widgets::Live::new(),
-            glances,
-            pool_notes: None,
-            portal_notes: None,
-            portal_told: None,
-            sources: Default::default(),
-        }));
+        let spot = initial.as_ref().map(|s| s.deskbar.spot()).unwrap_or_default();
+        let mut deskbar = Deskbar::new(order, spot, glances, home::Home::follow(proxy.clone()), tray_host);
+        // Wait for our own GetSettings reply before offering OTalk. The
+        // independent theme watcher may still have the previous value.
+        deskbar.launchers.rescan(proxy.clone());
+        let model: Model = Arc::new(Mutex::new(deskbar));
         let (seconds, ticking) = mpsc::channel();
         tick(ticking);
         // Keep the usual early bars. When the choice is unknown or only
@@ -7507,6 +7745,73 @@ mod tests {
             let other = commands(&other_applications(&installed(vec![entry("org.gnome.Calendar", "Calendar", "gnome-calendar")])));
             assert_eq!(other, [("Calendar".to_owned(), "desktop:org.gnome.Calendar".to_owned())]);
         });
+    }
+
+    /// What plays on a receiver is said in the person's language, paused
+    /// and loading too.
+    #[test]
+    fn a_play_is_said_in_the_persons_language() {
+        test_language::in_language("de", || {
+            let said = |state: &str| {
+                let play = serde_json::json!({"pid": 1, "receiver": "Studio", "title": "A film.mp4", "state": state, "position": 0.0, "as_of": 0, "started": 0});
+                play_said(&serde_json::from_value(play).unwrap())
+            };
+            assert_eq!(said("playing"), "A film.mp4 auf Studio");
+            assert_eq!(said("paused"), "A film.mp4 auf Studio (pausiert)");
+            assert_eq!(said("loading"), "A film.mp4 auf Studio (wird geladen)");
+        });
+    }
+
+    /// A program's control of the computer is ended by the command its
+    /// permission dialog names, a share by its own.
+    #[test]
+    fn a_shares_menu_ends_it_in_the_persons_language() {
+        test_language::in_language("de", || {
+            let share = |session: &str, control: &[&str]| olo_protocol::sharing::Share { session: session.into(), control: control.iter().map(|c| (*c).into()).collect(), ..Default::default() };
+            let menu = commands(&sharing_menu(&[share("screen", &[]), share("desk", &["keyboard"])]));
+            for (label, ends) in [("Teilen beenden", "share:screen"), ("Fernsteuerung beenden", "share:desk"), ("Alle stoppen", "share:all")] {
+                assert!(menu.contains(&(label.to_owned(), ends.to_owned())), "{label}: {menu:?}");
+            }
+        });
+    }
+
+    /// DiskBackup's menu says when the next backup is, and stops what it
+    /// does, in the person's language. (A program of its own: the menu
+    /// reads DiskBackup's state where this account keeps it.)
+    #[test]
+    fn the_backup_menu_is_in_the_persons_language() {
+        use olo_protocol::diskbackup::{Doing, Last, STOPPED, State};
+        let dir = test_dir::new("backup-menu-");
+        let ran = olo_kit::lint::own_program_with("tests::the_backup_menu_is_in_the_persons_language", |program| {
+            program.env("HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path()).env("XDG_CONFIG_HOME", dir.path()).env("OLO_LANGUAGE", "de");
+        });
+        if ran.is_some() {
+            return;
+        }
+        assert!(State::path().starts_with(std::env::var_os("HOME").unwrap()));
+        olo_kit::words::set("de");
+        let menu = |doing| {
+            State { pid: std::process::id(), doing, next: Some(now_secs() as i64), ..Default::default() }.save().unwrap();
+            commands(&backup_menu(&Default::default()))
+        };
+        for (doing, stop) in
+            [(Doing::BackingUp, "Sicherung stoppen"), (Doing::Pruning, "Aufräumen stoppen"), (Doing::Validating, "Prüfung stoppen"), (Doing::Deleting { what: "2 backups".into() }, "Löschen stoppen")]
+        {
+            assert!(menu(doing).contains(&(stop.to_owned(), "backup:stop".to_owned())), "{stop}");
+        }
+        let idle = menu(Doing::Idle);
+        assert!(idle.iter().any(|(line, _)| line.starts_with("Nächste Sicherung ") && line.contains(" um ")), "{idle:?}");
+        // Where the sentence has the time's particle, the time hasn't one of its own.
+        let last = Last { time: now_secs() as i64, error: Some(STOPPED.into()), ..Default::default() };
+        State { pid: std::process::id(), last: Some(last), ..Default::default() }.save().unwrap();
+        for (language, before, after, particle) in
+            [("ja", "", "にバックアップを停止しました", "に"), ("ko", "", "에 백업을 중지했습니다", "에"), ("zh-Hans", "您已于 ", " 停止备份", "在"), ("zh-Hant", "您已於 ", " 停止備份", "在")]
+        {
+            olo_kit::words::set(language);
+            let menu = commands(&backup_menu(&Default::default()));
+            let time = menu.iter().find_map(|(line, _)| line.strip_prefix(before)?.strip_suffix(after)).unwrap_or_else(|| panic!("{language}: {menu:?}"));
+            assert!(!time.contains(particle), "{language}: {menu:?}");
+        }
     }
 
     /// A click on the active application's row hides its windows; the

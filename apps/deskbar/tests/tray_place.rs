@@ -164,6 +164,7 @@ fn a_tray_item_is_told_where_it_is_on_the_screen() {
             .env("TSESSION_DIR", dir)
             .env("TSESSION_TREE_ONLY", "1")
             .env("OLO_LANGUAGE", "en")
+            .env("TSESSION_PROFILE", "debug")
             .env("CARGO_TARGET_DIR", &target)
             // Nothing of the computer's: a test desktop shares its system
             // bus and sound unless told otherwise.

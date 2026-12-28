@@ -130,6 +130,13 @@ pub fn secondary_on(p: &Palette, ground: Rgba) -> Hsla {
     c(olo_theme::readable(quiet, ground, 4.5))
 }
 
+/// Words of warning on a panel (what a command costs, "Service
+/// recommended"): the palette's warning colour, darkened or lightened
+/// where it would read under 4.5:1 against the panel.
+pub fn warning_text(p: &Palette) -> Hsla {
+    c(olo_theme::readable(p.warning, p.panel_background, 4.5))
+}
+
 /// The rim of a check box's or radio button's well: the panel a shade
 /// darker on a light panel (BeOS's sunken well), and lighter than the
 /// panel on a dark one, where a darker rim round a dark well vanished
@@ -1513,6 +1520,17 @@ pub fn label_fit(g: &mut Painter, x: Pixels, center_y: Pixels, align: Align, tex
     at
 }
 
+/// [`label`] at the left where all of it fits `max_width`, and nothing
+/// where it doesn't: a remark after a name, which the row is read without
+/// ("Olo Rescue · Can’t be changed").
+#[allow(clippy::too_many_arguments)]
+pub fn label_whole(g: &mut Painter, x: Pixels, center_y: Pixels, text: impl Into<SharedString>, font_size: f32, font: Font, color: Hsla, max_width: Pixels) {
+    let text = text.into();
+    if text_width(text.clone(), font_size, font.clone()) <= max_width {
+        label(g, x, center_y, Align::Left, text, font_size, font, color);
+    }
+}
+
 /// A line of a secret shown on request (a revealed password, a one-time
 /// code), drawn and cut short as [`label_runs_fit`] does a label, with
 /// nothing noted of it: no tip of what "…" cut off, no review record, and
@@ -2153,15 +2171,15 @@ pub fn pill_width(text: &str, font_size: f32, font: &Font) -> f32 {
 }
 
 /// A conversation's day heading's pill ("Today", "Yesterday"), Phone's
-/// and Telegram's: its ground and its words. White on a grey dark enough
-/// to read, 4.9 : 1 in the light look (a lighter grey was 2.1 : 1, found
-/// by a second look, 2026-11-19); light grey on a darker one in the dark.
+/// and Telegram's: its ground and its words. White on grey in a light
+/// look, light grey on a darker one in a dark one. The ground is one solid
+/// colour, 85% of that grey over the conversation's gutter, darkened where
+/// the words would read under 4.5:1 on it.
 pub fn day_pill(p: &Palette) -> (Hsla, Hsla) {
-    if p.mode == olo_theme::ThemeMode::Dark {
-        (c(olo_theme::mix(p.document_text, p.document_background, 0.75)).opacity(0.85), c([235, 235, 235, 255]))
-    } else {
-        (c(olo_theme::mix(p.document_text, p.document_background, 0.28)).opacity(0.85), c([255, 255, 255, 255]))
-    }
+    let (share, words) = if p.mode == olo_theme::ThemeMode::Dark { (0.75, [235, 235, 235, 255]) } else { (0.28, [255, 255, 255, 255]) };
+    let (gutter, _) = card_paper(p);
+    let ground = olo_theme::mix(gutter, olo_theme::mix(p.document_text, p.document_background, share), 0.85);
+    (c(olo_theme::readable(ground, words, 4.5)), c(words))
 }
 
 /// A short tag in a pill (a badge, a count), its left edge at `x` and
@@ -2369,7 +2387,8 @@ fn paint_count(g: &mut Painter, middle: Point<Pixels>, figures: &str, (height, f
 
 /// A card's colours: the gutter it sits
 /// in, the card, its edge, a well in it, the card under the pointer, and
-/// text on it (the document's, and quieter).
+/// text on it (the document's, and quieter: at least 4.5 to 1 on the card,
+/// under the pointer and in the gutter, in every look).
 #[derive(Clone, Copy, Debug)]
 pub struct CardInk {
     pub gutter: Hsla,
@@ -2394,14 +2413,19 @@ pub fn card_ink(palette: &Palette) -> CardInk {
     let ink = palette.document_text;
     let dark = palette.mode == olo_theme::ThemeMode::Dark;
     let see = |a: f32| c([ink[0], ink[1], ink[2], (a * 255.0).round() as u8]);
+    let hover = olo_theme::mix(card, ink, 0.025);
+    // One colour on all three grounds, so words don't change under the
+    // pointer: worked out on the one where they read least.
+    let least = if dark { hover } else { gutter };
+    let dim = olo_theme::readable(olo_theme::mix(least, ink, if dark { 0.52 } else { 0.60 }), least, 4.5);
     CardInk {
         gutter: c(gutter),
         card: c(card),
         edge: c(olo_theme::mix(card, ink, if dark { 0.09 } else { 0.13 })),
         well: see(if dark { 0.06 } else { 0.05 }),
-        hover: c(olo_theme::mix(card, ink, 0.025)),
+        hover: c(hover),
         text: c(ink),
-        dim: see(0.52),
+        dim: c(dim),
     }
 }
 

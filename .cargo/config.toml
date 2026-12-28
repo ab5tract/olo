@@ -15,7 +15,8 @@ ui-lint = "test -p olo-kit -p olo-preferences -p olo-diskbackup-app --features o
 # (Ben, 2026-11-10: "just change to mold"): tools/setup.sh installs it,
 # and cc finds it as `ld.mold` on PATH. One 227 MB app relinked alone:
 # 0.35 s against LLD's 0.9; eight at once, as a whole build links them,
-# 1.45 s against 0.75 to 1.0 (each mold takes every core).
+# 1.45 s against 0.75 to 1.0 when each mold took every core. Leave
+# room for other links and the compiler by using eight threads per link.
 #
 # And the compiler's front end on eight threads (nightly's -Zthreads; Ben,
 # 2026-11-15: "just use Zthreads"): parsing, type checking and borrow
@@ -23,10 +24,10 @@ ui-lint = "test -p olo-kit -p olo-preferences -p olo-diskbackup-app --features o
 # compile of olo-kit is code generation's: 30 s either way, measured;
 # what it shortens is the front end's share, most of a dev or check build.
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-Clinker-features=-lld", "-Clink-arg=-fuse-ld=mold", "-Zthreads=8"]
+rustflags = ["-Clinker-features=-lld", "-Clink-arg=-fuse-ld=mold", "-Clink-arg=-Wl,--threads=8", "-Zthreads=8"]
 
 [target.aarch64-unknown-linux-gnu]
-rustflags = ["-Clink-arg=-fuse-ld=mold", "-Zthreads=8"]
+rustflags = ["-Clink-arg=-fuse-ld=mold", "-Clink-arg=-Wl,--threads=8", "-Zthreads=8"]
 
 # Features unified across the whole workspace, whatever is built (Ben,
 # 2026-11-15: "why is there 564gb in use in olo?"). Per command, cargo

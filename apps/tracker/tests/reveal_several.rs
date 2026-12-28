@@ -44,6 +44,7 @@ fn tsession(dir: &Path, target: &Path) -> Command {
         .env("HOME", dir.join("home"))
         .env("TMPDIR", dir)
         .env("TSESSION_DIR", dir)
+        .env("TSESSION_PROFILE", "debug")
         .env("CARGO_TARGET_DIR", target)
         .env("DBUS_SYSTEM_BUS_ADDRESS", format!("unix:path={}/no-bus", dir.display()))
         .env("PULSE_SERVER", format!("unix:{}/no-sound", dir.display()))

@@ -20,11 +20,13 @@
 //! `olo-palette --toggle`, which hands the toggle to the running copy.
 //! It shows a window's menu (a right-click on its tab) the same way, from
 //! `--window-menu` (window_menu.rs), and the shortcuts sheet (⇧⌘/) from
-//! `--shortcuts` (sheet.rs).
+//! `--shortcuts` (sheet.rs). Asking whether an app may capture the
+//! keyboard is a copy of its own (`--keyboard-capture`, capture.rs).
 
 mod answer;
 mod ask;
 mod calc;
+mod capture;
 mod chord;
 mod model;
 mod rank;
@@ -533,7 +535,7 @@ fn snapped_centred(scale: f32, center: Point<Pixels>, w: f32, h: f32) -> Bounds<
 
 impl Palette {
     fn new(shared: Shared, front: Option<Arc<WindowInfo>>, context: Vec<Item>, cx: &mut Cx<Self>) -> Palette {
-        let query = text_field(cx, |f| f.name("Search").font_size(QUERY_SIZE).hint(Scope::Olo.hint()));
+        let query = text_field(cx, |f| f.name("Search").trim_pasted_line_endings().font_size(QUERY_SIZE).hint(Scope::Olo.hint()));
         query.focus(cx);
         cx.subscribe(&query, |p: &mut Palette, e: &TextFieldEvent, cx| match e {
             TextFieldEvent::Entered => {
@@ -1435,6 +1437,9 @@ fn main() {
     if args.first().is_some_and(|a| a == "--model") {
         println!("{}", serde_json::to_string_pretty(&model::Ranker::load().describe()).unwrap_or_default());
         return;
+    }
+    if args.first().is_some_and(|a| a == "--keyboard-capture") {
+        return capture::ask();
     }
     if instance::forward(APP_ID, &args) {
         return;

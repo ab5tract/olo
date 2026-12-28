@@ -69,6 +69,7 @@ class TestRunners(unittest.TestCase):
 echo "${0##*/} $*" >> commands
 case "$*" in
     *--no-run) echo "Executable unittests lib.rs ($0)" ;;
+    *--test-threads=1*) echo "running 2 tests"; echo "test change ... ok"; echo "test save ... ok" ;;
     *) echo "test demo ... ok" ;;
 esac
 ''')
@@ -196,7 +197,7 @@ exit "${STATUS:-0}"
                 messages.append(json.dumps(dict(reason="compiler-artifact", target=target, executable=str(exe))))
             return subprocess.CompletedProcess(args, 0, stdout="\n".join(messages))
 
-        for binary, runner in [("/bin/jato", ["jato", "dev", "build", "--cargo-profile"]), (None, ["cargo", "build"])]:
+        for binary, runner in [("/bin/jato", ["jato", "dev", "build"]), (None, ["cargo", "build"])]:
             with patch.dict(os.environ, TMPDIR=str(self.root)), patch("shutil.which", return_value=binary), patch("subprocess.run", side_effect=intercept) as run:
                 with self.assertRaises(InterruptedError):
                     runpy.run_path(str(self.tools / "carried-build-check"))
@@ -232,15 +233,20 @@ class StayHome(unittest.TestCase):
         for binary, runner in [("/bin/jato", ["jato", "dev", "test"]), (None, ["cargo", "test"])]:
             with self.subTest(runner=runner), patch("shutil.which", return_value=binary), patch("subprocess.run") as build:
                 build.return_value.returncode = 0
-                build.return_value.stdout = json.dumps(record) + "\n"
+                path = "/other/out/libpam_olo_keyring.so"
+                library = dict(record, executable=None, profile=dict(test=False), target=dict(kind=["cdylib"]), filenames=[path])
+                other = dict(library, manifest_path=str(root / "other/Cargo.toml"), filenames=["/wrong/other.so"])
+                build.return_value.stdout = "\n".join(map(json.dumps, (record, library, other)))
                 found = programs(["helper"], root, manifest)
                 self.assertEqual(build.call_args.args[0], [
-                    *runner, "--no-run", "--message-format=json", "--manifest-path", manifest, "-p", "helper",
+                    *runner, "--no-run", "--manifest-path", manifest, "-p", "helper", "--message-format=json",
                 ])
-                self.assertEqual(found, [("tools/helper lib helper", root / "tools/helper", "/target/test")])
+                self.assertEqual(found, [("tools/helper lib helper", root / "tools/helper", "/target/test", path)])
+                build.return_value.stdout = json.dumps(record)
+                self.assertIsNone(programs(["helper"], root, manifest)[0][-1])
                 programs([], root, workspace=True)
                 self.assertEqual(build.call_args.args[0], [
-                    *runner, *(["--cargo-profile"] if binary else []), "--no-run", "--message-format=json", "--workspace",
+                    *runner, *(["--cargo-profile"] if binary else []), "--no-run", "--workspace", "--message-format=json",
                 ])
 
 

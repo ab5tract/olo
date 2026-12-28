@@ -89,8 +89,9 @@ pub enum ToHub {
     Changed(Vec<watch::Change>),
     /// Preferences ▸ Tracker changed (or was first read).
     Settings(olo_protocol::TrackerSettings),
-    /// Deskbar moved (Preferences ▸ Deskbar ▸ Place): redraw any open desktop window.
-    Deskbar(olo_protocol::deskbar::Spot),
+    /// Deskbar moved (Preferences ▸ Deskbar ▸ Place), folded or unfolded
+    /// (`DeskbarSettings::is_folded`): redraw any open desktop window.
+    Deskbar(olo_protocol::deskbar::Spot, bool),
     /// A panel changed the space available for desktop icons.
     FreeAreas,
     /// A picture is ready: a thumbnail, an AppImage's icon.
@@ -1491,8 +1492,8 @@ impl Hub {
                     self.refresh();
                 }
             }
-            ToHub::Deskbar(spot) => {
-                if desktop::set_deskbar_spot(spot) {
+            ToHub::Deskbar(spot, folded) => {
+                if desktop::set_deskbar(spot, folded) {
                     self.desktop_refresh();
                 }
             }
@@ -1764,7 +1765,6 @@ impl Default for HostedFolders {
 }
 
 pub fn standalone() {
-    olo_crash::install();
     // A session or install from before the rename (Tabula) carries on.
     olo_xdg::legacy::adopt();
     let Ok(args) = std::env::args_os().skip(1).map(|arg| arg.into_string()).collect::<Result<Vec<_>, _>>() else {
@@ -1838,11 +1838,11 @@ pub fn standalone() {
                 *u = s.tiling.ungrouped_apps.clone();
             }
             *OWN_WORKSPACE.lock().unwrap_or_else(|e| e.into_inner()) = s.tiling.app_workspace(APP_ID);
-            to_hub(ToHub::Deskbar(s.deskbar.spot()));
+            to_hub(ToHub::Deskbar(s.deskbar.spot(), s.deskbar.is_folded()));
             to_hub(ToHub::Settings(s.tracker))
         });
         let desktop_arg = args.iter().any(|a| a == "--desktop");
-        desktop::set_deskbar_spot(current.deskbar.spot());
+        desktop::set_deskbar(current.deskbar.spot(), current.deskbar.is_folded());
         let mut hub = Hub::new(current.tracker, watcher, Notifier::new(olo_kit::proxy(), "Tracker", "olo-tracker"));
         // DiskBackup, followed: its ticks (`backups`). Its state file is
         // written every 2 s while it backs up: looked at on the watch's

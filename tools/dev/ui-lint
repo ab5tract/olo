@@ -8,7 +8,7 @@ Sound comes from olo-fakesound (a speaker, AirPods and a microphone), so
 Preferences ▸ Sound shows its devices, not its empty state.
 Errors fail it; review findings (look closely) are listed with --review.
 
-  tools/dev/ui-lint [--dev] [--review] [--keep] [--no-cache] [--jobs N] [--scales 1,1.5,2] [--screen WxH | --screens WxH@S,...] [--tiles [--layouts L,...] [--shots DIR]] [--language CODE [--check-words]] [APP...]
+  tools/dev/ui-lint [--dev] [--exact] [--review] [--keep] [--no-cache] [--jobs N] [--scales 1,1.5,2] [--screen WxH | --screens WxH@S,...] [--tiles [--layouts L,...] [--shots DIR]] [--language CODE [--check-words]] [APP...]
   tools/dev/ui-lint --person-screens
 
 --tiles: every window that tiles (not a dialog, an alert, a fixed-size or
@@ -47,10 +47,8 @@ made-up home, its own sound server), --jobs at a time (a quarter of the
 processors by default, four at the most: each session draws on the GPU
 the person's desktop draws on, and a dozen at once on a loaded machine
 had its jobs time out and the GPU reset under them, 2026-11-20), each
-begun only once the machine has room (`wait_for_room`: a quarter of an
-hour of waiting at most for the whole run, then on regardless), all at
-idle priority (the person's desktop first); the look and scale are changed and the app
-asked again until it has drawn them, never waited for longer.
+at idle priority. On a busy machine the run can wait up to 15 seconds
+in total. The push hook starts the sessions without this wait.
 
 Set TSESSION_DIR to a private absolute path for the lint's desktops,
 sockets and work folders. UI_LINT_WORK_IN still overrides the work folder.
@@ -68,14 +66,22 @@ APP selects an app by its --list name, its directory under apps/ or
 "prefs:PANEL". Case and spaces don't count. An app's name includes
 its other windows. For example, "armada" includes "Armada's Hosts".
 
-While editing, use --dev. Follow “Finding the dev programs for tsession”
-in docs/HACKING.md to build the selected apps and their helpers together.
-Use `-p app_server -p olo-preview -p olo-fakesound -p PACKAGE`. Add `-p olo-dnf-fake`
-for OS Updates or `--cargo-profile` for the workspace dev profile.
-Set TSESSION_PROFILE to the app's parent directory name (jato-dev or debug)
-and CARGO_TARGET_DIR to the directory above it. Without --dev the lint
-reads release builds. See "The layout lint" in docs/HACKING.md.
+Use --exact to check only the names as --list prints them.
+
+Use --dev while editing and for pushes. Build the apps and their
+helpers together. The following commands keep the programs from
+jato dev build and check DeskCalc.
+
+  tools/dev/dev-build -p app_server -p olo-bus -p olo-fakesound -p olo-deskcalc
+  tools/dev/ui-lint --dev DeskCalc
+
+Add -p olo-dnf-fake for OS Updates. Use --cargo-profile for the
+workspace dev profile. For a different build, set TSESSION_PROFILE
+to the executable’s parent directory name and CARGO_TARGET_DIR to the
+directory above it. Without --dev the lint checks release builds.
+See “The layout lint” in docs/HACKING.md.
 """
+from functools import cache
 import hashlib, json, os, runpy, secrets, signal, socket, struct, subprocess, sys, threading, time
 from typing import NamedTuple
 
@@ -87,13 +93,12 @@ BASE, RUNTIME = PATHS["paths"](os.getuid())
 # lints in PID namespaces of their own had the same name, and one removed the other's
 # folder.)
 RUN = secrets.token_hex(4)
-DEV = "--dev" in sys.argv[1:]
-PROFILE = "release"
-if DEV:
-    PROFILE = "jato-dev" if os.environ.get("TSESSION_PROFILE") == "jato-dev" else "debug"
-HINT_PROFILE = None if DEV and "TSESSION_PROFILE" not in os.environ else PROFILE
-# Read the same programs as tsession.
-TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
+BUILD = runpy.run_path(os.path.join(ROOT, "tools/dev/dev-build"))
+BINS = BUILD["bin_dir"]()
+DEV = "--dev" in sys.argv[1:] or "--self-test" in sys.argv[1:]
+PROFILE = BINS.name if DEV else "release"
+TARGET = str(BINS.parent)
+HINT_PROFILE = os.environ.get("TSESSION_PROFILE") if DEV else "release"
 
 # Preferences' panels (Bluetooth stays out of test runs; AirPods needs
 # its fake device).
@@ -117,13 +122,13 @@ PANES = {
     "camera": ["General"],
     "telegram": ["Account", "Notifications"],
     "weather": ["Assistant"],
-    "viewer": ["Default Apps", "AirPlay"],
+    "viewer": ["Default Apps", "AirPlay & Chromecast"],
     "styled-edit": ["Saving", "Default Apps", "Appearance"],
     "doctor": ["Performance", "Power"],
     "updates": ["General"],
     "passwords": ["Passwords"],
     "pool": ["AI", "Deskbar"],
-    "screens": ["History", "Coding Agents", "AirPlay"],
+    "screens": ["History", "Coding Agents", "AirPlay & Chromecast"],
 }
 
 
@@ -314,6 +319,7 @@ def sh(*args, check=False):
     for k in ("WAYLAND_DISPLAY", "OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID", "OLO_REAL_SESSION"):
         env.pop(k, None)
     env["TSESSION_PROFILE"] = PROFILE
+    env["TSESSION_TARGET"] = TARGET
     # (The tree's own builds alone: never a program from the PATH.)
     env["TSESSION_TREE_ONLY"] = "1"
     r = subprocess.run([sys.executable, TSESSION, *args], capture_output=True, text=True, env=env)
@@ -1160,13 +1166,21 @@ def not_looked_of(record, own_too):
 
 # (One for each place builds are: another's results neither taken nor
 # written over.)
-CACHE = os.path.join(os.path.expanduser("~"), ".cache/olo-dev", "ui-lint.json" if "CARGO_TARGET_DIR" not in os.environ else f"ui-lint-{hashlib.sha1(os.environ['CARGO_TARGET_DIR'].encode()).hexdigest()[:12]}.json")
+CACHE = os.path.join(os.environ.get("UI_LINT_CACHE") or os.path.expanduser("~/.cache/olo-dev"), "ui-lint.json" if "CARGO_TARGET_DIR" not in os.environ else f"ui-lint-{hashlib.sha1(os.environ['CARGO_TARGET_DIR'].encode()).hexdigest()[:12]}.json")
+
+
+@cache
+def dev_stamp(path):
+    # Restoring an unchanged binary can give it a new inode on each push.
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def stamp(path):
-    """A build's identity without reading it: cargo writes a new file (a
-    new inode and time) whenever it links it again."""
+    """Identify the build once per run, including helpers shared by several windows."""
     try:
+        if PROFILE == "jato-dev":
+            return dev_stamp(path)
         st = os.stat(path)
         return f"{st.st_size}:{st.st_mtime_ns}:{st.st_ino}"
     except OSError:
@@ -1177,7 +1191,10 @@ def stamp(path):
 # profile's folder, and the static build a release carries where the tree made it, which
 # armada-lint takes first) and the scripts that start them. (Keyed on Armada's app alone, a
 # change to its daemon alone was "unchanged since it was clean", 2026-12-08.)
-BESIDE = {"olo-armada": (("olo-armadad", "oa"), ("tools/dev/armada-lint", "tools/dev/armada-people"))}
+BESIDE = {
+    "olo-armada": (("olo-armadad", "oa"), ("tools/dev/armada-lint", "tools/dev/armada-people")),
+    "olo-terminal": (("olo-termd",), ()),
+}
 
 # The made-up person Armada's seed is (armada-lint's USER and LOGNAME), given to the app
 # linted on it too: nothing either shows names this computer's account, whose name a
@@ -1365,66 +1382,55 @@ def naming_account(pid, word):
 CARRIED = os.path.join(TARGET, "armadad", f"{os.uname().machine}-unknown-linux-musl", f"{os.uname().machine}-unknown-linux-musl", "release")
 
 
+def programs_for(spec):
+    """Programs this entry needs, including helpers that other packages build."""
+    exe, settings = spec[1][0], spec[2]
+    programs = [exe, "olo-app-server", "olo-fakesound"]
+    if "@session-bus" in settings.values():
+        programs.append("dnf-fake")
+    if settings.get("@armada") == "screens":
+        programs.append("olo-screen")
+    if exe in BESIDE:
+        programs.extend(BESIDE[exe][0])
+    return programs
+
+
 def unbuilt(spec):
-    """The programs the lint runs for entry `spec` that the tree hasn't built in
-    TARGET/PROFILE: the app's, app_server, the fake sound server, and those its looks need
-    (OS Updates' dnf-fake; Armada's daemon and oa, as armada-lint takes them: the static
-    ones a release carries where both are built, else the profile's). None is ever taken
-    from the PATH: the installed desktop's were, and the lint said "0 errors" of 96 apps
-    the tree hadn't built (2026-12-08)."""
-    here = lambda program, at=None: os.path.isfile(os.path.join(at or os.path.join(TARGET, PROFILE), program))
-    wanted = [spec[1][0], "olo-app-server", "olo-fakesound"] + (["dnf-fake"] if "@session-bus" in spec[2].values() else [])
-    if spec[2].get("@armada") == "screens":
-        wanted.append("olo-screen")
-    missing = [p for p in wanted if not here(p)]
+    """A release can carry its own daemon and oa. Never look on PATH."""
     beside = BESIDE.get(spec[1][0], ((), ()))[0]
-    if spec[2].get("@armada") and not all(here(p, CARRIED) for p in beside):
-        missing += [p for p in beside if not here(p)]
-    return missing
+    carried = spec[1][0] == "olo-armada" and all(os.path.isfile(os.path.join(CARRIED, p)) for p in beside)
+    return [p for p in programs_for(spec)
+            if not (p in beside and carried) and not os.path.isfile(os.path.join(TARGET, PROFILE, p))]
 
 
 def build_line(programs):
-    """The line that builds `programs` in this lint's profile: each by its package, as the
-    workspace's manifests name them."""
-    import glob
-    import tomllib
-
-    owner = {}
-    with open(os.path.join(ROOT, "Cargo.toml"), "rb") as workspace:
-        members = tomllib.load(workspace)["workspace"]["members"]
-    for manifest in (m for pattern in members for m in glob.glob(os.path.join(ROOT, pattern, "Cargo.toml"))):
-        try:
-            with open(manifest, "rb") as source:
-                t = tomllib.load(source)
-        except (OSError, ValueError):
-            continue
-        package = t.get("package", {}).get("name")
-        folder = os.path.dirname(manifest)
-        names = [b["name"] for b in t.get("bin", [])] + [os.path.basename(f)[:-3] for f in glob.glob(os.path.join(folder, "src/bin/*.rs"))]
-        if os.path.isfile(os.path.join(folder, "src/main.rs")) and not any(b.get("path") == "src/main.rs" for b in t.get("bin", [])):
-            names.append(package)
-        for n in names:
-            owner.setdefault(n, package)
-    packages = list(dict.fromkeys(owner.get(p, p) for p in programs))
+    """Name each package once, even if the entry needs several of its programs."""
+    owner = BUILD["owners"]()
+    packages = dict.fromkeys(owner[p][0] if p in owner else p for p in programs)
+    if PROFILE == "dev-opt":
+        return "tools/dev/dev-build --profile release " + " ".join(f"-p {p}" for p in packages)
     return PATHS["build_hint"](packages, HINT_PROFILE)
 
 
-def signature(exe, screen, scales, show_review, tiles=False, language=None):
+def signature(spec, screen, scales, show_review, tiles=False, language=None):
     """What an app's lint depends on: its build, app_server's, the fake
     sound server's, what runs beside it (`BESIDE`), the lint's own
     scripts and how it's run; in another language, which, and its
     catalog."""
     h = hashlib.sha256()
-    programs, scripts = BESIDE.get(os.path.basename(exe), ((), ()))
-    for f in ("tools/dev/ui-lint", "tools/dev/tsession", "tools/dev/tsession-paths", "tools/dev/fixture-home", *scripts):
+    exe = os.path.basename(spec[1][0])
+    programs, scripts = BESIDE.get(exe, ((), ()))
+    for f in ("tools/dev/ui-lint", "tools/dev/dev-build", "tools/dev/tsession", "tools/dev/tsession-paths", "tools/dev/fixture-home", *scripts):
         try:
-            h.update(open(os.path.join(ROOT, f), "rb").read())
+            with open(os.path.join(ROOT, f), "rb") as fh:
+                h.update(fh.read())
         except OSError:
             pass
-    for b in (exe, "olo-app-server", "olo-fakesound", *programs):
+    for b in (*programs_for(spec), "olo-bus"):
         h.update(stamp(os.path.join(TARGET, PROFILE, b)).encode())
-    for b in programs:
-        h.update(stamp(os.path.join(CARRIED, b)).encode())
+    if exe == "olo-armada":
+        for b in programs:
+            h.update(stamp(os.path.join(CARRIED, b)).encode())
     h.update(f"{screen}|{scales}|{show_review}|{bool(tiles) if not tiles or tuple(tiles) == ALL_LAYOUTS else tiles_said(tiles)}|{PROFILE}".encode())
     if language:
         h.update(f"|{language}|".encode())
@@ -2333,12 +2339,10 @@ def lint_one(spec, slot, master, screen, scales, show_review, work, all_themes=F
         subprocess.run(["rm", "-rf", home, os.path.join(BASE, name)])
 
 
-# One allowance of waiting for room for the whole run, a quarter of an
-# hour, taken by whichever sessions wait (one at a time: the next looks
-# when the one before it goes on).
+# All sessions in this run share one wait budget.
 ROOM = threading.Lock()
 ROOM_WAITED = [0.0]
-ROOM_ALLOWED = 900.0
+ROOM_ALLOWED = 15
 
 
 def processors_short():
@@ -2352,19 +2356,7 @@ def processors_short():
 
 
 def wait_for_room(what, short=processors_short, sleep=time.sleep):
-    """Waits to begin a session until the machine has room for it: while
-    its processors are short (for a quarter of the last ten seconds
-    something waited for one), then goes on. Idle priority keeps a
-    session's processor time behind everyone's, but not its drawing: the
-    GPU is shared with the person's desktop, and what waits there is
-    theirs.
-
-    The whole run waits a quarter of an hour at most, all its sessions
-    together, and then goes on at whatever pace the machine gives it. It
-    was a quarter of an hour before *each* session: with the machine kept
-    busy all day by other work (a load of 30 to 80, 2026-11-21 and 22), a
-    push's lint of a dozen apps had no bound short of hours (2442 s, then
-    a session timed out)."""
+    """Give a busy machine a short breather before opening another desktop."""
     with ROOM:
         said = False
         while ROOM_WAITED[0] < ROOM_ALLOWED:
@@ -2377,12 +2369,12 @@ def wait_for_room(what, short=processors_short, sleep=time.sleep):
             sleep(5)
             ROOM_WAITED[0] += 5
             if ROOM_WAITED[0] >= ROOM_ALLOWED:
-                print(f"ui-lint: waited {ROOM_ALLOWED / 60:.0f} minutes in all for room; going on without (the sessions are at idle priority)", file=sys.stderr, flush=True)
+                print(f"ui-lint: starting at idle priority after waiting {ROOM_ALLOWED} seconds", file=sys.stderr, flush=True)
 
 
 # Its own options: any other is refused, not taken for none (`--help`
 # ran the whole lint, every app, 2026-11-25).
-OPTIONS = {"--dev", "--review", "--keep", "--no-cache", "--jobs", "--scales", "--screen", "--screens", "--tiles", "--layouts", "--shots", "--all-themes", "--person-screens", "--list", "--self-test", "--language", "--check-words"}
+OPTIONS = {"--dev", "--exact", "--no-room-wait", "--review", "--keep", "--no-cache", "--jobs", "--scales", "--screen", "--screens", "--tiles", "--layouts", "--shots", "--all-themes", "--person-screens", "--list", "--self-test", "--language", "--check-words"}
 
 
 def judged(jobs, records, programs, where):
@@ -2835,9 +2827,8 @@ def self_test():
     holds; and Armada as the tree built it, seeded with a person of this computer's
     account's name: an error the lint finds on its windows and says without the name (or,
     where that name is a word of the seed's, the run's one line saying it isn't looked
-    for). Armada is built in the profile asked first (jato dev build -p olo-armada -p
-    app_server -p olo-fakesound -p olo-armadad, then ui-lint --dev --self-test); where it
-    isn't, that case fails in words, with the line that builds it."""
+    for). Build Armada, olo-armadad, olo-screen, Speed Test, app_server, olo-bus and
+    olo-fakesound together before running the self-test."""
     import tempfile
 
     # (Short: a seed's agents' sockets are made under the home it is given, and a socket's
@@ -2847,7 +2838,8 @@ def self_test():
         home, target, path = (os.path.join(scratch, d) for d in ("home", "target", "bin"))
         for d in (home, os.path.join(target, PROFILE), path):
             os.makedirs(d)
-        name, program = "DeskCalc", next(s[1][0] for s in apps(home) if s[0] == "DeskCalc")
+        spec = next(s for s in apps(home) if s[0] == "DeskCalc")
+        name, program = spec[0], spec[1][0]
         mark = os.path.join(scratch, "ran")
         with open(os.path.join(path, program), "w") as f:
             f.write(f"#!/bin/sh\ntouch {mark}\nexec sleep 30\n")
@@ -2855,10 +2847,12 @@ def self_test():
         os.symlink(program, os.path.join(path, "jato"))
         env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "OLO_SOCKET")}
         env.update(HOME=home, CARGO_TARGET_DIR=target, PATH=f"{path}:/usr/bin:/bin")
-        lint = lambda: subprocess.run(["/usr/bin/python3", os.path.abspath(__file__), *(["--dev"] if DEV else []), name], env=env, capture_output=True, text=True, timeout=300)
+        lint = lambda: subprocess.run(["/usr/bin/python3", os.path.abspath(__file__), "--dev", "--no-room-wait", name], env=env, capture_output=True, text=True, timeout=300)
         checks = []
         first = lint()
-        if HINT_PROFILE in (None, "jato-dev"):
+        if PROFILE == "dev-opt":
+            hint = f"tools/dev/dev-build --profile release -p {program} -p app_server -p olo-fakesound"
+        elif PROFILE == "jato-dev":
             hint = (f"jato dev build -p {program} -p app_server -p olo-fakesound --message-format=json-render-diagnostics. "
                     "Set TSESSION_PROFILE to the reported executable’s parent directory name (jato-dev or debug) "
                     "and CARGO_TARGET_DIR to the directory above it")
@@ -2874,7 +2868,7 @@ def self_test():
         run = ("3024x1964", "1,1.5,2")
         saved, globals()["TARGET"] = TARGET, target
         try:
-            clean = {cache_key(name, *run, False, False): {"sig": signature(program, *run, False, False), "errors": 0}}
+            clean = {cache_key(name, *run, False, False): {"sig": signature(spec, *run, False, False), "errors": 0}}
         finally:
             globals()["TARGET"] = saved
         os.makedirs(os.path.join(home, ".cache/olo-dev"))
@@ -2897,7 +2891,7 @@ def self_test():
         # or, where the account's name is a word of the seed's, the run says once that it
         # isn't looked for, and fails nothing for it.)
         account = pwd.getpwuid(os.getuid()).pw_name
-        missing = unbuilt(next(s for s in apps(home) if s[0] == "Armada"))
+        missing = sorted({p for s in apps(home) if s[1][0] == "olo-armada" for p in unbuilt(s)})
         case = "Armada with a person of the account's name"
         if missing:
             # (The folder as the tree has it: the tree may be in the account's home, whose
@@ -2911,11 +2905,14 @@ def self_test():
             # named by the run, not its process.)
             named_in = os.path.join(scratch, "n" if account in scratch.split(os.sep) else account)
             os.makedirs(named_in)
-            args = ["/usr/bin/python3", os.path.abspath(__file__), *(["--dev"] if DEV else []), "--no-cache", "--scales", "1", "Armada"]
+            jobs = max(1, min(12, len(os.sched_getaffinity(0)) // 4))
+            args = ["/usr/bin/python3", os.path.abspath(__file__), "--dev", "--no-room-wait", "--no-cache", "--jobs", str(jobs), "--scales", "1", "Armada"]
             fixture_env = {**{k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "OLO_SOCKET", "ARMADA_PEOPLE")},
                            "HOME": os.path.join(scratch, "home-named"), "UI_LINT_WORK_IN": named_in}
             self_test_hang_guard = 30 * 60
             clean = subprocess.run(args, env=fixture_env, capture_output=True, text=True, timeout=self_test_hang_guard)
+            if clean.returncode:
+                print((clean.stdout + clean.stderr).replace(account, "[account]"), file=sys.stderr)
             checks.append(("Armada's work folder contains the account name", clean.returncode == 0
                            and any(line.startswith("ui-lint: 0 errors") for line in clean.stdout.splitlines())
                            and "account-name" not in clean.stdout))
@@ -2976,7 +2973,7 @@ def language_cases(scratch):
     kept as clean), then with --language de in the same home (the English run's result
     never stands for it: the button's words found past the window, every line saying "in
     de", and it fails). Each a (what, ok)."""
-    me = [sys.executable, os.path.abspath(__file__), *(["--dev"] if DEV else [])]
+    me = [sys.executable, os.path.abspath(__file__), "--dev", "--no-room-wait"]
     base = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "OLO_SOCKET", "UI_LINT_WORK_IN", "OLO_LANGUAGE", "OLO_DATA")}
     refused = subprocess.run([*me, "--language", "xx", "Speed Test"], env=base, capture_output=True, text=True, timeout=60)
     checks = [(f"--language with no catalog for it: exit {refused.returncode}, {refused.stderr.strip()[-100:]}",
@@ -3406,8 +3403,8 @@ def looks_self_test(scratch, missing):
     picture's wait for its tab drawn, --layouts refused, whose entry is whose app at the
     run's end (a family of entries with no "'s " in their names, and names with and without
     it), the run's rule through the cache (a whole app, a part of one, and the whole app
-    beside an entry not built), and, on Armada as the tree built it: a dialog over its
-    window's tabs (tiled in a quarter alone), a seed whose daemon is held in the kernel at
+    beside an entry not built), and, on Armada as the tree built it, both tabs of
+    Manage Hosts with --tiles, a seed whose daemon is held in the kernel at
     its start, a seed whose daemon's socket is there before it listens, a seed whose `oa`
     fails, an app that can't reach its seeded daemon, one whose
     daemon answers nothing for 45 s, a lint stopped by SIGTERM and by SIGKILL, and one
@@ -3621,8 +3618,8 @@ def looks_self_test(scratch, missing):
                    all(r.returncode == 2 and "--layouts takes --tiles and some of: zoomed, a vertical half" in r.stderr for r in refused) and "(not 'a sixth')" in refused[1].stderr))
     if missing:
         return checks + [(f"lint-looks' cases on Armada: not run, as {', '.join(missing)} {'isn’t' if len(missing) == 1 else 'aren’t'} built: {build_line(missing)}, then tools/dev/ui-lint{' --dev' if DEV else ''} --self-test", False)]
-    me = [sys.executable, os.path.abspath(__file__), *(["--dev"] if DEV else [])]
-    base = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "OLO_SOCKET", "UI_LINT_WORK_IN", "CARGO_TARGET_DIR", "ARMADA_LINT_SOCKET_WAIT")}
+    me = [sys.executable, os.path.abspath(__file__), "--dev", "--no-room-wait"]
+    base = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "OLO_SOCKET", "UI_LINT_WORK_IN", "ARMADA_LINT_SOCKET_WAIT")}
 
     def left(work_in):
         """This account's processes a run in `work_in` started (its folder in their
@@ -3669,17 +3666,21 @@ def looks_self_test(scratch, missing):
         lint = [*me[:1], via, *me[1:]] if via else me
         return work_in, subprocess.Popen([*lint, "--no-cache", "--scales", "1", *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
-    # (A dialog over its window's tabs (Hosts', in every look), the run holding that dialog's
-    # entry alone: the tabs under it said, as the entry that looks there wasn't run; no
-    # error for it. With --tiles, that entry left out of the layouts, by name (NOT_TILED).)
-    work_in, run = lint_in("d", ["--tiles", "--layouts", "a quarter", "Armada's Hosts"])
+    # Manage Hosts has two tabs. Its parent has no tab strip in this
+    # view. Check the pages actually visited in both looks. The covered
+    # tab cases above supply their own window positions.
+    work_in, run = lint_in("d", ["--tiles", "--layouts", "a quarter", "Armada's Hosts"], {"UI_LINT_CACHE": scratch})
     out = run.communicate(timeout=600)[0].splitlines()
-    under = [l for l in out if l.endswith(")") and ": its own window over it, and the entry that looks there wasn't run (" in l]
+    looked = set()
+    for path in glob.glob(os.path.join(scratch, "ui-lint*.json")):
+        with open(path) as f:
+            for entry in json.load(f).values():
+                looked.update(tuple(row) for row in entry["looked"])
+    expected = {("Manage Hosts", tab, mode + " 1×") for tab in ("Hosts", "Operator Identity") for mode in ("light", "dark")}
     told = [l for l in out if re.fullmatch(r"Armada: each tab looked at by one entry or another: not applied, as 1 of its \d+ entries were run", l)]
     tiled_in = [l for l in out if l == "Armada's Hosts: 0 errors (not tiled: " + NOT_TILED["Armada's Hosts"] + ")"]
-    checks.append((f"a dialog over its window's tabs, its entry alone, left out of the tiled check by name: {told + tiled_in + under[:2] or out[-4:]}, exit {run.returncode}",
-                   run.returncode == 0 and len(told) == 1 and bool(under) and len(tiled_in) == 1 and not any("zoomed" in l or "a vertical half" in l for l in under)
-                   and out[-1].startswith("ui-lint: 0 errors, ")))
+    checks.append((f"Manage Hosts alone with --tiles, both tabs reviewed at the original size: {sorted(looked)}, {out[-3:]}, exit {run.returncode}",
+                   run.returncode == 0 and len(told) == 1 and len(tiled_in) == 1 and looked == expected and out[-1] == "ui-lint: 0 errors"))
     gone_within(work_in, 60)
     # Real-session check through PLACE_CONTROL: after each press on Manage Hosts, return
     # app_server's pre-press geometry for the next three window lists and move the dialog once
@@ -3992,8 +3993,8 @@ loader = importlib.machinery.SourceFileLoader("ui_lint", path)
 m = importlib.util.module_from_spec(importlib.util.spec_from_loader("ui_lint", loader))
 loader.exec_module(m)
 run = ("3024x1964", "1,1.5,2")
-print(json.dumps({s[0]: [m.cache_key(s[0], *run, False, False), m.signature(s[1][0], *run, False, False)] for s in m.apps(home) if s[0].split("'s ", 1)[0] == "Armada"}))
-""", os.path.abspath(__file__), home, *(["--dev"] if DEV else [])], env=env, capture_output=True, text=True, timeout=60)
+print(json.dumps({s[0]: [m.cache_key(s[0], *run, False, False), m.signature(s, *run, False, False)] for s in m.apps(home) if s[0].split("'s ", 1)[0] == "Armada"}))
+""", os.path.abspath(__file__), home, "--dev", "--no-room-wait"], env=env, capture_output=True, text=True, timeout=60)
     made = json.loads(probe.stdout or "{}")
     entries = list(made)
     window = "Olo Agent Armada"
@@ -4040,6 +4041,11 @@ def main():
         watch(int(a[1]), a[2], a[3:4] == ["keep"])
         return 0
     if "--self-test" in a:
+        # Child cases can substitute an empty target or a stand-in daemon.
+        os.environ.pop("TSESSION_TARGET", None)
+        os.environ.pop("UI_LINT_CACHE", None)
+        os.environ["CARGO_TARGET_DIR"] = TARGET
+        os.environ["TSESSION_PROFILE"] = PROFILE
         PATHS["prepare"]()
         return self_test()
     if "--help" in a or "-h" in a:
@@ -4122,25 +4128,28 @@ def main():
         return 0
     if picked:
         # ("Disk Usage", "disk-usage" and "diskusage" are one.)
-        norm = lambda x: "".join(c for c in x.lower() if c.isalnum() or c == ":")
+        norm = lambda x: x if "--exact" in a else "".join(c for c in x.lower() if c.isalnum() or c == ":")
         want = {norm(p) for p in picked}
         # (Each name names an entry, or the run fails at once, saying which named none: one
         # of several that matched nothing was dropped without a word, and the run passed on
-        # the rest, builders 2 and 8, 2026-12-09.)
-        known = {norm(s[0]) for s in specs} | {norm(s[0].split("'s ", 1)[0]) for s in specs}
+        # the rest, builders 2 and 8, 2026-12-09. The pre-push passes only names --list has.)
+        known = {norm(s[0]) for s in specs}
+        if "--exact" not in a:
+            known.update(norm(s[0].split("'s ", 1)[0]) for s in specs)
         unknown = [p for p in picked if norm(p) not in known]
         if unknown:
             print(f"ui-lint: no entry named {', '.join(f'“{p}”' for p in unknown)} (`tools/dev/ui-lint --list` names them): nothing linted", flush=True)
             return 1
-        # A folder name like "armada" also selects windows such as "Armada's Hosts".
-        specs = [s for s in specs if norm(s[0]) in want or norm(s[0].split("'s ", 1)[0]) in want]
+        # A name like "armada" also checks "Armada's Hosts". The push hook
+        # supplies the exact entries, including any extra windows it needs.
+        specs = [s for s in specs if norm(s[0]) in want or ("--exact" not in a and norm(s[0].split("'s ", 1)[0]) in want)]
     # Those whose build and lint are as when they came out clean: not again.
     all_themes = "--all-themes" in a
     cache = load_cache() if use_cache and not all_themes and not shots else {}
     # (Each app on each screen, a job.)
     jobs_all = [(s, run) for run in runs for s in specs]
     keys = {(s[0], run): cache_key(s[0], run[0], ",".join(f"{x:g}" for x in run[1]), show_review, tiles, language) for s, run in jobs_all}
-    sigs = {(s[0], run): signature(s[1][0], run[0], ",".join(f"{x:g}" for x in run[1]), show_review, tiles, language) for s, run in jobs_all}
+    sigs = {(s[0], run): signature(s, run[0], ",".join(f"{x:g}" for x in run[1]), show_review, tiles, language) for s, run in jobs_all}
     # (Never an entry the tree hasn't built: its "clean" could be a program from the PATH,
     # kept from before the lint refused one.)
     # (An entry kept from before the records of what it looked at: linted again.)
@@ -4240,7 +4249,8 @@ def main():
     def lint_one_when_room(spec, *rest):
         # (Nothing begun once the run is stopped, as it waited or before: go_on.)
         go_on()
-        wait_for_room(spec[0])
+        if "--no-room-wait" not in a:
+            wait_for_room(spec[0])
         go_on()
         return lint_one(spec, *rest)
 

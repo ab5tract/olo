@@ -127,8 +127,11 @@ pub struct Facts {
     /// program can move (`WindowInfo::kept`) and this is the person's
     /// display; None, no Move to Agent Screen.
     pub screens: Option<Vec<olo_kit::moving::RunningScreen>>,
-    /// The AirPlay receivers paired with, to show it on (Show on AirPlay).
+    /// The receivers paired with or added, to show it on (Show ▸ On TV).
     pub airplay: Vec<olo_protocol::airplay::Paired>,
+    /// Whether its program may capture the keyboard, if it has asked to
+    /// since it started (Keyboard Capture).
+    pub capture: Option<bool>,
 }
 
 /// Whose window it is, and the app's own Close and Quit if it's on the
@@ -284,6 +287,10 @@ pub fn learn(ask: Ask, proxy: Proxy) {
         let screens = (w.kept && olo_kit::moving::menus_offer()).then(olo_kit::moving::screens);
         let airplay = olo_protocol::airplay::paired();
         let tabs = if grouped { tabs(&mut c, &ask) } else { None };
+        let capture = match c.request(&Request::KeyboardCaptureMenu { id: ask.window }) {
+            Ok(Reply::KeyboardCaptureMenu { menu }) => menu.map(|m| m.allowed),
+            _ => None,
+        };
         let connection = Some(c);
         let facts = Facts {
             tabs,
@@ -320,6 +327,7 @@ pub fn learn(ask: Ask, proxy: Proxy) {
             app,
             screens,
             airplay,
+            capture,
         };
         proxy.send(Learned { facts, connection });
     });
@@ -329,7 +337,7 @@ pub fn learn(ask: Ask, proxy: Proxy) {
 /// profile, as its platform writes them.
 fn app_keys(f: &Facts, command: &str) -> Option<String> {
     let entry = app_keys::app_key(&f.app.app_id, command)?;
-    shortcuts::working_keys(entry.id, &f.keys).first().map(|c| c.label(f.keys.platform))
+    shortcuts::working_keys(entry.id, &f.keys).first().map(|c| c.label_in(&f.keys))
 }
 
 /// "Quit Terminal" (the app's own "Quit", or another program's), in the
@@ -364,7 +372,7 @@ pub fn build(f: &Facts) -> Menu {
         debug_assert!(shortcuts::by_id(id).is_some(), "{id}");
         let pick = all.iter().find(|k| k.then.is_some() == grouped).or(all.first());
         match pick {
-            Some(k) => m.keys(k.label(f.keys.platform)),
+            Some(k) => m.keys(k.label_in(&f.keys)),
             None => m,
         }
     };
@@ -569,8 +577,12 @@ pub fn build(f: &Facts) -> Menu {
     show = show.item("Always on Top", "on-top").checked(f.on_top);
     show = keyed(show.item("On All Workspaces", "shortcut:all-workspaces").checked(f.all_workspaces), "all-workspaces", false);
     show = keyed(show.item("In the Scratchpad", "shortcut:to-scratchpad").checked(f.scratch), "to-scratchpad", false);
-    show = show.submenu(Menu::airplay("On AirPlay", &f.airplay, ""));
-    m = m.submenu(show).separator();
+    show = show.submenu(Menu::airplay("On TV", &f.airplay, ""));
+    m = m.submenu(show);
+    if let Some(allowed) = f.capture {
+        m = m.item("Keyboard Capture", CAPTURE).checked(allowed);
+    }
+    m = m.separator();
     if f.path.is_some() {
         m = m.item(tracker::LABEL, tracker::COMMAND);
     }
@@ -613,6 +625,18 @@ pub fn build(f: &Facts) -> Menu {
         Some((label, keys, enabled)) => item(m, quit_label(f, Some(label)), "app-quit", keys.clone(), *enabled),
         None => item(m, quit_label(f, None), "quit-all", app_keys(f, "quit"), true),
     }
+}
+
+const CAPTURE: &str = "keyboard-capture";
+
+/// Keyboard Capture the other way around, on the connection that offered
+/// it.
+fn choose_capture(mut c: Client) {
+    let _ = std::thread::Builder::new().name("window-menu-capture".into()).spawn(move || {
+        if let Err(e) = c.request(&Request::ChooseKeyboardCapture) {
+            tracing::warn!("Keyboard Capture wasn't changed: {e}");
+        }
+    });
 }
 
 /// A command for the windows of a group: whether it closes (else hides),
@@ -934,6 +958,11 @@ impl View for Layer {
                                 rename::open(c, target, draft.clone());
                             }
                         }
+                        _ if cmd == CAPTURE => {
+                            if let Some(c) = connection.take() {
+                                choose_capture(c);
+                            }
+                        }
                         (Some(path), _) if cmd == tracker::COMMAND => {
                             if let Err(e) = tracker::open(path) {
                                 tracing::warn!("couldn't show {} in Tracker: {e}", path.display());
@@ -941,7 +970,7 @@ impl View for Layer {
                         }
                         (_, Some(Some(receiver))) => {
                             if let Err(e) = olo_protocol::airplay::show_on(receiver, &olo_protocol::airplay::Shown::Window { id: target, title: title.clone() }) {
-                                tracing::warn!("couldn't show the window on AirPlay: {e}");
+                                tracing::warn!("couldn't show the window on the receiver: {e}");
                             }
                         }
                         (_, Some(None)) => {
@@ -1127,7 +1156,8 @@ mod tests {
                 a11y: None,
                 size: (1440, 900),
             }]),
-            airplay: vec![olo_protocol::airplay::Paired { device_id: "AA:BB:CC:DD:EE:FF".into(), name: "Front Room".into() }],
+            airplay: vec![olo_protocol::airplay::Paired { device_id: "AA:BB:CC:DD:EE:FF".into(), name: "Front Room".into(), ..Default::default() }],
+            capture: Some(true),
         };
         fn commands(m: &Menu, out: &mut Vec<String>) {
             for item in &m.items {
@@ -1165,6 +1195,7 @@ mod tests {
                     "float",
                     "float-group",
                     "unfloat",
+                    CAPTURE,
                     tracker::COMMAND,
                 ]
                 .contains(&c.as_str());
@@ -1176,7 +1207,15 @@ mod tests {
         let mut stuck = Vec::new();
         commands(&build(&Facts { screens: None, ..facts.clone() }), &mut stuck);
         assert!(!stuck.iter().any(|c| c.starts_with("agent-screen")));
-        // Each receiver paired with, and the way to pair another.
+        // Keyboard Capture only for a program that asked for the keyboard.
+        assert!(
+            all.contains(&CAPTURE.to_owned()) && {
+                let mut never = Vec::new();
+                commands(&build(&Facts { capture: None, ..facts.clone() }), &mut never);
+                !never.contains(&CAPTURE.to_owned())
+            }
+        );
+        // Each receiver paired with, and the way to add another.
         assert!(all.contains(&"airplay-on:AA:BB:CC:DD:EE:FF".to_owned()) && all.contains(&"airplay-settings".to_owned()));
         // Remove from Group only for a window in one.
         assert!(all.windows(2).any(|items| items == ["ungroup", "bundle"]));
@@ -1483,7 +1522,26 @@ mod tests {
             .collect();
         assert_eq!(
             tops,
-            ["Hide ▸", "Roll Up", "Send to Back", "—", "Zoom ▸", "Tile ▸", "—", "Pin ▸", "Move ▸", "Show ▸", "—", "Remove from Group", "Bundle 3 Tabs", "Rename Window…", "—", "Close ▸", "Quit Gedit"]
+            [
+                "Hide ▸",
+                "Roll Up",
+                "Send to Back",
+                "—",
+                "Zoom ▸",
+                "Tile ▸",
+                "—",
+                "Pin ▸",
+                "Move ▸",
+                "Show ▸",
+                "Keyboard Capture",
+                "—",
+                "Remove from Group",
+                "Bundle 3 Tabs",
+                "Rename Window…",
+                "—",
+                "Close ▸",
+                "Quit Gedit"
+            ]
         );
         assert_eq!(said(within(&menu, "Zoom")).iter().map(|(l, ..)| l.as_str()).collect::<Vec<_>>(), ["Zoom", "Zoom Vertically", "Zoom Horizontally", "Back to Its Own Size"]);
         assert_eq!(said(within(&menu, "Show")).iter().map(|(l, ..)| l.as_str()).collect::<Vec<_>>(), ["Always on Top", "On All Workspaces", "In the Scratchpad"]);

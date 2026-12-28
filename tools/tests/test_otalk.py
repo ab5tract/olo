@@ -1052,6 +1052,7 @@ class PilotTest(unittest.TestCase):
                     self.assertEqual(session.program, target / folder / "otalk")
                     self.assertEqual(session.env["TSESSION_PROFILE"], folder)
                     self.assertEqual(session.env["CARGO_TARGET_DIR"], str(target))
+                    self.assertEqual(session.env["TSESSION_TARGET"], str(target))
                     self.assertTrue(all(session.program.with_name(name).is_file() for name in names))
                     if failure == "session":
                         raise RuntimeError("session failed")

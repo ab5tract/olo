@@ -1,6 +1,6 @@
 //! The controls on the screen while a person records
-//! (`olo-screenshot --controls`, which `--toggle-record` starts beside
-//! the recorder): a small bar at the top of the screen, as CleanShot X's,
+//! (`olo-screenshot --controls`, which `--toggle-record` starts once its
+//! status is there): a small bar at the top of the screen, as CleanShot X's,
 //! with the record light, how long it has recorded (pauses left out),
 //! and Pause (Resume), Mark, Restart, Discard and Stop. It is a layer
 //! surface in `CONTROLS_NAMESPACE`, which app_server leaves out of every
@@ -9,20 +9,26 @@
 //! `olo-screenshot --pause`, `--mark`, `--discard`, `--stop`.
 //!
 //! It follows the recorder's status file (`olo_protocol::recording`,
-//! watched, never polled): paused or going, and its clock (`recorded_ms`
-//! as of `as_of`), which ticks here once a second while it records and
-//! not at all while paused. It goes when the recording does.
+//! watched, and polled only if a watch fails): paused or
+//! going, and its clock (`recorded_ms` as of `as_of`), which ticks here once
+//! a second while it records and not at all while paused. It goes when the
+//! recording does.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use olo_kit::{
     Bounds, BoxShadow, ClickEvent, Corners, Cx, Element, FontWeight, LayerKeyboard, LayerShellLayer, ParentElement as _, Styled as _, View, WindowOptions, canvas, div, hsla, metrics as m, point, px,
     size, style, theme,
     widgets::{Button, DEFAULT_RING, SMALL_BUTTON_HEIGHT, StringView, button_width},
 };
-use olo_protocol::recording::{CONTROLS_NAMESPACE, Going, going};
+use olo_protocol::recording::{CONTROLS_NAMESPACE, Going};
 
-use crate::recording::{self, BarAction};
+use olo_system::process::Id;
+
+use crate::{
+    args,
+    recording::{self, Did, look_within, recorder_of},
+};
 
 const APP_ID: &str = "olo.screenshot-controls";
 /// From the top of the screen to the bar.
@@ -36,10 +42,18 @@ const LIGHT: f32 = 14.0;
 enum Msg {
     /// The status file changed.
     Changed,
-    /// An action finished (the recorder told): the status says the rest.
-    Done(Option<Busy>, i32),
+    /// The recorder exited, possibly without removing its status file.
+    Ended,
+    /// The thread waiting on the recorder's pidfd couldn't start or wait.
+    CheckExit,
+    /// The action that the bar was busy with, if it was, finished: the
+    /// status says the rest. Or it failed, and the recording goes on.
+    Done { busy: Option<Busy>, goes_on: bool, settings_changed: bool },
     /// The clock's tick (the one numbered so: an older one is dropped).
     Tick(u64),
+    /// The status file to be read though nothing said that it changed (the
+    /// one numbered so).
+    Look(u64),
 }
 
 /// What the person asked for, while the recorder does it.
@@ -51,7 +65,12 @@ enum Busy {
 }
 
 struct Controls {
+    /// The recording they are of, as it was last read. They are never
+    /// another's, which has its own.
     going: Going,
+    ended: bool,
+    check_exit: bool,
+    retry_read: bool,
     busy: Option<Busy>,
     settings_changed: bool,
     /// The bar's size as last laid out (points), to fit the window to it.
@@ -59,7 +78,11 @@ struct Controls {
     /// The clock's tick that counts (one asked for since isn't waited
     /// for twice).
     tick: u64,
-    _watch: Option<olo_kit::watch::Watch>,
+    /// The status file, and what tells of its changes.
+    path: PathBuf,
+    watch: Option<olo_kit::watch::Watch>,
+    /// The look at it that counts, as `tick`.
+    look: u64,
 }
 
 /// `m:ss`, or `h:mm:ss` past an hour.
@@ -81,13 +104,6 @@ fn widest(ms: u64) -> &'static str {
 }
 
 impl Controls {
-    fn finished(&mut self, action: Busy, status: i32) {
-        if self.busy == Some(action) && status != 0 {
-            self.busy = None;
-            self.settings_changed = action == Busy::Restarting && status == recording::SETTINGS_CHANGED;
-        }
-    }
-
     /// The clock's next tick (on the second, as it counts), while it
     /// records; none while paused or counting down.
     fn schedule(&mut self, cx: &mut Cx<Self>) {
@@ -99,18 +115,77 @@ impl Controls {
         cx.after(Duration::from_millis(next + 5), Msg::Tick(self.tick));
     }
 
-    /// Run `act` (it waits for the recorder) off the window's looper.
-    fn act(&mut self, busy: Option<Busy>, act: BarAction, cx: &mut Cx<Self>) {
+    /// The status looked at again after a moment, where nothing would tell of
+    /// a change to it.
+    fn look_again(&mut self, cx: &mut Cx<Self>) {
+        self.look += 1;
+        let watch = if self.check_exit || self.retry_read { None } else { self.watch.as_ref() };
+        if let Some(within) = look_within(watch, &self.path) {
+            cx.after(within, Msg::Look(self.look));
+        }
+    }
+
+    /// The recording as its status has it now.
+    fn follow(&mut self, cx: &mut Cx<Self>) {
+        if !self.ended {
+            // A read error says nothing about whether the recorder ended.
+            // Keep its buttons and report the error once while we retry.
+            let status = recording::read_status();
+            if let Err(e) = &status
+                && !self.retry_read
+            {
+                eprintln!("olo-screenshot: {e}");
+            }
+            self.retry_read = status.is_err();
+            self.look_again(cx);
+            let Ok(status) = status else { return };
+            if let Some(g) = status.filter(|now| recorder_of(now) == recorder_of(&self.going)) {
+                if self.tick == 0 || self.going != g {
+                    self.going = g;
+                    self.schedule(cx);
+                    cx.invalidate();
+                }
+                return;
+            }
+        }
+        // Restart runs in this process. Let it start the next recorder.
+        if self.busy != Some(Busy::Restarting) {
+            olo_kit::quit();
+        }
+    }
+
+    /// Run `act` (it waits for the recorder) off the window's looper. It is
+    /// told which recorder: another recording may have begun by the time it
+    /// looks, and that one isn't these controls'.
+    fn act(&mut self, busy: Option<Busy>, act: fn(Option<Id>) -> Did, cx: &mut Cx<Self>) {
         if self.busy.is_some() {
             return;
         }
-        self.busy = busy;
         if busy.is_some() {
             self.settings_changed = false;
         }
+        self.busy = busy;
         cx.invalidate();
-        let expected = self.going.clone();
-        cx.work(move || act.apply(&expected), move |status| Msg::Done(busy, status));
+        let of = recorder_of(&self.going);
+        let done = move || {
+            let did = act(Some(of));
+            let goes_on = did.as_ref().is_err_and(|e| !e.ending);
+            let settings_changed = did.as_ref().is_err_and(recording::Failed::settings_changed);
+            recording::say(did);
+            (goes_on, settings_changed)
+        };
+        cx.work(done, move |(goes_on, settings_changed)| Msg::Done { busy, goes_on, settings_changed });
+    }
+
+    fn finished(&mut self, busy: Option<Busy>, goes_on: bool, settings_changed: bool) {
+        if busy.is_some() && goes_on {
+            self.busy = None;
+            self.settings_changed = busy == Some(Busy::Restarting) && settings_changed;
+        } else if busy == Some(Busy::Restarting) {
+            // The next recorder started or failed. The first may still be
+            // discarding its output.
+            self.busy = Some(Busy::Discarding);
+        }
     }
 }
 
@@ -119,18 +194,22 @@ impl View for Controls {
 
     fn message(&mut self, m: Msg, cx: &mut Cx<Self>) {
         match m {
-            Msg::Changed | Msg::Done(..) => match current((self.going.pid, self.going.started)) {
-                Some(g) => {
-                    if let Msg::Done(Some(action), status) = m {
-                        self.finished(action, status);
-                    }
-                    self.going = g;
-                    self.schedule(cx);
-                    cx.invalidate();
-                }
-                // The recording ended (stopped, discarded): so do we.
-                None => olo_kit::quit(),
-            },
+            Msg::Changed => self.follow(cx),
+            Msg::CheckExit => {
+                self.check_exit = true;
+                self.look_again(cx);
+            }
+            Msg::Ended => {
+                self.ended = true;
+                self.follow(cx);
+            }
+            Msg::Look(n) if n == self.look => self.follow(cx),
+            Msg::Look(_) => {}
+            Msg::Done { busy, goes_on, settings_changed } => {
+                self.finished(busy, goes_on, settings_changed);
+                cx.invalidate();
+                self.follow(cx);
+            }
             Msg::Tick(n) if n == self.tick => {
                 self.schedule(cx);
                 cx.invalidate();
@@ -170,8 +249,8 @@ impl View for Controls {
             self.size = (w, h);
             cx.resize_window(size(px(w), px(h)));
         }
-        let on = |busy: Option<Busy>, act: BarAction| cx.listener(move |c: &mut Controls, _: &ClickEvent, cx| c.act(busy, act, cx));
-        let toggle_pause = BarAction::Pause(!paused);
+        let on = |busy: Option<Busy>, act: fn(Option<Id>) -> Did| cx.listener(move |c: &mut Controls, _: &ClickEvent, cx| c.act(busy, act, cx));
+        let toggle_pause: fn(Option<Id>) -> Did = if paused { |of| recording::pause(false, of) } else { |of| recording::pause(true, of) };
         let back = canvas(move |g, b| {
             let p = theme::palette();
             let bar = Bounds::new(b.origin + point(px(SHADOW), px(SHADOW * 0.6)), size(px(bar_w), px(bar_h)));
@@ -198,10 +277,10 @@ impl View for Controls {
             row = row
                 .child(div().w(px(time_w)).child(StringView::new(time_text)))
                 .child(Button::new(pause).id("pause").small().beside(style::PLAIN_SIZE).min_width(pause_w).on_click(on(None, toggle_pause)))
-                .child(Button::new("Mark").small().beside(style::PLAIN_SIZE).on_click(on(None, BarAction::Mark)))
-                .child(Button::new("Restart").small().beside(style::PLAIN_SIZE).on_click(on(Some(Busy::Restarting), BarAction::Restart)))
-                .child(Button::new("Discard").small().beside(style::PLAIN_SIZE).on_click(on(Some(Busy::Discarding), BarAction::Discard)))
-                .child(Button::new("Stop").small().beside(style::PLAIN_SIZE).default(true).on_click(on(Some(Busy::Stopping), BarAction::Stop)));
+                .child(Button::new("Mark").small().beside(style::PLAIN_SIZE).on_click(on(None, |of| recording::mark("", of))))
+                .child(Button::new("Restart").small().beside(style::PLAIN_SIZE).on_click(on(Some(Busy::Restarting), recording::restart)))
+                .child(Button::new("Discard").small().beside(style::PLAIN_SIZE).on_click(on(Some(Busy::Discarding), recording::discard)))
+                .child(Button::new("Stop").small().beside(style::PLAIN_SIZE).default(true).on_click(on(Some(Busy::Stopping), recording::stop)));
         }
         // The bar hangs from the top of the display. Extend it below
         // the buttons so Stop stays under the pointer.
@@ -229,35 +308,31 @@ impl View for Controls {
     }
 }
 
-fn current((pid, started): (u32, u64)) -> Option<Going> {
-    going().filter(|g| (g.pid, g.started) == (pid, started))
-}
-
-/// `--controls`: shown while the recording on this display goes.
+/// `--controls [PID@START]`: shown while the recording on this display
+/// goes, or that recorder's and no other: it starts them once its status is
+/// there, and may have ended before they look.
 pub fn run(args: &[String]) -> std::process::ExitCode {
-    // The recorder counts down first: its status comes when it's ready.
+    let Ok(of) = args::value(args, "--controls").map(str::parse::<Id>).transpose() else {
+        eprintln!("olo-screenshot: --controls takes the recorder they are of, as PID@START, or nothing");
+        return std::process::ExitCode::from(2);
+    };
     let path = olo_protocol::recording::path_for(&olo_protocol::recording::this_display());
-    let first = if let [_, pid, started] = args {
-        let (Ok(pid), Ok(started)) = (pid.parse(), started.parse()) else { return std::process::ExitCode::from(2) };
-        current((pid, started))
-    } else {
-        // Older recorders launched the bar before publishing status.
-        let (tx, rx) = std::sync::mpsc::channel();
-        let _watch = olo_kit::watch::watch([path.clone()], move |_| {
-            let _ = tx.send(());
-        });
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Some(g) = going() {
-                break Some(g);
-            }
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() || rx.recv_timeout(left).is_err() {
-                break None;
-            }
+    let (first, recorder) = match recording::current(of) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("olo-screenshot: {e}");
+            return std::process::ExitCode::FAILURE;
         }
     };
-    let Some(first) = first else { return std::process::ExitCode::SUCCESS };
+    // Earlier menu recorders sent PID and wall-clock start separately.
+    if let [flag, _, started] = args
+        && flag == "--controls"
+        && of.is_some_and(|id| !id.is_known())
+        && started.parse::<u64>().ok() != Some(first.started)
+    {
+        return std::process::ExitCode::SUCCESS;
+    }
     olo_kit::run(APP_ID, move |_| {
         // On the display being recorded (a window's: the one it's on),
         // not wherever a surface that names none is put (the main one).
@@ -273,12 +348,21 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
             });
         olo_kit::open_window(options, move |cx| {
             let to = cx.messenger();
-            let watch = olo_kit::watch::watch([path], move |_| {
+            let watch = olo_kit::watch::watch([path.clone()], move |_| {
                 to.send(Msg::Changed);
             });
-            cx.messenger().send(Msg::Changed);
-            let mut c = Controls { going: first, busy: None, settings_changed: false, size: (0.0, 0.0), tick: 0, _watch: watch };
-            c.schedule(cx);
+            // A killed recorder leaves its status file and can still appear
+            // in /proc until its parent reaps it. Its pidfd reports the exit.
+            let to = cx.messenger();
+            let watcher = std::thread::Builder::new().name("recording-exit".into()).spawn(move || {
+                to.send(match recorder.ended_within(Duration::MAX) {
+                    Ok(true) => Msg::Ended,
+                    _ => Msg::CheckExit,
+                });
+            });
+            let mut c = Controls { going: first, ended: false, check_exit: watcher.is_err(), retry_read: false, busy: None, settings_changed: false, size: (0.0, 0.0), tick: 0, path, watch, look: 0 };
+            // (Read again: it may have changed before it was watched.)
+            c.follow(cx);
             c
         });
     });
@@ -291,12 +375,25 @@ mod tests {
 
     #[test]
     fn a_refused_restart_leaves_stop_and_pause_available() {
-        let going = Going { pid: 42, path: "example.mp4".into(), started: 100, what: "display".into(), paused: false, recording: true, recorded_ms: 920, as_of: 0, args: vec![], output: None };
-        let mut bar = Controls { going, busy: Some(Busy::Restarting), settings_changed: false, size: (0., 0.), tick: 0, _watch: None };
-        bar.finished(Busy::Restarting, recording::SETTINGS_CHANGED);
+        let going =
+            Going { pid: 42, start: 1234, path: "example.mp4".into(), started: 100, what: "display".into(), paused: false, recording: true, recorded_ms: 920, as_of: 0, args: vec![], output: None };
+        let mut bar = Controls {
+            going,
+            ended: false,
+            check_exit: false,
+            retry_read: false,
+            busy: Some(Busy::Restarting),
+            settings_changed: false,
+            size: (0., 0.),
+            tick: 0,
+            path: PathBuf::new(),
+            watch: None,
+            look: 0,
+        };
+        bar.finished(Some(Busy::Restarting), true, true);
         assert!(bar.busy.is_none() && bar.settings_changed && bar.going.recording);
         bar.busy = Some(Busy::Stopping);
-        bar.finished(Busy::Stopping, 1);
+        bar.finished(Some(Busy::Stopping), true, false);
         assert!(bar.busy.is_none() && !bar.settings_changed);
     }
 

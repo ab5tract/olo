@@ -91,7 +91,7 @@ pub struct Inspector {
     tab: usize,
     details: Option<Result<Details, String>>,
     /// Each thread's ticks at the last reading, and when.
-    before: Option<(Instant, HashMap<i32, u64>)>,
+    before: Option<(Instant, HashMap<Id, u64>)>,
     thread_cpu: HashMap<i32, f64>,
     /// Threads, open files, memory maps, environment, limits.
     lists: [ListModel; 5],
@@ -141,10 +141,10 @@ impl Inspector {
     fn take(&mut self, d: Result<Details, String>) {
         if let Ok(d) = &d {
             let now = Instant::now();
-            let ticks: HashMap<i32, u64> = d.threads.iter().map(|t| (t.tid, t.ticks)).collect();
+            let ticks: HashMap<Id, u64> = d.threads.iter().filter(|t| t.start != 0).map(|t| (Id::new(t.tid, t.start), t.ticks)).collect();
             if let Some((at, was)) = &self.before {
                 let secs = now.duration_since(*at).as_secs_f64().max(0.001);
-                self.thread_cpu = ticks.iter().map(|(tid, t)| (*tid, was.get(tid).map_or(0.0, |w| t.saturating_sub(*w) as f64 / self.hz / secs * 100.0))).collect();
+                self.thread_cpu = ticks.iter().map(|(id, t)| (id.pid, was.get(id).map_or(0.0, |w| t.saturating_sub(*w) as f64 / self.hz / secs * 100.0))).collect();
             } else if self.shared.route == crate::Route::Example
                 && let Some(proc) = &self.seen.proc
             {
@@ -169,12 +169,10 @@ impl Inspector {
         self.seen = seen;
     }
 
-    /// Whether its process has quit, or had before this opened. From then
-    /// on nothing is asked about it or done to it: another process may have
-    /// its number. (One that the last sample lists is there, though its
-    /// details couldn't be read this time.)
+    /// A failed details read says nothing about whether the process
+    /// exited, even if it arrives before the first process list.
     fn gone(&self) -> bool {
-        self.process.start.is_none() || (self.seen.proc.is_none() && (self.seen.listed || matches!(self.details, Some(Err(_)))))
+        self.process.start.is_none() || (self.seen.listed && self.seen.proc.is_none())
     }
 
     /// The inspected process, where `id` is its number alone: that means it
@@ -194,7 +192,7 @@ impl Inspector {
         let mut parts = command.split(':');
         match (parts.next(), parts.next()) {
             (Some("quit-process" | "force-quit-process"), None) => true,
-            (Some("signal" | "nice" | "quit" | "force-quit" | "copy-command" | "show-program"), Some(ids)) => {
+            (Some("signal" | "nice" | "quit" | "force-quit" | "copy-command" | "show-program" | "select" | "inspect"), Some(ids)) => {
                 crate::id_list(ids).is_some_and(|ids| ids.into_iter().any(|id| self.own(id).unwrap_or(id) == self.process))
             }
             _ => false,
@@ -205,7 +203,7 @@ impl Inspector {
     /// inspected one is named by when it started too. The app would take its
     /// number alone for whichever process it lists by that, or has it now.
     fn for_app(&self, command: &str) -> String {
-        if let Some((what @ ("quit" | "force-quit" | "copy-pid" | "copy-command" | "show-program"), ids)) = command.split_once(':')
+        if let Some((what @ ("quit" | "force-quit" | "copy-pid" | "copy-command" | "show-program" | "select" | "inspect"), ids)) = command.split_once(':')
             && let Some(ids) = crate::id_list(ids)
         {
             let ids: Vec<Id> = ids.into_iter().map(|id| self.own(id).unwrap_or(id)).collect();
@@ -221,8 +219,8 @@ impl Inspector {
         let nices: Vec<i32> = self.seen.proc.iter().map(|p| p.nice).collect();
         let procs: Vec<&Proc> = self.seen.proc.iter().collect();
         let background = Background::of(&procs, crate::uid(), &self.shared.background, &self.shared.supervisor);
-        let ids = if self.gone() { vec![] } else { vec![self.process] };
-        crate::menus(&self.shared.settings, &self.shared.sections, self.shared.access, &ids, &nices, background, true)
+        let process = self.seen.proc.is_some().then_some(self.process);
+        crate::menus(&self.shared.settings, &self.shared.sections, self.shared.access, process.as_slice(), &nices, background, true)
     }
 
     /// `command` from its menus and buttons: the Process menu's acting
@@ -857,7 +855,11 @@ impl View for Inspector {
         } else {
             match &self.details {
                 None => div().size_full().child(EmptyState::new("Reading…")).into_any_element(),
-                Some(Err(e)) => div().size_full().child(EmptyState::new(e.clone())).into_any_element(),
+                Some(Err(e)) => {
+                    // An older helper could report a quit for an unreadable status file.
+                    let text = if proc.is_some() && e == tr("The process has quit.") { tr("Reading…").to_owned() } else { e.clone() };
+                    div().size_full().child(EmptyState::new(text)).into_any_element()
+                }
                 Some(Ok(d)) => {
                     let d = d.clone();
                     match self.tab {
@@ -906,8 +908,8 @@ impl View for Inspector {
                 menu::popup(cx, signal_menu(&[process]), b, Corner::BottomLeft, move |cmd, cx| Inspector::run(&to, cmd, cx));
             }))
             .child(div().flex_1())
-            .child(quit.on_click(move |_, cx| Inspector::run(&quit_me, &format!("quit:{process}"), cx)))
-            .child(force.on_click(move |_, cx| Inspector::run(&force_me, &format!("force-quit:{process}"), cx)));
+            .child(quit.on_click(move |_, cx| Inspector::run(&quit_me, "quit-process", cx)))
+            .child(force.on_click(move |_, cx| Inspector::run(&force_me, "force-quit-process", cx)));
         div().size_full().flex().flex_col().bg(c(p.panel_background)).child(bar).child(
             div()
                 .flex_1()
@@ -920,5 +922,128 @@ impl View for Inspector {
                 .child(div().flex_1().min_h_0().child(page))
                 .children((!short && width >= foot_width).then_some(foot)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use olo_kit::{WindowOptions, lint};
+    use std::sync::mpsc;
+
+    fn inspector(cx: &mut Cx<Inspector>) -> Inspector {
+        let shared = Shared {
+            route: crate::Route::Standalone,
+            settings: Default::default(),
+            access: Access::Full,
+            sections: crate::sections_for(false, false),
+            background: Default::default(),
+            supervisor: Default::default(),
+            clock: Instant::now(),
+        };
+        let row = crate::background_tests::process(42, 1, "example", "/bin/example", &[]);
+        let id = row.id();
+        Inspector::new(id, row.name.clone(), 0, shared, Some(Seen::of(&[row], &System::default(), id)), cx)
+    }
+
+    #[test]
+    fn a_thread_number_used_again_starts_at_zero_cpu() {
+        let _lint = lint::Lint::new();
+        let window = olo_kit::open_window(WindowOptions::new("Example", 950.0, 620.0), inspector);
+        let (send, recv) = mpsc::channel();
+        window.update(move |v, cx| {
+            let rates = [(10, 100), (11, 115), (11, 130), (0, 145), (0, 160)].map(|(start, ticks)| {
+                let mut thread = crate::details::Thread { tid: 48, start, ticks, ..Default::default() };
+                if start == 0 {
+                    // A helper from before the upgrade didn't send the thread's start.
+                    let mut data = serde_json::to_value(thread).unwrap();
+                    data.as_object_mut().unwrap().remove("start");
+                    thread = serde_json::from_value(data).unwrap();
+                }
+                let details = Details { pid: 42, threads: vec![thread], ..Default::default() };
+                v.message(Msg::Details(Ok(Box::new(details))), cx);
+                v.thread_cpu.get(&48).copied().unwrap_or_default()
+            });
+            send.send(rates).unwrap();
+        });
+        let rates = recv.recv_timeout(lint::HANG_GUARD).unwrap();
+        window.close();
+        assert_eq!(rates[..2], [0.0, 0.0]);
+        assert!(rates[2] > 0.0);
+        assert_eq!(rates[3..], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn an_unreadable_status_before_the_first_sample_is_not_an_exit() {
+        let _lint = lint::Lint::new();
+        let window = olo_kit::open_window(WindowOptions::new("Example", 950.0, 620.0), |cx| {
+            let mut v = inspector(cx);
+            v.seen = Seen::default();
+            v
+        });
+        let controls = || {
+            lint::drawn(&window, |cx| {
+                let tree = agent::tree(cx);
+                let button = tree.nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(tr("Quit"))).unwrap();
+                assert!(menu::open_menu_by_key(cx, tr("Process")));
+                let menus = menu::open_menus(cx);
+                let item = menus.iter().find_map(|m| m.find_action("quit-process")).unwrap();
+                menu::put_away(cx);
+                (button.enabled, item.enabled, tree.nodes)
+            })
+        };
+        let (button, item, _) = controls();
+        window.update(|v, cx| v.message(Msg::Details(Err("Permission denied".into())), cx));
+        let (after, menu, nodes) = controls();
+        window.close();
+        assert!(nodes.iter().any(|n| n.name.as_deref() == Some("Permission denied")));
+        assert!(!nodes.iter().any(|n| n.name.as_deref() == Some(&olo_kit::tr!("Process {} has quit", 42))));
+        assert_eq!((button, after), (item, menu));
+    }
+
+    #[test]
+    fn quit_stays_in_the_inspector_and_its_number_never_means_another_process() {
+        if lint::own_program("inspector::tests::quit_stays_in_the_inspector_and_its_number_never_means_another_process").is_some() {
+            return;
+        }
+        let (send, received) = mpsc::channel();
+        let (opened, window) = mpsc::channel();
+        let _ended = lint::program_that_ends(move |app| {
+            olo_kit::message_handler(app, move |msg, _| {
+                if let Ok(msg) = msg.downcast::<crate::Msg>() {
+                    let _ = send.send(*msg);
+                }
+            });
+            opened.send(olo_kit::open_window(WindowOptions::new("Example", 950.0, 620.0), inspector)).unwrap();
+        });
+        let window = window.recv_timeout(lint::HANG_GUARD).unwrap();
+        // An older helper can report an unreadable status as a quit.
+        window.update(|v, cx| v.message(Msg::Details(Err(tr("The process has quit.").into())), cx));
+        let nodes = lint::drawn(&window, |cx| agent::tree(cx).nodes);
+        let quit = nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(tr("Quit"))).unwrap();
+        assert!(quit.enabled);
+        let at = olo_kit::point(px(quit.x + quit.width / 2.0), px(quit.y + quit.height / 2.0));
+        lint::drawn(&window, move |cx| cx.headless_click(at));
+        let next = || received.recv_timeout(lint::HANG_GUARD).unwrap();
+        let clicked = next();
+        window.update(|v, cx| {
+            v.command("select:42", cx);
+            v.command("inspect:42,40", cx);
+            v.message(Msg::Seen(Box::new(Seen { listed: true, ..Default::default() })), cx);
+            v.command("select:42", cx);
+            v.command("inspect:42,40", cx);
+            v.command("section:cpu", cx);
+        });
+        let mut commands = Vec::new();
+        while let crate::Msg::Command(cmd) = next() {
+            commands.push(cmd);
+            if commands.last().unwrap() == "section:cpu" {
+                break;
+            }
+        }
+        window.close();
+        assert_eq!(commands, ["select:42@7", "inspect:42@7,40", "section:cpu"]);
+        assert!(matches!(clicked, crate::Msg::Act(actions) if actions == [Action::Signal { process: Id::new(42, 7), signal: libc::SIGTERM }]));
+        assert!(!nodes.iter().any(|n| n.name.as_deref() == Some(tr("The process has quit."))));
     }
 }

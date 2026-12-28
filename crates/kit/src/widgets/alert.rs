@@ -327,6 +327,20 @@ fn explanation_height(text: &str, width: f32) -> f32 {
     (lines as f32 * style::PLAIN_SIZE * style::LINE_HEIGHT + gaps as f32 * QUESTION_GAP).ceil()
 }
 
+/// A question in bold, wrapped to the width it's given: the first part of a [`message`], and
+/// the title of a dialog that sets its own text out where that is too long for the one line
+/// of [`alert_title`].
+pub fn question(text: impl Into<SharedString>) -> Element {
+    div().relative().w_full().line_height(olo_interface::relative(style::LINE_HEIGHT)).font_weight(FontWeight::BOLD).child(text.into())
+}
+
+/// The height of [`question`] wrapped to `width`.
+pub fn question_height(text: &str, width: f32) -> f32 {
+    let mut wrapper = olo_interface::text_system().line_wrapper(style::ui_font(FontWeight::BOLD), px(style::PLAIN_SIZE));
+    let lines: usize = text.split('\n').map(|line| 1 + wrapper.wrap_line(&[olo_interface::LineFragment::text(line)], px(width)).count()).sum();
+    (lines as f32 * style::PLAIN_SIZE * style::LINE_HEIGHT).ceil()
+}
+
 /// An alert's message: where it is a question and what it means, a blank
 /// line between ("Restart the Window Server?\n\nThe screen goes blank
 /// …"), the question in bold and the rest under it, [`QUESTION_GAP`]
@@ -338,14 +352,7 @@ fn explanation_height(text: &str, width: f32) -> f32 {
 pub fn message(text: impl Into<SharedString>) -> Element {
     let text: SharedString = crate::words::of(text);
     match text.split_once("\n\n") {
-        Some((question, rest)) => div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(div().relative().w_full().line_height(olo_interface::relative(style::LINE_HEIGHT)).font_weight(FontWeight::BOLD).child(question.to_owned()))
-            .child(div().h(px(QUESTION_GAP)).flex_shrink_0())
-            .child(explanation(rest))
-            .into_element(),
+        Some((asked, rest)) => div().w_full().flex().flex_col().child(question(asked.to_owned())).child(div().h(px(QUESTION_GAP)).flex_shrink_0()).child(explanation(rest)).into_element(),
         None => explanation(&text),
     }
 }
@@ -353,11 +360,7 @@ pub fn message(text: impl Into<SharedString>) -> Element {
 /// The height of [`message`] wrapped to `width`.
 pub fn message_height(text: &str, width: f32) -> f32 {
     match text.split_once("\n\n") {
-        Some((question, rest)) => {
-            let mut wrapper = olo_interface::text_system().line_wrapper(style::ui_font(FontWeight::BOLD), px(style::PLAIN_SIZE));
-            let lines: usize = question.split('\n').map(|line| 1 + wrapper.wrap_line(&[olo_interface::LineFragment::text(line)], px(width)).count()).sum();
-            (lines as f32 * style::PLAIN_SIZE * style::LINE_HEIGHT).ceil() + QUESTION_GAP + explanation_height(rest, width)
-        }
+        Some((asked, rest)) => question_height(asked, width) + QUESTION_GAP + explanation_height(rest, width),
         None => explanation_height(text, width),
     }
 }

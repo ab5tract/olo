@@ -97,6 +97,12 @@ impl Server {
         Server { tx: channel().0, pane: None, recorded: Recorded::default() }
     }
 
+    /// `keys` come from app_server for the shortcut being recorded.
+    #[cfg(test)]
+    pub fn records(&self, keys: Option<&str>) {
+        *self.recorded.lock().unwrap() = Some(keys.map(Into::into));
+    }
+
     /// A link to the test: `sent` gets the settings, and None for
     /// `load_keyboard_layout`.
     #[cfg(test)]
@@ -387,6 +393,7 @@ fn only_a_closed_connection_repeats_a_change() {
             .env("OLO_SOCKET", home.path().join("server"))
             .env("OLO_DATA", std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"))
             .env("OLO_TEST_PREFS_WRITER", "1")
+            .envs(["OLO_DATA", "CARGO_MANIFEST_DIR"].into_iter().filter_map(|key| Some((key, std::env::var_os(key)?))))
             .output()
             .unwrap();
         let report = String::from_utf8_lossy(&output.stdout);

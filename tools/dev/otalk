@@ -113,7 +113,8 @@ class Session:
             (scratch / child).mkdir(mode=0o700)
             self.env[key] = str(scratch / child)
         self.env.update(TSESSION_DIR=str(scratch), TSESSION_TREE_ONLY="1", TMPDIR=str(scratch),
-                        CARGO_TARGET_DIR=str(program.parent.parent), TSESSION_PROFILE=program.parent.name,
+                        CARGO_TARGET_DIR=str(program.parent.parent), TSESSION_TARGET=str(program.parent.parent),
+                        TSESSION_PROFILE=program.parent.name,
                         OLO_POOL_PORT="0", OLO_POOL_PROXY_PORT="0",
                         OLO_REX_AGENTS_DIR=str(scratch / "agents"), REX_SERVER_SOCKET="unix://" + str(scratch / "no-rex"))
 

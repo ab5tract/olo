@@ -1907,11 +1907,14 @@ impl Hub {
             Some(FromHelper::Sources(s)) => self.take_sources(s, true),
             Some(FromHelper::Sample(s)) => self.take_sample(s, true),
             Some(FromHelper::Details { process, details }) => self.take_details(process, details),
-            Some(FromHelper::Done { result, .. }) => {
+            Some(FromHelper::Done { id, result }) => {
                 if let Err(r) = result {
                     self.alert(r.message);
                 }
-                self.refresh_soon();
+                // A rejected Inspect request mustn't prompt the same request again.
+                if id != helper::NO_ID {
+                    self.refresh_soon();
+                }
             }
             // Refused (the password dialog was cancelled) or gone.
             None => {
@@ -2044,7 +2047,6 @@ impl Hub {
 
 /// Start the standalone Activity Monitor.
 pub fn run() {
-    olo_crash::install();
     // A session or install from before the rename (Tabula) carries on.
     olo_xdg::legacy::adopt();
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -44,6 +44,8 @@ pub(crate) struct TestBackend {
     pub(crate) refuses_vrr: bool,
     pub(crate) refused_refresh: Option<i32>,
     pub(crate) allow_resolution_change: bool,
+    /// The session has the computer's seat (`Backend::has_the_seat`).
+    pub(crate) has_the_seat: bool,
     pub(crate) on_mode_commit: Option<ModeCommit>,
     /// Every switch of the displays on (true) or off for idleness.
     pub(crate) displays: Vec<bool>,
@@ -55,6 +57,9 @@ pub(crate) struct TestBackend {
 impl Backend for TestBackend {
     // (As udev's: a touchpad's swipes reach windows that take them.)
     const HAS_GESTURES: bool = true;
+    fn has_the_seat(&self) -> bool {
+        self.has_the_seat
+    }
     /// (A laptop's panels.)
     fn output_local(&self, _: &Output) -> bool {
         true
@@ -292,7 +297,7 @@ pub(crate) fn isolated_with_env<V: AsRef<OsStr>>(case: &str, env: &[(&str, V)], 
     let dirs = test_dir::new("panels.");
     let executable = std::env::current_exe().unwrap();
     let mut cmd = Command::new(executable);
-    cmd.args(["--exact", case, "--nocapture"]).env_clear().env(CASE_ENV, format!("{case}@{}", std::process::id())).env("TMPDIR", dirs.path());
+    cmd.args(["--exact", case, "--nocapture", "--include-ignored"]).env_clear().env(CASE_ENV, format!("{case}@{}", std::process::id())).env("TMPDIR", dirs.path());
     for bus in ["DBUS_SYSTEM_BUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS"] {
         cmd.env(bus, format!("unix:path={}/no-bus", dirs.path().display()));
     }

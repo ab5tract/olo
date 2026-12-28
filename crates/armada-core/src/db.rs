@@ -1288,9 +1288,9 @@ impl Db {
         })
     }
 
-    /// `agent` saved, its `updated_at` the time it was saved at. (Left with the time it was
-    /// read at, what was told of it from there looked no newer than a list read before the
-    /// change, and an app kept the list.)
+    /// Replace the entire row of a test fixture. The daemon edits the current row under
+    /// the writer with [`Self::update_agent`] or [`Self::update_agent_if`].
+    #[cfg(test)]
     pub fn save_agent(&self, agent: &mut StoredAgent) -> Result<(), DbError> {
         let encoded = SerializedAgent::encode(agent)?;
         let c = self.conn.lock().unwrap();

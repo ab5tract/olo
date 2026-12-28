@@ -958,8 +958,8 @@ if [ -n "$MACHINE" ]; then
     # there, and Git sets a pack's time to now when it writes an object the
     # pack has, which a commit does for its unchanged trees. A pack read by
     # a build script's git and changed while the suite built (01:02:41, dry
-    # run 1w, 2026-12-10) and Jato kept no record of the build whole, so the
-    # timed run built again and was refused. One btrfs here: the copy
+    # run 1w, 2026-12-10) left Jato no record of that build, so the timed
+    # run built again and was refused. One btrfs here: the copy
     # shares the store's blocks.)
     rm -rf "$WORK/git-objects"
     cp -a --reflink=auto "$GIT_DIR_OF_ALL/objects" "$WORK/git-objects" 2>> "$LOG" \
@@ -1017,16 +1017,13 @@ step "2. release verification"
 # disk, its target and Jato's cache on the kept disk, a read-only copy of
 # the toolchain rust-toolchain.toml pins on the machine's own disk, Jato the work
 # folder's copy, a cargo home of the kept disk's with the registry's copy.)
-# (Nothing is fetched there, in either of test-budget's halves
-# (CARGO_NET_OFFLINE): a build that fetched is one Jato doesn't keep, and
-# the timed phase then built the workspace again, 676 s against the 300,
-# 2026-12-08. A crate the copy lacks fails the run, named. Its budget,
-# SUITE_JATO_GB: Jato's default, a tenth of the disk, evicted the build's
-# own results before the timed phase could take them back, the same day.)
+# Use the machine's copy of the registry offline so Jato can keep
+# the build. Leave enough room for the next release's changes.
 SUITE_ENV=
 if [ -n "$MACHINE" ]; then
     rust=$("$REPO/tools/dev/release-rust" "$VM" "$MACHINE" 2>> "$LOG") || fail "couldn't copy and check the pinned Rust toolchain on the machine (see $LOG)"
-    SUITE_ENV="PATH=$(printf '%q' "$rust/toolchains/pinned/bin"):$OWN/bin:/usr/local/bin:/usr/bin:/usr/local/sbin:/usr/sbin CARGO_HOME=$OWN/cargo RUSTUP_HOME=$(printf '%q' "$rust") CARGO_NET_OFFLINE=true JATO_CACHE_DIR=$OWN/suite-jato JATO_MAX_SIZE=${SUITE_JATO_GB}GiB"
+    # suite_failed copies the build and test logs from the guest's /var/tmp.
+    SUITE_ENV="TMPDIR=/var/tmp PATH=$(printf '%q' "$rust/toolchains/pinned/bin"):$OWN/bin:/usr/local/bin:/usr/bin:/usr/local/sbin:/usr/sbin CARGO_HOME=$OWN/cargo RUSTUP_HOME=$(printf '%q' "$rust") CARGO_NET_OFFLINE=true JATO_CACHE_DIR=$OWN/suite-jato JATO_MAX_SIZE=${SUITE_JATO_GB}GiB"
     say "the suite's Rust toolchain copied to the machine's own disk at $rust"
 fi
 # (test-budget, this tree's (step 1), with one of its halves or both,
@@ -1102,7 +1099,7 @@ if [ -n "$MACHINE" ]; then
     SAMPLER=$!
 fi
 release_rc=0
-IN='jato cargo build --manifest-path tools/armada-elevation/Cargo.toml --release --locked --target-dir target/elevation && OLO_ARMADA_ELEVATION_PAYLOADS="$PWD/target/elevation/release" tools/browser/release-engine --workspace' \
+IN='mkdir -p target/armadad target/rex-link target/pool-host target/diskbackup-host && jato cargo build --manifest-path tools/armada-elevation/Cargo.toml --release --locked --target-dir target/elevation && OLO_ARMADA_ELEVATION_PAYLOADS="$PWD/target/elevation/release" tools/browser/release-engine --workspace' \
     in_image "${browser_args[@]}" -e "OLO_RELEASE_TAG=$TAG" -e "OLO_RELEASE_VERSION=$VERSION" -e "OLO_RELEASE_REPO=$PUBLISH_REPO" >> "$LOG" 2>&1 || release_rc=$?
 if [ -n "$MACHINE" ]; then
     memory_stop
@@ -1173,10 +1170,18 @@ direct_upgrade() (
     selected=$(/usr/bin/python3 -I "$area/check" prepare "$TAG" "$area/source.tar") || exit 1
     read -r previous commit <<< "$selected" || exit 1
     echo "Direct upgrade from $previous at $commit to $VERSION"
+    # Only the archive and check cross 9p. Give each run its own folder
+    # outside the release target. The container always sees /upgrade.
+    mounted=$area
+    if [ -n "$MACHINE" ]; then
+        mounted=$(guest mktemp -d /home/sam/olo-upgrade.XXXXXXXX) || exit 1
+        trap 'rm -r -- "$area"; guest rm -r -- "$mounted"' EXIT
+        guest cp "$area/check" "$area/source.tar" "$mounted/" || exit 1
+    fi
     IN='python3 -I -u /upgrade/check build /upgrade/source.tar /upgrade/previous "$OLD_TAG" "$OLD_COMMIT"' \
-        in_image -v "$area:/upgrade" -e "OLD_TAG=$previous" -e "OLD_COMMIT=$commit" \
+        in_image -v "$mounted:/upgrade" -e "OLD_TAG=$previous" -e "OLD_COMMIT=$commit" \
             -e "OLO_RELEASE_REPO=$PUBLISH_REPO" -e TMPDIR=/home/builder || exit 1
-    check=(/usr/bin/python3 -I -u "$area/check" run "$area/previous"
+    check=(/usr/bin/python3 -I -u "$mounted/check" run "$mounted/previous"
            "$ARCHIVE" "$VERSION" "$previous")
     if [ -n "$MACHINE" ]; then
         check=(guest "${check[@]}")

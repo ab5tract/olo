@@ -656,11 +656,11 @@ mod tests {
         }
     }
 
-    /// What laying out and rounding a window's worth of nodes costs (a
-    /// column of 300 rows, each a row of five boxes in a box: 1,801
-    /// nodes, one row changed each time, as a list does when a row's
-    /// text changes): `jato dev test --release -p olo-interface
-    /// rounding_cost -- --ignored --nocapture`.
+    /// Measure layout and rounding for 1,801 nodes in a column of
+    /// 300 rows. One row changes each time, as when its text changes.
+    /// Build with `jato dev test --release -p olo-interface --lib --no-run`.
+    /// To keep Jato's observer out of the measurement, run the reported
+    /// test executable directly with `rounding_cost --ignored --nocapture`.
     #[test]
     #[ignore]
     fn rounding_cost() {

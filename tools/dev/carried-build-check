@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", "/var/tmp")) as sc
     for folder, package, _ in scripts:
         manifest += f'[[bin]]\nname="{package}"\npath={json.dumps(str(repo / folder / "build.rs"))}\n'
     (work / "Cargo.toml").write_text(manifest)
-    runner = ["jato", "dev", "build", "--cargo-profile"] if shutil.which("jato") else ["cargo", "build"]
+    runner = ["jato", "dev", "build"] if shutil.which("jato") else ["cargo", "build"]
     # Jato dev chooses its own target. Direct Cargo uses this scratch folder.
     env = dict(os.environ, JATO_CACHE_DIR=str(work / "scripts-cache"), CARGO_TARGET_DIR=str(work / "target"))
     built = subprocess.run([*runner, "--manifest-path", work / "Cargo.toml", "--message-format=json-render-diagnostics"],

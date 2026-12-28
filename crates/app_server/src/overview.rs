@@ -663,8 +663,8 @@ fn name_pixmap(p: &olo_theme::Palette, name: &str, bold: bool, mark: &crate::win
     let mut pm = Pixmap::new(w.max(1) as u32, h.max(1) as u32).expect("overview name");
     let y = text::top_for_centre(h as f32 / 2.0, size, bold).round();
     let x = mark.draw(&mut pm, 0, h as f32 / 2., s, p.desktop_text);
-    text::draw(&mut pm, name, (x + u) as f32, y + u as f32, size, bold, p.desktop_text_shadow);
-    text::draw(&mut pm, name, x as f32, y, size, bold, p.desktop_text);
+    text::draw(&mut pm, name, (x + u) as f32, y + u as f32, (size, s), bold, p.desktop_text_shadow);
+    text::draw(&mut pm, name, x as f32, y, (size, s), bold, p.desktop_text);
     pm
 }
 
@@ -754,6 +754,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             held: None,
             drawn: RefCell::new(HashMap::new()),
         });
+        self.keyboard_capture_soon();
         // (Windows of other workspaces show in it, drawing: in sight.)
         self.sight_changed = true;
         // Off whatever window the pointer was over.
@@ -1025,6 +1026,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         // during the fade drops it nowhere. (Escape, then letting go over
         // another workspace, moved it there.)
         o.drag = None;
+        self.keyboard_capture_soon();
         // If the last matching window closes during a swipe, its next
         // motion would open the full Overview. Ignore it until lift.
         self.swipe_gives_way();

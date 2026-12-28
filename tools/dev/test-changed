@@ -17,6 +17,9 @@ crates/ selects olo-crash. Its every_program test reads both trees to
 check that programs install the crash reporter first.
 
 Run the fast tests with `jato dev test --no-fail-fast -p A -p B …`.
+Passwords and Preferences use --cargo-profile for Argon2. Under Jato,
+run the PAM tests through stay-home so they load the exact shared library
+that Cargo built with them.
 If the live tests need programs from other packages, build them together
 with `jato dev build`. The next Jato command can replace the target.
 Keep the helpers in a private directory for the live tests. Cargo runs
@@ -86,9 +89,12 @@ live_helpers = {
     "apps/passwords/src/access_test.rs": [("olo-bus", "olo-bus")],
     "apps/passwords/tests/resident.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
     "apps/phone/tests/service.rs": [("olo-system", "phone-standin")],
+    "apps/portal/src/inhibit.rs": [("olo-bus", "olo-bus")],
     "apps/portal/src/session_tests.rs": [("olo-bus", "olo-bus")],
     "apps/preferences/tests/backup_running.rs": [("app_server", "olo-app-server")],
+    "apps/rescue/tests/keyboard_capture.rs": [("app_server", "olo-app-server"), ("olo-palette", "olo-palette"), ("olo-rescue", "olo-rescue"), ("olo-session", "olo-session"), ("olo-wlproxy", "olo-wlproxy")],
     "apps/screenshot/src/bubble.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
+    "apps/screenshot/tests/recording_control.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
     "apps/screenshot/tests/to_path.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
     "apps/tracker/tests/desktop_quit.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus"), ("olo-session", "olo-session")],
     "apps/tracker/tests/reveal_several.rs": [("app_server", "olo-app-server"), ("olo-bus", "olo-bus")],
@@ -152,6 +158,21 @@ def keep_helpers(command, directory, binaries, cwd):
         return None
     return targets.pop()
 
+def pam_tests():
+    # Jato can put the PAM module and its test in different directories.
+    # Use both paths from the same build before another command replaces it.
+    home = runpy.run_path(str(repo / "tools/dev/stay-home"))
+    try:
+        found = home["programs"](["olo-pam-keyring"], repo)
+    except SystemExit as error:
+        if error.code != 2:
+            raise
+        return False
+    if not found or any(not library for _, _, _, library in found):
+        print("test-changed: Cargo did not report both the PAM tests and their module", file=sys.stderr)
+        return False
+    return not any(home["check"](found))
+
 def self_test():
     """Check which builds and tests run in a small tree with stand-in commands."""
 
@@ -160,7 +181,8 @@ def self_test():
         tool = root / "tools/dev/test-changed"
         tool.parent.mkdir(parents=True)
         shutil.copyfile(__file__, tool)
-        shutil.copyfile(Path(__file__).with_name("dev-artifacts"), tool.with_name("dev-artifacts"))
+        for helper in ("dev-build", "dev-artifacts"):
+            shutil.copyfile(Path(__file__).with_name(helper), tool.with_name(helper))
         (root / "Cargo.toml").write_text('[workspace]\nmembers = ["apps/*", "crates/*"]\nexclude = ["apps/alone", "tools/helper"]\n')
         changed, untracked = [], []
         for path, name, extra in [
@@ -177,6 +199,7 @@ def self_test():
 from pathlib import Path
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
+assert "OLO_TEST_BIN_DIR" not in os.environ and "OLO_TEST_CDYLIB" not in os.environ
 kept = os.environ.get("OLO_LIVE_TARGET")
 if name == "jato" or "--ignored" not in args:
     assert kept is None
@@ -300,11 +323,24 @@ else:
             stub.write_text("#!/usr/bin/python3 -I\n" + command + "\n")
             stub.chmod(0o700)
 
-        tool.with_name("stay-home").write_text('import sys\nprint("stay-home", *sys.argv[1:])\n')
+        tool.with_name("stay-home").write_text("""import os, sys
+def programs(packages, repo):
+    assert packages == ["olo-pam-keyring"]
+    return [("pam", repo, "test", None if os.environ["FAIL"] == "cdylib" else "module.so")]
+
+def check(found):
+    assert found[0][3] == "module.so"
+    print("stay-home pam")
+    return {}, ["pam"] if os.environ["FAIL"] == "pam" else [], []
+
+if __name__ == "__main__":
+    print("stay-home", *sys.argv[1:])
+""")
 
         def check(expected, fail="", extra=False, export=False, custom=False):
             env = {"PATH": folder, "CHANGED": "\n".join(changed), "UNTRACKED": "\n".join(untracked), "FAIL": fail,
-                   "CARGO_TARGET_DIR": "dev", "TMPDIR": folder, "OLO_LIVE_TARGET": "stale", "EXPORT": "yes" if export else "no"}
+                   "CARGO_TARGET_DIR": "dev", "TMPDIR": folder, "OLO_LIVE_TARGET": "stale", "EXPORT": "yes" if export else "no",
+                   "OLO_TEST_BIN_DIR": "stale", "OLO_TEST_CDYLIB": "stale"}
             if custom:
                 env.update(CARGO_TARGET_DIR="custom target", CARGO_BUILD_TARGET="x86_64-unknown-linux-gnu",
                            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="fixture-runner")
@@ -409,6 +445,35 @@ else:
         build = (f"{build_prefix} -p app_server -p olo-bus -p olo-lock -p olo-notifications -p olo-session -p olo-styled-edit"
                  " --bin olo-app-server --bin olo-bus --bin olo-lock --bin olo-notifications --bin olo-session --bin olo-styled-edit")
         check([tests, build, tests + live + "check_app_server check_deskbar check_tracker"])
+        # The window server launches Rescue from its own directory.
+        changed[:] = ["apps/rescue/tests/keyboard_capture.rs"]
+        rescue = root / changed[0]
+        rescue.parent.mkdir(parents=True)
+        (rescue.parents[1] / "Cargo.toml").write_text('[package]\nname = "olo-rescue"\n')
+        rescue.write_text('#[ignore = "live: desktop"]\nfn capture() {}\n')
+        tests = f"{fast} -p olo-crash -p olo-rescue"
+        build = (f"{build_prefix} -p app_server -p olo-palette -p olo-rescue -p olo-session -p olo-wlproxy"
+                 " --bin olo-app-server --bin olo-palette --bin olo-rescue --bin olo-session --bin olo-wlproxy")
+        check([tests, build, tests + live + "capture"])
+        for name in ("passwords", "preferences"):
+            changed[:] = [f"apps/{name}/lib.rs"]
+            crate = (root / changed[0]).parent
+            crate.mkdir()
+            (crate / "Cargo.toml").write_text(f'[package]\nname = "olo-{name}"\n')
+            (crate / "lib.rs").touch()
+            check([f"jato dev test --cargo-profile --no-fail-fast -p olo-crash -p olo-{name}"])
+        changed[:] = ["crates/pam-keyring/lib.rs"]
+        pam = (root / changed[0]).parent
+        pam.mkdir(parents=True)
+        (pam / "Cargo.toml").write_text('[package]\nname = "olo-pam-keyring"\n')
+        (pam / "lib.rs").touch()
+        runs = ["jato dev test --doc -p olo-pam-keyring", f"{fast} -p olo-crash"]
+        check([*runs, "stay-home pam"])
+        check([*runs, "stay-home pam"], fail="pam")
+        check(runs, fail="cdylib")
+        (root / "jato").chmod(0o600)
+        check(["cargo test --no-fail-fast -p olo-crash -p olo-pam-keyring"])
+        (root / "jato").chmod(0o700)
         # A removed program has no package to select by its file.
         changed[:] = ["crates/gone/src/main.rs"]
         check([f"{fast} -p olo-crash"])
@@ -489,7 +554,8 @@ if base == "--self-test":
     self_test()
     sys.exit(0)
 
-os.environ.pop("OLO_LIVE_TARGET", None)
+for key in ("OLO_LIVE_TARGET", "OLO_TEST_BIN_DIR", "OLO_TEST_CDYLIB"):
+    os.environ.pop(key, None)
 
 def git_paths(*args: str) -> list[str]:
     """The paths a git command lists with `-z`: each whole, as the file
@@ -685,6 +751,7 @@ if target := os.environ.get("CARGO_TARGET_DIR"):
 
 jato = shutil.which("jato")
 driver = ["jato", "dev"] if jato else ["cargo"]
+test_command = runpy.run_path(str(repo / "tools/dev/dev-build"))["command"]
 
 for root, packages in sorted(workspaces.items()):
     relative = (root / "Cargo.toml").relative_to(repo)
@@ -712,9 +779,17 @@ for root, packages in sorted(workspaces.items()):
         if subprocess.run(command, cwd=repo).returncode:
             failed.append(f"{relative} populated home")
         continue
-    command = [*driver, "test", "--no-fail-fast"]
-    for package in sorted(packages):
-        command.extend(["-p", package])
+    if jato and root == repo and "olo-pam-keyring" in packages:
+        print("== fast tests: olo-pam-keyring and its module", flush=True)
+        if not pam_tests():
+            failed.append("olo-pam-keyring tests")
+        if subprocess.run([*driver, "test", "--doc", "-p", "olo-pam-keyring"], cwd=root).returncode:
+            failed.append("olo-pam-keyring doc tests")
+        packages.pop("olo-pam-keyring")
+        if not packages:
+            continue
+    selectors = [word for package in sorted(packages) for word in ("-p", package)]
+    command = test_command(["test", "--no-fail-fast", *selectors], cwd=root)
     print(f"\n== fast tests: {', '.join(sorted(packages))}", flush=True)
     if subprocess.run(command, cwd=root).returncode:
         failed.append(f"{relative} fast tests (which, above: cargo names each failing test and target)")

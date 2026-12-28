@@ -67,8 +67,17 @@ for package, cases in packages.items():
     for name, why, path in cases:
         print(f"  {package} {name}  ({why}, {path})", flush=True)
     names = sorted({name for name, _, _ in cases})
-    result = subprocess.run([*runner, "-p", package, "--no-fail-fast", "--", "--ignored", "--nocapture", "--test-threads=1", *names], cwd=repo)
-    if result.returncode:
+    command = [*runner, "-p", package, "--no-fail-fast", "--", "--ignored", "--nocapture", "--test-threads=1", *names]
+    # Libtest succeeds even if none of its filters match.
+    missing = set(names)
+    with subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE, text=True, errors="replace") as run:
+        for line in run.stdout:
+            print(line, end="", flush=True)
+            if match := re.match(r"^test (\S+)(?: - should panic)? \.\.\.", line):
+                missing.discard(match.group(1).rsplit("::", 1)[-1])
+    if missing:
+        print(f"race-tests: no result for {package} " + ", ".join(sorted(missing)), flush=True)
+    if run.returncode or missing:
         failed.append(package)
 if failed:
     print("race-tests: failed in " + ", ".join(failed), flush=True)

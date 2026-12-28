@@ -202,7 +202,7 @@ are universal and non-negotiable:
   scrolls, nothing else does. What doesn't fit 1280 × 800 is laid out
   again (side by side, in tabs), not scrolled. The layout lint checks
   every window against that screen; run the live lint at your screen's
-  size too (`tools/dev/ui-lint --screen WxH`). See "Windows fit what
+  size too (`tools/dev/ui-lint --dev --screen WxH`). See "Windows fit what
   they show" in HACKING.md.
 - **Every tiling layout, out of the box.** Every window that tiles (all
   but the floating-only: alerts, dialogs, a window with a parent, one
@@ -212,7 +212,7 @@ are universal and non-negotiable:
   nothing overlapping, cut or crowded, the essentials there (a side
   panel gives way, a toolbar folds), and its least size fits each of
   them. Review each app you change in every layout
-  (`tools/dev/ui-lint --tiles`, which tiles each window into each and
+  (`tools/dev/ui-lint --dev --tiles`, which tiles each window into each and
   reviews it there; picture the ones it changes), and improve the kit
   where an app needs help to adapt (Ben, 2026-11-19: Calendar broke in a
   quarter). See "Tiling layouts" in HACKING.md.

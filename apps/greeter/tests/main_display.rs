@@ -35,7 +35,7 @@ const SECOND: (&str, u64) = ("HEADLESS-2", 1440);
 fn the_password_box_and_the_keyboard_go_to_the_main_display() {
     let app_server = test_live::sibling(Path::new(env!("CARGO_BIN_EXE_olo-greeter")), "olo-app-server");
     if !app_server.is_file() {
-        println!("not tried: {} is missing. run tools/dev/test-changed for this module", app_server.display());
+        println!("not tried: {} is missing. Run tools/dev/test-changed with a base that includes this test.", app_server.display());
         return;
     }
     let deadline = Instant::now() + HANG;
@@ -88,7 +88,7 @@ fn the_password_box_and_the_keyboard_go_to_the_main_display() {
 enum Heard {
     /// The greeter began logging someone in.
     Begun,
-    Answer(String),
+    Answer(olo_greet::AnswerText),
 }
 
 /// The login daemon's part: one person, one session, and a password asked
@@ -104,9 +104,9 @@ fn stand_in(listener: UnixListener) -> mpsc::Receiver<Heard> {
                 Ok(Login::Sessions) => Event::Sessions { sessions: vec![Session { id: "olo".into(), name: "Olo".into(), command: vec!["true".into()], desktop_names: vec!["Olo".into()] }] },
                 Ok(Login::Begin { .. }) => {
                     let _ = tx.send(Heard::Begun);
-                    Event::Prompt { by: Way::Password, kind: PromptKind::Secret, text: "Password:".into() }
+                    Event::Prompt { login: None, by: Way::Password, kind: PromptKind::Secret, text: "Password:".into() }
                 }
-                Ok(Login::Answer { text: Some(text) }) => {
+                Ok(Login::Answer { text: Some(text), .. }) => {
                     let _ = tx.send(Heard::Answer(text));
                     continue;
                 }

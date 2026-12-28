@@ -63,7 +63,7 @@ which enables Olo's lock tracing.
 
 ```sh
 OLO_TEST_DRM_CARD=/dev/dri/card1 jato dev test --cargo-profile -p smithay --features backend_drm \
-    --test drm_atomic -- --ignored --exact atomic_modeset_can_flip_and_clear
+    --test drm_atomic -- --ignored --nocapture --exact atomic_modeset_can_flip_and_clear
 ```
 
 If you build with `--no-run` on the host, copy the test executable to the

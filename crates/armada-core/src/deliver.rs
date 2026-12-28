@@ -826,6 +826,9 @@ struct Handing {
     tree: String,
     handle: String,
     road: DeliveryRoad,
+    /// The terminal that will receive new work through this hook.
+    /// The writer already counted a fixed line when it sent Return.
+    submission_pty: Option<String>,
     items: Vec<InboxItem>,
     written: Option<mpsc::SyncSender<bool>>,
 }
@@ -1233,21 +1236,15 @@ impl ArmadaEngine {
         Some(why)
     }
 
-    /// What `road` gives `tree`/`handle` now, taken from its queue: on a hook's answer, for
-    /// its connection to say whether it was written.
-    fn hand(&self, tree: &str, handle: &str, road: DeliveryRoad) -> Option<String> {
-        self.hand_of(tree, handle, road, None)
-    }
-
-    /// [`Self::hand`], of `only` where it names what may go (the fixed line's own mark,
-    /// [`Typed::only`]).
-    fn hand_of(&self, tree: &str, handle: &str, road: DeliveryRoad, only: Option<&[String]>) -> Option<String> {
-        let (items, text) = self.take_for(tree, handle, road, only);
+    /// Take the messages for this hook. A fixed line can limit the batch
+    /// to [`Typed::only`]. The connection confirms delivery in [`Self::request_answered`].
+    fn hand(&self, tree: &str, handle: &str, road: DeliveryRoad, only: Option<&[String]>, submission_pty: Option<String>) -> Option<String> {
+        let (items, text) = self.take_for(tree, handle, road, only, None);
         self.mark_kept(tree, handle);
         if items.is_empty() {
             return None;
         }
-        HANDING.with(|h| h.borrow_mut().push(Handing { tree: tree.to_owned(), handle: handle.to_owned(), road, items, written: None }));
+        HANDING.with(|h| h.borrow_mut().push(Handing { tree: tree.to_owned(), handle: handle.to_owned(), road, submission_pty, items, written: None }));
         Some(text)
     }
 
@@ -1258,7 +1255,7 @@ impl ArmadaEngine {
     /// where it can't be put there, it and what is behind it wait. `only`: the entries it may
     /// take, where the fixed line was typed for them ([`Typed::only`]), else as its agent is
     /// now.
-    fn take_for(&self, tree: &str, handle: &str, road: DeliveryRoad, only: Option<&[String]>) -> (Vec<InboxItem>, String) {
+    fn take_for(&self, tree: &str, handle: &str, road: DeliveryRoad, only: Option<&[String]>, run: Option<&super::follow::ReportRun>) -> (Vec<InboxItem>, String) {
         let max = if road == DeliveryRoad::IdleWake { WAKE_MAX } else { HOOK_CONTEXT_MAX };
         let Ok(agent) = self.db.get_agent(tree, handle) else { return (Vec::new(), String::new()) };
         let agent_id = agent.agent_id;
@@ -1276,7 +1273,8 @@ impl ArmadaEngine {
         let session = self.ptys.get(tree, handle);
         let hold_nudge = std::cell::LazyCell::new(|| pending_goal || session.is_some_and(|s| super::native_goal::active(agent.manifest.cli, &s.active_bottom_text(u16::MAX))));
         let of = |item: &InboxItem| {
-            !(item.kind == InboxKind::KeepGoing && *hold_nudge)
+            run.is_none_or(|run| self.ptys.get(tree, handle).is_some_and(|pty| pty.pty_id == run.pty_id && pty.is_alive()))
+                && !(item.kind == InboxKind::KeepGoing && *hold_nudge)
                 && match only {
                     Some(ids) => ids.contains(&item.id) && (persons_message(item) || supervisors.as_ref().is_some_and(|set| set.contains(&item.id))),
                     None => !persons_only || persons_message(item),
@@ -1297,8 +1295,11 @@ impl ArmadaEngine {
         // (A wait's answer: what it gave taken, or left for the asker's next.)
         self.waits_answered(written);
         let handing = HANDING.with(|h| std::mem::take(&mut *h.borrow_mut()));
-        for Handing { tree, handle, road, items, written: tell } in handing {
+        for Handing { tree, handle, road, submission_pty, items, written: tell } in handing {
             if written {
+                if let Some(pty) = submission_pty {
+                    self.submitted_to(&(tree.clone(), handle.clone()), &pty);
+                }
                 self.given(&tree, &handle, road, &items);
             } else {
                 // (Its hook gone before its answer: past its time, `HOOK_DEADLINE`.)
@@ -1429,19 +1430,19 @@ impl ArmadaEngine {
     }
 
     /// Claude Code's `PostToolUse` hook: what is kept, at this tool's end.
-    pub(super) fn tool_end_handed(&self, me: &StoredAgent) -> Option<String> {
-        let text = self.hand(&me.manifest.tree_id, &me.manifest.handle, DeliveryRoad::ToolEnd)?;
+    pub(super) fn tool_end_handed(&self, me: &StoredAgent, pty: Option<String>) -> Option<String> {
+        let text = self.hand(&me.manifest.tree_id, &me.manifest.handle, DeliveryRoad::ToolEnd, None, pty)?;
         Some(json!({ "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": text } }).to_string())
     }
 
     /// Claude Code's `Stop` hook: what is kept, as its `additionalContext`, the turn going on
     /// with it ([`STOP_BLOCKS_MAX`] a turn); else its run at rest, and its waiting hook offered
     /// what came meanwhile.
-    pub(super) fn turn_end_handed(&self, me: &StoredAgent) -> Option<String> {
+    pub(super) fn turn_end_handed(&self, me: &StoredAgent, pty: Option<String>) -> Option<String> {
         let key = (me.manifest.tree_id.clone(), me.manifest.handle.clone());
         let blocks = self.with_run(&key, |m| m.stop_blocks);
         if blocks < STOP_BLOCKS_MAX
-            && let Some(text) = self.hand(&key.0, &key.1, DeliveryRoad::TurnEnd)
+            && let Some(text) = self.hand(&key.0, &key.1, DeliveryRoad::TurnEnd, None, pty)
         {
             self.with_run(&key, |m| {
                 m.stop_blocks += 1;
@@ -1494,17 +1495,19 @@ impl ArmadaEngine {
     /// Codex's `SessionStart` hook as a turn begins after a compaction (C5): its reminders,
     /// kept again as it compacted, as that turn's context, and nothing else of what is kept
     /// (its messages go by the typed road). None where none is kept.
-    pub(super) fn turn_start_handed(&self, me: &StoredAgent) -> Option<String> {
+    pub(super) fn turn_start_handed(&self, me: &StoredAgent, run: Option<&super::follow::ReportRun>) -> Option<String> {
         let (tree, handle) = (me.manifest.tree_id.as_str(), me.manifest.handle.as_str());
         let file_of = |item: &InboxItem| super::files::message_path(self, &me.agent_id, &item.id);
         let total = std::cell::Cell::new(0);
-        let items = self.db.take_kept_of(tree, handle, DeliveryRoad::TurnStart, after_compaction, hook_may(&total, HOOK_CONTEXT_MAX, file_of)).unwrap_or_default();
+        // Test the terminal again while the database writer selects the reminders.
+        let of = |item: &InboxItem| after_compaction(item) && run.is_none_or(|run| self.reporting(me, run).is_some());
+        let items = self.db.take_kept_of(tree, handle, DeliveryRoad::TurnStart, of, hook_may(&total, HOOK_CONTEXT_MAX, file_of)).unwrap_or_default();
         self.mark_kept(tree, handle);
         if items.is_empty() {
             return None;
         }
         let text = items.iter().map(|item| handed_entry(item, HOOK_CONTEXT_MAX, file_of(item).as_deref())).collect::<Vec<_>>().join("\n\n");
-        HANDING.with(|h| h.borrow_mut().push(Handing { tree: tree.to_owned(), handle: handle.to_owned(), road: DeliveryRoad::TurnStart, items, written: None }));
+        HANDING.with(|h| h.borrow_mut().push(Handing { tree: tree.to_owned(), handle: handle.to_owned(), road: DeliveryRoad::TurnStart, submission_pty: None, items, written: None }));
         Some(json!({ "hookSpecificOutput": { "hookEventName": "SessionStart", "additionalContext": text } }).to_string())
     }
 
@@ -1533,7 +1536,7 @@ impl ArmadaEngine {
                 t.only.clone()
             })
         });
-        Some(self.hand_of(&key.0, &key.1, DeliveryRoad::Typed, only.as_deref()).unwrap_or_else(|| {
+        Some(self.hand(&key.0, &key.1, DeliveryRoad::Typed, only.as_deref(), None).unwrap_or_else(|| {
             if self.db.list_undelivered_inbox(&key.0, &key.1).is_ok_and(|kept| !kept.is_empty()) {
                 "[Olo Agent Armada: what is kept for you couldn't come with this line; it comes by another road, and there is nothing to look for.]".to_owned()
             } else {
@@ -1552,6 +1555,7 @@ impl ArmadaEngine {
         }
         let (tree, handle) = (me.manifest.tree_id.as_str(), me.manifest.handle.as_str());
         let ep = self.endpoints.get(tree, handle).filter(|ep| spawn.is_none_or(|s| s == ep.spawn) && !ep.is_closed())?;
+        let submission_pty = self.report_run(me, ep.spawn).map(|run| run.pty_id);
         let (tx, rx) = mpsc::sync_channel(1);
         {
             let mut slot = ep.waiter.lock().unwrap_or_else(|e| e.into_inner());
@@ -1571,7 +1575,7 @@ impl ArmadaEngine {
         match rx.recv() {
             Ok(WaitEnd::Give { text, ids, written }) => {
                 let items = self.db.list_inbox_ids(&ids).unwrap_or_default();
-                HANDING.with(|h| h.borrow_mut().push(Handing { tree: tree.to_owned(), handle: handle.to_owned(), road: DeliveryRoad::IdleWake, items, written: Some(written) }));
+                HANDING.with(|h| h.borrow_mut().push(Handing { tree: tree.to_owned(), handle: handle.to_owned(), road: DeliveryRoad::IdleWake, submission_pty, items, written: Some(written) }));
                 Some(text)
             }
             _ => None,
@@ -1589,6 +1593,10 @@ impl ArmadaEngine {
     /// for itself: a waiter that found messages kept as it came waited out
     /// [`WAKE_WRITTEN_WITHIN`] before it woke its agent.
     fn offer_waiter_then(&self, tree: &str, handle: &str, told: bool) -> bool {
+        self.offer_waiter_for(tree, handle, told, None)
+    }
+
+    pub(super) fn offer_waiter_for(&self, tree: &str, handle: &str, told: bool, run: Option<&super::follow::ReportRun>) -> bool {
         let key = (tree.to_owned(), handle.to_owned());
         if !self.with_run(&key, |m| m.at_rest) {
             return false;
@@ -1599,7 +1607,7 @@ impl ArmadaEngine {
             if slot.is_none() {
                 return false;
             }
-            let (items, text) = self.take_for(tree, handle, DeliveryRoad::IdleWake, None);
+            let (items, text) = self.take_for(tree, handle, DeliveryRoad::IdleWake, None, run);
             if items.is_empty() {
                 return false;
             }
@@ -1608,7 +1616,14 @@ impl ArmadaEngine {
         let (Some(waiter), items, text) = waiter else { return false };
         let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
         let (written, said) = mpsc::sync_channel(1);
-        self.with_run(&key, |m| m.at_rest = false);
+        let set_rest = |at_rest| {
+            if let Some(run) = run {
+                self.with_report_run(&key, run, |m| m.at_rest = at_rest);
+            } else {
+                self.with_run(&key, |m| m.at_rest = at_rest);
+            }
+        };
+        set_rest(false);
         // (Begun with a line's end: Claude Code 2.1.339 gives the model `rewakeMessage`, a
         // space and the waiter's words, so its first sender's line stood mid-line, "[Messages
         // for you, through Olo Agent Armada] [Message from …". So begun, its transcript
@@ -1616,7 +1631,7 @@ impl ArmadaEngine {
         // through Olo Agent Armada; id B1]\nReply with only: JOIN-B" (2026-12-08).)
         if waiter.tx.try_send(WaitEnd::Give { text: format!("\n{text}"), ids: ids.clone(), written }).is_err() {
             let _ = self.db.put_back(&ids);
-            self.with_run(&key, |m| m.at_rest = true);
+            set_rest(true);
             self.mark_kept(tree, handle);
             return false;
         }
@@ -1626,6 +1641,15 @@ impl ArmadaEngine {
         }
         self.clock_wait_set(WAKE_WRITTEN);
         said.recv_timeout(WAKE_WRITTEN_WITHIN).unwrap_or(false)
+    }
+
+    /// A terminal write or a hook reply can finish after a replacement starts.
+    fn submitted_to(&self, key: &(String, String), pty_id: &str) {
+        if let Some(m) = self.runs.lock().unwrap_or_else(|e| e.into_inner()).get_mut(key)
+            && self.ptys.get(&key.0, &key.1).is_some_and(|s| s.pty_id == pty_id)
+        {
+            m.prompt.submitted();
+        }
     }
 
     /// `key`'s run's marks, read or changed (made from its record where its run was taken up
@@ -2089,6 +2113,7 @@ impl ArmadaEngine {
             }
             return Some(if self.codex_wait_holds(stored, &sess.active_bottom_text(u16::MAX)) { KeptBecause::CodexWaitMenu } else { KeptBecause::NoPrompt });
         }
+        self.submitted_to(&key, &sess.pty_id);
         if !seen {
             let items = self.db.list_inbox_ids(ids).unwrap_or_default();
             self.given(tree, handle, DeliveryRoad::Typed, &items);
@@ -2118,7 +2143,7 @@ impl ArmadaEngine {
         if typing || self.person_typing(last) || self.codex_wait_holds(stored, &screen) || !self.codex_ready(&key, stored, sess) {
             return false;
         }
-        let Some(brief) = self.pending_briefs.lock().unwrap_or_else(|e| e.into_inner()).remove(&key) else { return false };
+        let Some(brief) = self.take_brief(&key, &sess.pty_id) else { return false };
         let (text, rules) = self.with_rules_due(&key, stored, olo_armada_proto::quote_daemon_lines(&brief).into_owned());
         let typed = Typed {
             at: Instant::now(),
@@ -2139,7 +2164,10 @@ impl ArmadaEngine {
         self.write_typed(stored, sess, typed, typings, reserve);
         let owned = self.with_run(&key, |m| m.typings != typings && (m.typed.is_some() || m.codex_return.is_some()));
         if !owned {
-            self.pending_briefs.lock().unwrap_or_else(|e| e.into_inner()).insert(key, brief);
+            let mut briefs = self.pending_briefs.lock().unwrap_or_else(|e| e.into_inner());
+            if self.ptys.get(&key.0, &key.1).is_some_and(|current| current.pty_id == sess.pty_id && current.is_alive()) {
+                briefs.insert(key, super::PendingBrief { pty_id: sess.pty_id.clone(), text: brief });
+            }
         }
         owned
     }
@@ -2253,7 +2281,11 @@ impl ArmadaEngine {
                 }
                 self.with_run(&key, |m| m.codex_return = Some(first));
             }
-            let refused = matches!(sess.write_seen_key(&press, live.stamp), Ok(false));
+            let sent = sess.write_seen_key(&press, live.stamp);
+            if !clear && matches!(sent, Ok(true)) {
+                self.submitted_to(&key, &sess.pty_id);
+            }
+            let refused = matches!(sent, Ok(false));
             if refused && turn.is_some() {
                 self.with_run(&key, |m| m.codex_return = None);
             }

@@ -24,6 +24,7 @@ mod test_dir;
 #[path = "../../../tools/dev/test_live.rs"]
 mod test_live;
 
+mod args;
 mod backdrop;
 mod bubble;
 mod capture;
@@ -112,11 +113,16 @@ enum Msg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Record {
     Screen,
-    /// The active window (the one behind ours), else the screen.
+    /// The active window (the one behind ours).
     Window,
     /// Dragged out first.
     Region,
 }
+
+/// Said where there is none.
+const NO_WINDOW: &str = "There is no active window to record.\n\nOpen or click the window you want to record, then choose Record Active Window again.";
+/// Said where a recording is going, of whatever and by whomever.
+const GOING_ALREADY: &str = "A recording is already in progress.\n\nOlo makes one recording at a time. To start another, first choose Stop Recording in the Record… menu.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Busy {
@@ -662,29 +668,42 @@ impl Screenshot {
     /// Record `what` (the pointer in it as the window has it): our window
     /// steps aside, the recorder starts on its own (Deskbar's record
     /// light, ⌘⇧6 or Stop Recording finish it, and it tells when it's
-    /// saved), and we're done.
+    /// saved), and we're done. One that is going already goes on, and one
+    /// of a window needs a window: neither is recorded as something else.
     fn record(&mut self, what: Record, cx: &mut Cx<Self>) {
         let pointer = self.settings.pointer;
         let (encoder, codec) = (self.options.recordings.encoder.clone(), self.options.recordings.codec.clone());
         cx.work(
             move || {
-                let active = capture::step_aside()?;
-                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                let failed = |why: String| format!("Couldn't start recording.\n\n{why}");
+                // (It may have begun since the menu was opened, from an agent
+                // or by the shortcut. The recorder would refuse too, but only
+                // to its standard error, with our window gone.)
+                let none_going = || match recording::is_going() {
+                    Ok(false) => Ok(()),
+                    Ok(true) => Err(GOING_ALREADY.to_owned()),
+                    Err(e) => Err(failed(e)),
+                };
+                none_going()?;
+                let active = capture::step_aside().map_err(failed)?;
+                none_going()?;
+                let exe = std::env::current_exe().map_err(|e| failed(e.to_string()))?;
                 let mut cmd = std::process::Command::new(exe);
-                cmd.args(["--toggle-record", "--encoder", &encoder, "--codec", &codec]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+                cmd.args(["--toggle-record", recording::ONLY_START, "--encoder", &encoder, "--codec", &codec]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
                 match (what, active) {
                     (Record::Window, Some(id)) => {
                         cmd.args(["--window", &id.to_string()]);
                     }
+                    (Record::Window, None) => return Err(NO_WINDOW.to_owned()),
                     (Record::Region, _) => {
                         cmd.arg("--region");
                     }
-                    _ => {}
+                    (Record::Screen, _) => {}
                 }
                 if !pointer {
                     cmd.arg("--no-pointer");
                 }
-                cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+                cmd.spawn().map(|_| ()).map_err(|e| failed(e.to_string()))
             },
             Msg::Recording,
         );
@@ -706,7 +725,7 @@ impl Screenshot {
         let path = self.settings.folder().join(capture::file_name(&self.name_text(cx), self.settings.format));
         let format = self.settings.format;
         self.busy = Some(Busy::Saving);
-        cx.work(move || capture::save(&shot, &path, format).map(|id| (path, id)), Msg::Saved);
+        cx.work(move || capture::save(&shot, &path, format), Msg::Saved);
         cx.invalidate();
     }
 
@@ -881,7 +900,7 @@ impl View for Screenshot {
             }
             Msg::Recording(Err(e)) => {
                 cx.activate_window();
-                self.show_error(format!("Couldn't start recording.\n\n{e}"), cx);
+                self.show_error(e, cx);
             }
             Msg::Recordings(r, encoders) => {
                 self.options.recordings = r;
@@ -1049,7 +1068,7 @@ fn silent(window: bool, window_id: Option<olo_protocol::WindowId>, to: Option<(&
     settings.delay = 0;
     let result = capture::take(&settings, false).and_then(|shot| {
         let r = match to {
-            Some((path, format)) => capture::save(&shot, path, format).map(|id| (path.to_path_buf(), id)),
+            Some((path, format)) => capture::save(&shot, path, format),
             // (Under the first free name, never over a file: two shortcuts
             // at once each keep their own picture.)
             None => capture::save_new(&shot, &settings.folder(), settings.format),
@@ -1073,14 +1092,9 @@ fn silent(window: bool, window_id: Option<olo_protocol::WindowId>, to: Option<(&
 /// notification. It is for a program that takes a picture to hand on and
 /// keeps nothing of it. (The Screenshot portal's `--for-app` still saves
 /// into the folder, as ⌘⇧3 does.) None without it; an error, before any
-/// picture is taken, for a name whose extension isn't one of the formats,
-/// or for more than one `--to`.
+/// picture is taken, for a name whose extension isn't one of the formats.
 fn destination(args: &[String]) -> Result<Option<(PathBuf, Format)>, String> {
-    let Some(at) = args.iter().position(|a| a == "--to") else { return Ok(None) };
-    if args[at + 1..].iter().any(|a| a == "--to") {
-        return Err("--to can be given only once".into());
-    }
-    let path = args.get(at + 1).filter(|p| !p.is_empty() && !p.starts_with("--")).map(PathBuf::from).ok_or("--to needs the file to write")?;
+    let Some(path) = args::value(args, "--to").map(PathBuf::from) else { return Ok(None) };
     let format = Format::of_name(&path).ok_or_else(|| format!("{}: the name must end in .png, .jpg, .bmp, .tiff or .webp", path.display()))?;
     Ok(Some((path, format)))
 }
@@ -1104,7 +1118,7 @@ fn written(path: &Path) -> std::process::ExitCode {
 fn saved(path: &Path, id: olo_protocol::notifications::FileId) -> std::process::ExitCode {
     let said = path.display().to_string();
     println!("{said}");
-    if std::env::args().any(|a| a == "--for-app") {
+    if std::env::args_os().any(|a| a == "--for-app") {
         return std::process::ExitCode::SUCCESS;
     }
     let mut prepared = saved::prepare(path, saved::Identity::Written(id), saved::Kind::Picture, None);
@@ -1130,21 +1144,25 @@ fn saved(path: &Path, id: olo_protocol::notifications::FileId) -> std::process::
 /// offered only if Screenshot already kept that very file; otherwise
 /// it's shown, with nothing to do to it.
 fn after(args: &[String]) -> std::process::ExitCode {
-    let Some(path) = args.iter().position(|a| a == "--after").and_then(|i| args.get(i + 1)).map(PathBuf::from) else {
-        eprintln!("olo-screenshot: --after takes the recording's or the picture's path");
-        return std::process::ExitCode::from(2);
-    };
-    let kind = if args.iter().any(|a| a == "--picture") { saved::Kind::Picture } else { saved::Kind::Recording };
+    let path = PathBuf::from(args::value(args, "--after").unwrap_or_default());
+    let kind = if args::has(args, "--picture") { saved::Kind::Picture } else { saved::Kind::Recording };
     let notes = saved::tell(&path, saved::Identity::Named, kind, None);
     saved::sent(notes.as_ref());
     std::process::ExitCode::SUCCESS
 }
 
 pub fn run() -> std::process::ExitCode {
-    olo_crash::install();
     // A session or install from before the rename (Tabula) carries on.
     olo_xdg::legacy::adopt();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // (A recording's status and its receipt are text: a file whose name
+    // isn't has no place in them.)
+    let args = match std::env::args_os().skip(1).map(std::ffi::OsString::into_string).collect::<Result<Vec<String>, _>>() {
+        Ok(args) => args,
+        Err(word) => {
+            eprintln!("olo-screenshot: {word:?} isn't UTF-8, and only UTF-8 can be read here: nothing was done");
+            return std::process::ExitCode::from(2);
+        }
+    };
     // What a saved file's notification does (saved.rs), here or once
     // the program that told of it has gone: `--saved ACTION PATH
     // RECEIPT`, first and alone (what it's given is a notification's,
@@ -1155,86 +1173,55 @@ pub fn run() -> std::process::ExitCode {
     if recording::from_menu(&args) {
         std::process::exit(recording::menu_start(&args));
     }
-    // Recording the screen (recording.rs): no window, for people's
-    // shortcuts and agents alike.
-    if args.iter().any(|a| a == "--record") {
-        std::process::exit(recording::run(&args));
-    }
-    if args.iter().any(|a| a == "--stop") {
-        std::process::exit(recording::stop());
-    }
-    if args.iter().any(|a| a == "--gif") {
-        std::process::exit(recording::gif(&args));
-    }
-    if args.iter().any(|a| a == "--export") {
-        std::process::exit(recording::export(&args));
-    }
-    if args.iter().any(|a| a == "--trim") {
-        std::process::exit(recording::trim(&args));
-    }
-    if args.iter().any(|a| a == "--start-record") {
-        std::process::exit(recording::start(&args));
-    }
-    if args.iter().any(|a| a == "--toggle-record") {
-        std::process::exit(recording::toggle(&args));
-    }
-    if args.iter().any(|a| a == "--pause") {
-        std::process::exit(recording::pause(true));
-    }
-    if args.iter().any(|a| a == "--discard") {
-        std::process::exit(recording::discard());
-    }
-    if args.iter().any(|a| a == "--restart") {
-        std::process::exit(recording::restart());
-    }
-    if args.iter().any(|a| a == "--controls") {
-        return controls::run(&args);
-    }
-    if args.iter().any(|a| a == "--saved") {
-        eprintln!("olo-screenshot: --saved comes first, with what to do, the file's path and its receipt");
-        return std::process::ExitCode::from(2);
-    }
-    if args.iter().any(|a| a == "--after") {
-        return after(&args);
-    }
-    if args.iter().any(|a| a == "--library") {
-        return library::run(&args);
-    }
-    if args.iter().any(|a| a == "--recordings") {
-        std::process::exit(library::print());
-    }
-    if args.iter().any(|a| a == "--resume") {
-        std::process::exit(recording::pause(false));
-    }
-    if args.iter().any(|a| a == "--recording") {
-        std::process::exit(recording::status());
-    }
-    if args.iter().any(|a| a == "--zoom-to") {
-        std::process::exit(recording::zoom_to(&args));
-    }
-    if args.iter().any(|a| a == "--mark") {
-        std::process::exit(recording::mark(&args));
-    }
-    if args.iter().any(|a| a == "--caption") && !args.iter().any(|a| a == "--record") {
-        std::process::exit(recording::caption(&args));
-    }
-    if args.iter().any(|a| a == "--camera-bubble") {
-        std::process::exit(bubble::run(&args));
-    }
-    // The Screenshot portal's PickColor: "R G B" (0–255), nothing if
-    // cancelled.
-    if args.iter().any(|a| a == "--pick-color") {
-        return match region::pick_color() {
-            Ok(Some([r, g, b])) => {
-                println!("{r} {g} {b}");
-                std::process::ExitCode::SUCCESS
-            }
-            Ok(None) => std::process::ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("olo-screenshot: {e}");
-                std::process::ExitCode::FAILURE
-            }
-        };
+    let command = match args::command(&args) {
+        Ok(command) => command,
+        Err(e) => {
+            eprintln!("olo-screenshot: {e}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    match command {
+        // Recording the screen (recording.rs): no window, for people's
+        // shortcuts and agents alike.
+        Some("--record") => std::process::exit(recording::run(&args)),
+        Some("--toggle-record" | "--start-record") => std::process::exit(recording::toggle(&args)),
+        Some("--stop") => std::process::exit(recording::say(recording::stop(None))),
+        Some("--discard") => std::process::exit(recording::say(recording::discard(None))),
+        Some("--restart") => std::process::exit(recording::say(recording::restart(None))),
+        Some("--pause") => std::process::exit(recording::say(recording::pause(true, None))),
+        Some("--resume") => std::process::exit(recording::say(recording::pause(false, None))),
+        Some("--mark") => std::process::exit(recording::say(recording::mark(args::value(&args, "--mark").unwrap_or_default(), None))),
+        Some("--caption") => std::process::exit(recording::caption(&args)),
+        Some("--zoom-to") => std::process::exit(recording::zoom_to(&args)),
+        Some("--recording") => std::process::exit(recording::status()),
+        Some("--gif") => std::process::exit(recording::gif(&args)),
+        Some("--export") => std::process::exit(recording::export(&args)),
+        Some("--trim") => std::process::exit(recording::trim(&args)),
+        Some("--controls") => return controls::run(&args),
+        Some("--saved") => {
+            eprintln!("olo-screenshot: --saved comes first, with what to do, the file's path and its receipt");
+            return std::process::ExitCode::from(2);
+        }
+        Some("--after") => return after(&args),
+        Some("--library") => return library::run(&args),
+        Some("--recordings") => std::process::exit(library::print()),
+        Some("--camera-bubble") => std::process::exit(bubble::run(&args)),
+        // The Screenshot portal's PickColor: "R G B" (0 to 255), nothing if
+        // cancelled.
+        Some("--pick-color") => {
+            return match region::pick_color() {
+                Ok(Some([r, g, b])) => {
+                    println!("{r} {g} {b}");
+                    std::process::ExitCode::SUCCESS
+                }
+                Ok(None) => std::process::ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("olo-screenshot: {e}");
+                    std::process::ExitCode::FAILURE
+                }
+            };
+        }
+        _ => {}
     }
     let to = match destination(&args) {
         Ok(to) => to,
@@ -1244,7 +1231,7 @@ pub fn run() -> std::process::ExitCode {
         }
     };
     let to = to.as_ref().map(|(path, format)| (path.as_path(), *format));
-    if args.iter().any(|a| a == "--region") {
+    if command == Some("--region") {
         return match region::run(to) {
             Ok(Some((path, _, _))) if to.is_some() => written(&path),
             Ok(Some((path, id, _))) => saved(&path, id),
@@ -1255,11 +1242,11 @@ pub fn run() -> std::process::ExitCode {
             }
         };
     }
-    if args.iter().any(|a| a == "--silent") {
+    if command == Some("--silent") {
         // `--window` alone: the active window; `--window ID`: that one.
-        let at = args.iter().position(|a| a == "--window");
-        let id = at.and_then(|i| args.get(i + 1)).and_then(|a| a.parse().ok());
-        return silent(at.is_some(), id, to);
+        // (Another word is refused: `args::command`.)
+        let id = args::value(&args, "--window").and_then(|id| id.parse().ok());
+        return silent(args::has(&args, "--window"), id, to);
     }
     if to.is_some() {
         eprintln!("olo-screenshot: --to goes with --silent or --region");
@@ -1268,7 +1255,9 @@ pub fn run() -> std::process::ExitCode {
     if instance::forward(APP_ID, &args) {
         return std::process::ExitCode::SUCCESS;
     }
-    std::thread::spawn(capture::sweep);
+    olo_kit::before_connecting(|| {
+        std::thread::spawn(capture::sweep);
+    });
     olo_kit::run(APP_ID, |app| {
         let proxy = olo_kit::proxy();
         instance::listen(APP_ID, proxy.clone());

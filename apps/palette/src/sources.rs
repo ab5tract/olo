@@ -251,6 +251,7 @@ const KNOWN_AS: &[(&str, &str, &str)] = &[
     ("keyboard", "Key Repeat", "key repeat typematic"),
     ("keyboard", "Keyboard layout", "keymap language input source qwerty dvorak"),
     ("keyboard", "Caps Lock is another Control key", "remap caps ctrl"),
+    ("keyboard", "Hyper key", "hyper raycast karabiner caps lock control option command all modifiers ✦"),
     ("keyboard", "Press Control twice for keyboard hints", "ctrl ctrl hints"),
     ("keyboard", "Profile", "mac windows beos shortcuts keys"),
     ("network", "Wi-Fi", "wifi wireless wlan internet"),
@@ -278,6 +279,7 @@ const KNOWN_AS: &[(&str, &str, &str)] = &[
     ("touchpad", "Palms and Hovering Fingers", "palm rejection"),
     ("touchpad", "Ignore the touchpad while typing", "palm rejection disable while typing dwt"),
     ("windows", "Default mode", "tiling floating stacking"),
+    ("windows", "Opacity", "transparency transparent translucent see-through"),
     ("windows", "Cascaded from the top left", "new windows in standard mode window placement position center centre middle cascade"),
     ("windows", "In the middle of the screen", "new windows in standard mode window placement position center centre middle cascade"),
 ];
@@ -429,7 +431,9 @@ pub fn context() -> (Option<WindowInfo>, Vec<Item>) {
         _ => Default::default(),
     };
     let front = windows.iter().find(|w| w.focused).cloned();
-    for info in shortcuts::SHORTCUTS.iter().filter(|i| i.action != olo_protocol::Shortcut::Palette) {
+    // (Nothing is captured while the palette has the keyboard.)
+    let here = [olo_protocol::Shortcut::Palette, olo_protocol::Shortcut::ReleaseKeyboardCapture];
+    for info in shortcuts::SHORTCUTS.iter().filter(|i| !here.contains(&i.action)) {
         let keys = shortcuts::working_keys(info.id, &profile);
         // (Deskbar's fold said as it stands: Hide Deskbar, Show Deskbar; off
         // everywhere but the top right, saying why.)
@@ -467,7 +471,7 @@ pub fn context() -> (Option<WindowInfo>, Vec<Item>) {
                 _ => "",
             }
         ));
-        item.keys = keys.first().map(|c| c.label(profile.platform));
+        item.keys = keys.first().map(|c| c.label_in(&profile));
         // On an older server keep focus commands available as before.
         // Swap Main needs a known target or it could change another display.
         let needs_window = info.acts_on_window() || (info.action == olo_protocol::Shortcut::SwapMain && output.is_none());
@@ -1235,6 +1239,10 @@ pub fn workers(proxy: Proxy) -> Workers {
 }
 
 #[cfg(test)]
+#[path = "../../../tools/dev/test_child.rs"]
+mod test_child;
+
+#[cfg(test)]
 #[path = "../../../tools/dev/test_language.rs"]
 mod test_language;
 
@@ -1342,6 +1350,28 @@ mod tests {
     /// too, it still answers to what was typed.
     #[test]
     fn events_as_results() {
+        // The clock remembers the region on first use. Give each date
+        // order its own process with the same English words.
+        const DATE: &str = "OLO_PALETTE_TEST_CONFERENCE_DATE";
+        let Ok(conference) = std::env::var(DATE) else {
+            let deadline = std::time::Instant::now() + Duration::from_secs(75);
+            for (locale, date) in [("en_US.UTF-8", "Mon, Mar 1, 2027"), ("nl_NL.UTF-8", "Mon, 1 Mar 2027")] {
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                    .env_remove("LC_ALL")
+                    .env("LC_TIME", locale)
+                    .env(DATE, date)
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let status = test_child::wait(&mut child, deadline);
+                let report = std::io::read_to_string(child.stdout.unwrap()).unwrap();
+                assert!(status.success() && report.contains("1 passed"), "{locale}\n{report}");
+            }
+            return;
+        };
+        olo_kit::words::set("en");
+
         let mut kept = olo_calendar::store::Kept { account: "a".into(), href: "https://x/work/".into(), name: "Work".into(), ..Default::default() };
         let events = [
             "DTSTART;TZID=Europe/Amsterdam:20261118T140000\nDTEND;TZID=Europe/Amsterdam:20261118T153000\nSUMMARY:Design review\nLOCATION:Room 2\nDESCRIPTION:The month view",
@@ -1356,7 +1386,7 @@ mod tests {
         let now = jiff::civil::date(2026, 11, 18).at(10, 30, 0, 0).to_zoned(jiff::tz::TimeZone::get("Europe/Amsterdam").unwrap()).unwrap();
         let none = |_: &str| false;
         let said = |query: &str, h24: bool| -> Vec<(String, String)> { event_items(&cals, &none, query, &now, h24).into_iter().map(|i| (i.title, i.subtitle)).collect() };
-        assert_eq!(said("review", false), [("Design review".to_owned(), "Today, 2 PM – 3:30 PM · Room 2 · Work".to_owned()), ("Review conference".to_owned(), "Mon, Mar 1, 2027 · Work".to_owned())]);
+        assert_eq!(said("review", false), [("Design review".to_owned(), "Today, 2 PM – 3:30 PM · Room 2 · Work".to_owned()), ("Review conference".to_owned(), format!("{conference} · Work"))]);
         assert_eq!(said("standup", true), [("Standup".to_owned(), "Tomorrow, 09:30 – 10:00 · Work".to_owned())]);
         let found = event_items(&cals, &none, "month view", &now, false);
         assert_eq!(found[0].action, Action::Spawn(vec!["olo-calendar".into(), "--show".into(), "https://x/work/0.ics".into(), "2026-11-18T14:00:00".into()]));
@@ -1633,11 +1663,14 @@ mod tests {
         for corner in ["Top left corner", "Top right corner", "Bottom left corner", "Bottom right corner"] {
             assert_eq!(first(&format!("{corner} app overview")), Some((corner.into(), "Preferences ▸ Hot Corners".into())));
         }
+        for query in ["opacity", "transparency"] {
+            assert_eq!(first(query).map(|t| t.1), Some("Preferences ▸ Windows ▸ App Rules ▸ Opacity".into()), "{query}");
+        }
         for query in ["dnd", "do not disturb"] {
             assert_eq!(first(query), Some(("Silence banners and sounds".into(), "Preferences ▸ Notifications ▸ Alerts".into())));
         }
         for (query, name) in [("window placement cascade", "Cascaded from the top left"), ("window placement middle", "In the middle of the screen")] {
-            assert_eq!(first(query), Some((name.into(), "Preferences ▸ Windows ▸ Placement & Dragging".into())));
+            assert_eq!(first(query), Some((format!("New windows: {name}"), "Preferences ▸ Windows ▸ Placement & Dragging ▸ New windows".into())));
         }
         assert_eq!(first("pinch"), Some(("Pinch to zoom".into(), "Preferences ▸ Touchpad & Mouse ▸ Gestures ▸ Scrolling".into())));
         assert_eq!(first("night shift").map(|t| t.1), Some("Preferences ▸ Appearance ▸ Night Mode".into()));

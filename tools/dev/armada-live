@@ -21,8 +21,7 @@ they should be tested live with claude/codex/agy".
                                                      cases made for it (no daemon, no harness)
 
   run's options: --bin DIR   olo-armadad and oa already built there (no build)
-                 --carried   the static daemon the app carries to a host
-                             (`jato dev build --cargo-profile -p olo-armada`)
+                 --carried   the static daemon and oa from a release build
                  --build-slot
                              ask the host for its Armada build slot before compiling
                  --keep      leave its daemon and folders running, for a look (end it after)
@@ -34,8 +33,8 @@ they should be tested live with claude/codex/agy".
                              road gives by its file), not all four
 
 What it holds to:
-- The run builds its own daemon with `jato dev build --cargo-profile` or, without Jato,
-  `cargo build`. Only --build-slot asks the host daemon for a build slot. The test daemon
+- The run builds its own daemon with `tools/dev/dev-build -p olo-armadad`.
+  Only --build-slot asks the host daemon for a build slot. The test daemon
   keeps its state, socket and runtime folder in the run's folder.
   It has no Token Manager and asks none (a daemon whose state folder
   isn't the account's own never reaches the account's pool: HACKING, "A daemon that isn't
@@ -139,6 +138,7 @@ import json
 import os
 import pathlib
 import re
+import runpy
 import shutil
 import shlex
 import signal
@@ -149,9 +149,7 @@ import threading
 import time
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", REPO / "target")).resolve()
-DEV_BUILD = ["jato", "dev", "build", "--cargo-profile"] if shutil.which("jato") else ["cargo", "build"]
-BUILD_APP = " ".join([*DEV_BUILD, "-p", "olo-armada"])
+BUILD_APP = "tools/dev/dev-build -p olo-armada"
 ROOT = pathlib.Path("/var/tmp/olo-armada-live")
 HOME = pathlib.Path.home()
 SCRATCH = HOME / ".cache/olo-armada-live"
@@ -453,8 +451,12 @@ def case(*harnesses, probe=False, asks_model=True, makes_lead=False):
 # --- the run: its daemon, its agents, its folders ---------------------------------------
 
 
+def dev_bin():
+    return runpy.run_path(REPO / "tools/dev/dev-build")["bin_dir"]()
+
+
 def built(cmd, log, slot, env):
-    """Return the paths Cargo reported for the binaries. The marker distinguishes
+    """Return the directory dev-build reported. The marker distinguishes
     a slot refusal from a compiler error when the host limits concurrent builds."""
     started = log.with_name(log.name + ".started")
     started.unlink(missing_ok=True)
@@ -462,16 +464,12 @@ def built(cmd, log, slot, env):
         cmd = ["oa", "slot", "exec", "build", "--", "sh", "-c", ': > "$0" && exec "$@"', str(started), *cmd]
     with open(log, "wb") as out:
         r = subprocess.run(cmd, cwd=REPO, env=env, stdout=subprocess.PIPE, stderr=out, timeout=3600)
-        if r.returncode:
-            out.write(r.stdout)
+        out.write(r.stdout)
     if r.returncode == 0:
-        binaries = {}
-        for line in r.stdout.splitlines():
-            if line.startswith(b"{"):
-                unit = json.loads(line)
-                if unit.get("reason") == "compiler-artifact" and unit.get("executable") and "bin" in unit["target"]["kind"]:
-                    binaries[unit["target"]["name"]] = unit["executable"]
-        return binaries
+        lines = r.stdout.splitlines()
+        if not lines or not os.path.isabs(lines[-1]):
+            raise SystemExit(f"armada-live: dev-build didn't report its output directory. See {log}")
+        return pathlib.Path(os.fsdecode(lines[-1]))
     if slot and not started.exists():
         said = " ".join(log.read_text(errors="replace").split()) or f"`oa slot exec` ended {r.returncode}, saying nothing"
         raise SystemExit(f"armada-live: it could not take a build slot, so nothing was built: {said}")
@@ -544,23 +542,23 @@ class Run:
             head, changed = tree_now(REPO)
             self.built_from = f"its daemon built from {REPO} at commit {head}" + (f", {changed} files there changed from it" if changed else ", nothing changed from it")
         else:
-            binaries = {name: pathlib.Path(bin_dir) / name for name in programs}
-            made = time.strftime("%m-%d %H:%M", time.localtime(min(path.stat().st_mtime for path in binaries.values())))
+            bin_dir = pathlib.Path(bin_dir)
+            made = time.strftime("%m-%d %H:%M", time.localtime(min((bin_dir / exe).stat().st_mtime for exe in programs)))
             self.built_from = f"its daemon given in {bin_dir} (made {made}), not built by this run"
         (self.dir / "built-from.txt").write_text(self.built_from + "\n")
         if bin_dir is None:
             if slot and not shutil.which("oa"):
                 raise SystemExit("armada-live: --build-slot requires oa on PATH")
-            cmd = ["nice", "-n", "10", *DEV_BUILD, "-p", "olo-armadad", "--message-format=json-render-diagnostics"]
+            cmd = ["nice", "-n", "10", str(REPO / "tools/dev/dev-build"), "-p", "olo-armadad"]
             say(f"building olo-armadad and oa ({' '.join(cmd)}{', in a build slot' if slot else ''})")
             env = os.environ.copy()
             env.setdefault("CARGO_BUILD_JOBS", "24")
-            binaries = built(cmd, self.dir / "build.log", slot, env)
+            bin_dir = built(cmd, self.dir / "build.log", slot, env)
         for exe in programs:
-            if exe not in binaries:
-                raise SystemExit(f"armada-live: the build reported no executable for {exe}")
+            if not (bin_dir / exe).is_file():
+                raise SystemExit(f"armada-live: {exe} is missing from {bin_dir}")
             # (A copy of the run's own, so a build meanwhile changes nothing under it.)
-            subprocess.run(["cp", "--reflink=auto", binaries[exe], self.bin / exe], check=True)
+            subprocess.run(["cp", "--reflink=auto", bin_dir / exe, self.bin / exe], check=True)
 
     def start_daemon(self, trace, home_read_only=False):
         """Its daemon, started under `strace -f` writing `trace`: every file its processes
@@ -1729,8 +1727,8 @@ def mark_turns(c):
     for the pictures could not be tried, and isn't asked again but by a person."""
     from PIL import Image, ImageChops
 
-    app = TARGET / "debug/olo-armada"
-    if not (app.exists() and (TARGET / "debug/olo-app-server").exists()):
+    app = dev_bin() / "olo-armada"
+    if not (app.exists() and (app.parent / "olo-app-server").exists()):
         raise NotTried(f"the app or app_server isn't built in {app.parent}. Run `{BUILD_APP} -p app_server`.")
     h = c.start()
     desk = f"armlive-{os.getuid()}-{os.getpid()}"
@@ -2229,8 +2227,8 @@ def term_copy(c):
     app draws (`OLO_ARMADA_TERM_DUMP`) takes the other client's size, then its own, and at
     the turn's end has the rows and the size of the daemon's screen. Claude Code asked for a
     long answer and no tool; Codex on the mock, its answer as long."""
-    app = TARGET / "debug/olo-armada"
-    if not (app.exists() and (TARGET / "debug/olo-app-server").exists()):
+    app = dev_bin() / "olo-armada"
+    if not (app.exists() and (app.parent / "olo-app-server").exists()):
         raise NotTried(f"the app or app_server isn't built in {app.parent}. Run `{BUILD_APP} -p app_server`.")
     numbers = "\n".join(f"{n}. the number {n} written out" for n in range(1, 301))
     h = c.start(script={"turns": [{"work": 4, "say": numbers}]}) if c.harness == "codex" else c.start()
@@ -6226,7 +6224,7 @@ def persons_app(c):
     project the run is in now (`run.tree`), as the state an in-place upgrade hands over
     says it (`OLO_RESTORE`): left to itself it shows the first, the run's, and a case in a
     project of its own found its pin missing ("0 pins")."""
-    app = TARGET / "debug/olo-armada"
+    app = dev_bin() / "olo-armada"
     if not app.exists():
         raise Failed(f"the app isn't built here ({app}). Run `{BUILD_APP}`.")
     tsession = ["/usr/bin/python3", str(REPO / "tools" / "dev" / "tsession")]
@@ -7657,7 +7655,7 @@ def carried_bin(target):
     at = target / "armadad" / triple / triple / "release"
     missing = [exe for exe in ("olo-armadad", "oa") if not (at / exe).is_file()]
     if missing:
-        raise SystemExit(f"armada-live: missing {', '.join(missing)} in {at}. Run `{BUILD_APP}` to build the static daemon and oa.")
+        raise SystemExit(f"armada-live: --carried needs a release build ({', '.join(missing)} missing in {at}). Use --bin DIR for a separate build.")
     return str(at)
 
 
@@ -7704,7 +7702,7 @@ def run_cases(args):
         (run.dir / "began").write_text(f"{time.time()}\n")
         if args.carried and args.bin:
             raise SystemExit("armada-live: --carried is the tree's static daemon's --bin: give one of them")
-        run.build(carried_bin(TARGET) if args.carried else args.bin, slot=args.build_slot)
+        run.build(carried_bin(dev_bin().parent) if args.carried else args.bin, slot=args.build_slot)
         # (The daemon alone first: nothing of its may change the account's HOME.)
         (written, unplaced), refused, others = run.daemon_alone()
         (run.dir / "daemon-alone.txt").write_text(
@@ -8746,7 +8744,7 @@ def self_test():
         made.mkdir(parents=True)
         for exe in ("olo-armadad", "oa"):
             (made / exe).write_text("")
-        ok = bool(refused) and BUILD_APP in refused and carried_bin(target) == str(made)
+        ok = bool(refused) and "--carried needs a release build" in refused and carried_bin(target) == str(made)
         say(f"{'ok  ' if ok else 'FAIL'} --carried: the tree's static daemon where it is built, refused in words where not ({refused})")
         failed += not ok
         others += 1
@@ -8913,12 +8911,12 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("list")
     r = sub.add_parser("run", description=(
-        "For prebuilt apps, set CARGO_TARGET_DIR to the directory containing debug. "
-        "Add --message-format=json-render-diagnostics to the build to find the executable paths."))
+        "For prebuilt apps, set CARGO_TARGET_DIR to the target directory "
+        "and TSESSION_PROFILE to the profile containing the programs."))
     r.add_argument("--harness", choices=sorted({h for _, hs, _, _ in CASES for h in hs} | {"codex", "agy"}))
     r.add_argument("--bin", metavar="DIR", help="use olo-armadad and oa from DIR without compiling")
     # (The static daemon a release carries, as this tree built it: `--bin` of it.)
-    r.add_argument("--carried", action="store_true", help=f"use the static binaries built by {BUILD_APP}")
+    r.add_argument("--carried", action="store_true", help="use the static binaries from a release build")
     slots = r.add_mutually_exclusive_group()
     slots.add_argument("--build-slot", action="store_true", help="ask the host for its Armada build slot before compiling")
     slots.add_argument("--no-slot", dest="build_slot", action="store_false", default=False, help=argparse.SUPPRESS)

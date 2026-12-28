@@ -358,6 +358,7 @@ dependencies = [
  "olo-hvif",
  "olo-images",
  "olo-interface",
+ "olo-kit",
  "olo-kit-base",
  "olo-login-key",
  "olo-palm",
@@ -375,6 +376,7 @@ dependencies = [
  "smithay",
  "smithay-drm-extras",
  "smol",
+ "swash",
  "tempfile",
  "thiserror 1.0.69",
  "tiny-skia 0.12.0",
@@ -8029,26 +8031,38 @@ dependencies = [
 name = "olo-airplay"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "aes-gcm",
  "chacha20poly1305",
+ "ctr",
  "curve25519-dalek",
  "ed25519-dalek",
  "fast_image_resize",
  "getrandom 0.3.4",
  "hkdf",
  "libc",
+ "md-5 0.11.0",
  "num-bigint 0.4.8",
  "olo-capture",
  "olo-crash",
  "olo-kit-base",
+ "olo-pqc",
  "olo-protocol",
  "olo-system",
  "olo-video",
  "olo-xdg",
+ "openh264",
+ "opus-decoder",
  "pipewire",
  "plist",
+ "rustls",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.11.1",
+ "tempfile",
+ "wayland-protocols 0.32.13",
+ "wayland-server",
  "zeroize",
 ]
 
@@ -9021,6 +9035,7 @@ dependencies = [
  "libloading",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -9283,6 +9298,7 @@ dependencies = [
 name = "olo-lock"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "olo-crash",
  "olo-kit",
  "olo-login-key",
@@ -9719,6 +9735,7 @@ dependencies = [
  "async-lock",
  "blocking",
  "fast_image_resize",
+ "futures-lite",
  "gbm 0.18.0",
  "libc",
  "memmap2",
@@ -9726,6 +9743,7 @@ dependencies = [
  "olo-crash",
  "olo-images",
  "olo-kit",
+ "olo-kit-base",
  "olo-print",
  "olo-protocol",
  "olo-sync",
@@ -9736,6 +9754,7 @@ dependencies = [
  "reis",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "wayland-client",
@@ -9978,7 +9997,10 @@ dependencies = [
  "olo-system",
  "olo-theme",
  "olo-xdg",
+ "tempfile",
  "tracing",
+ "wayland-client",
+ "wayland-protocols 0.32.13",
 ]
 
 [[package]]
@@ -10550,6 +10572,7 @@ dependencies = [
  "hkdf",
  "libc",
  "libloading",
+ "memchr",
  "num-bigint 0.4.8",
  "nvml-wrapper",
  "olo-boot-gpu",

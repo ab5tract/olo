@@ -16,6 +16,7 @@ fn details(p: &Proc) -> Details {
     let threads = (0..p.threads)
         .map(|i| Thread {
             tid: if i == 0 { p.pid } else { 100 * p.pid + i as i32 },
+            start: p.start,
             name: if i == 0 { p.name.clone() } else { format!("Worker {i}") },
             state: if i == 0 { p.state } else { 'S' },
             ticks: (p.cpu_time * 100.) as u64 / u64::from(p.threads),

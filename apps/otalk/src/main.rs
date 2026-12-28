@@ -95,8 +95,8 @@ fn main() {
         }
         return;
     }
-    art::register();
     olo_crash::install();
+    art::register();
     otalk_sandbox::enable();
     if let Err(e) = run(std::env::args().skip(1).collect()) {
         eprintln!("{}", json!({"ok":false,"error":format!("{e:#}")}));

@@ -29,12 +29,40 @@ use olo_kit_base::masonry;
 use olo_protocol::{Chord, Client, KeyboardProfile, Platform, Reply, Request, shortcuts};
 use olo_xdg::apps::our_app;
 
-/// One card: a heading and its shortcuts (title, keys as the platform
-/// writes them).
+/// One card: a heading and its shortcuts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
     pub title: String,
-    pub rows: Vec<(String, String)>,
+    pub rows: Vec<Row>,
+}
+
+/// A shortcut: its title, and its keys as the platform writes them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    title: String,
+    keys: String,
+    /// Its keys without the Hyper key's ✦, which nobody types, for the
+    /// search. Empty where `keys` has none.
+    spelled: String,
+    /// Nobody can change its keys (Olo Rescue's).
+    fixed: bool,
+}
+
+impl Row {
+    fn new(title: impl Into<String>, keys: impl Into<String>) -> Row {
+        Row { title: title.into(), keys: keys.into(), spelled: String::new(), fixed: false }
+    }
+
+    /// `keys` as `profile` writes them.
+    fn of(title: impl Into<String>, keys: &[olo_protocol::Keys], profile: &KeyboardProfile) -> Row {
+        Row::written(title, olo_protocol::Keys::labels_in(keys, profile), profile)
+    }
+
+    /// `keys` already written as `profile` has them, as an app's menus are.
+    fn written(title: impl Into<String>, keys: impl Into<String>, profile: &KeyboardProfile) -> Row {
+        let row = Row::new(title, keys);
+        Row { spelled: shortcuts::spelled_out(&row.keys, profile).unwrap_or_default(), ..row }
+    }
 }
 
 /// What the sheet shows, learned off the UI thread.
@@ -75,9 +103,11 @@ pub fn learn(proxy: Proxy) {
         let mut column = COLUMN;
         for group in &cards {
             column = column.max(f32::from(style::text_width(group.title.clone(), style::PLAIN_SIZE, bold.clone())));
-            for (title, keys) in &group.rows {
-                let label = style::text_width(title.clone(), style::PLAIN_SIZE, font.clone());
-                column = column.max(f32::from(label) + m::SPACING + style::key_combo_column_width(keys));
+            // (What says that keys can't be changed isn't counted: it is
+            // left out where it doesn't fit, and the sheet stays as wide.)
+            for row in &group.rows {
+                let label = style::text_width(row.title.clone(), style::PLAIN_SIZE, font.clone());
+                column = column.max(f32::from(label) + m::SPACING + style::key_combo_column_width(&row.keys));
             }
         }
         proxy.send(Learned { profile: profile.name.clone(), groups: cards, without_otalk, column: column.ceil() });
@@ -105,18 +135,18 @@ pub fn groups(profile: &KeyboardProfile, menus: Option<&commands::Menus>, front:
     let active: Vec<_> = active.iter().filter_map(|(title, key)| Some((title, key.parse::<olo_protocol::Keys>().ok()?))).collect();
     let free = |k: &olo_protocol::Keys| !active.iter().any(|(_, key)| key.clashes(k));
     if !active.is_empty() {
-        let rows = active.iter().map(|(title, keys)| ((*title).clone(), keys.label(profile.platform))).collect();
+        let rows = active.iter().map(|(title, keys)| Row::of((*title).clone(), std::slice::from_ref(keys), profile)).collect();
         out.push(Group { title: tr("Commands").to_owned(), rows });
     }
     if menus.is_none() && front.is_some_and(|a| olo_protocol::app_keys::CHROMIUM_APPS.contains(&a)) {
         for (title, ids) in CHROME_CARDS {
-            let rows: Vec<(String, String)> = ids
+            let rows: Vec<Row> = ids
                 .iter()
                 .filter_map(|id| {
                     let e = shortcuts::entry(id)?;
                     let mut keys = shortcuts::working_keys(id, profile);
                     keys.retain(free);
-                    (!keys.is_empty()).then(|| (tr(e.title).to_owned(), olo_protocol::Keys::labels(&keys, profile.platform)))
+                    (!keys.is_empty()).then(|| Row::of(tr(e.title), &keys, profile))
                 })
                 .collect();
             if !rows.is_empty() {
@@ -131,7 +161,7 @@ pub fn groups(profile: &KeyboardProfile, menus: Option<&commands::Menus>, front:
         for e in menus.entries.iter().filter(|e| e.keys.is_some()) {
             // (The colon as the language sets it: "環境設定：編集".)
             let title = olo_kit::tr!("{}: {}", app, e.path.first().map_or("", String::as_str));
-            let row = (e.label.trim_end_matches('…').to_owned(), e.keys.clone().unwrap_or_default());
+            let row = Row::written(e.label.trim_end_matches('…'), e.keys.clone().unwrap_or_default(), profile);
             match out.iter_mut().find(|g: &&mut Group| g.title == title) {
                 Some(g) if !g.rows.contains(&row) => g.rows.push(row),
                 Some(_) => {}
@@ -141,14 +171,17 @@ pub fn groups(profile: &KeyboardProfile, menus: Option<&commands::Menus>, front:
     }
     out.push(text_editing(profile.platform));
     for g in shortcuts::GROUPS {
-        let rows: Vec<(String, String)> = shortcuts::SHORTCUTS
+        let fixed = shortcuts::FIXED.iter().filter(|f| f.group == *g).map(|f| Row { fixed: true, ..Row::new(tr(f.title), (f.keys)(profile.platform).label(profile.platform)) });
+        let rows: Vec<Row> = shortcuts::SHORTCUTS
             .iter()
             .filter(|i| i.group == *g)
             .filter_map(|i| {
                 let mut keys = shortcuts::working_keys(i.id, profile);
-                keys.retain(free);
-                (!keys.is_empty()).then(|| (tr(i.title).to_owned(), olo_protocol::Keys::labels(&keys, profile.platform)))
+                // (Release's work whatever command has them.)
+                keys.retain(|k| i.id == shortcuts::RELEASE || free(k));
+                (!keys.is_empty()).then(|| Row::of(tr(i.title), &keys, profile))
             })
+            .chain(fixed)
             .collect();
         if !rows.is_empty() {
             out.push(Group { title: tr(g).to_owned(), rows });
@@ -193,9 +226,9 @@ fn text_editing(platform: Platform) -> Group {
         .iter()
         .map(|(line, keys)| {
             let keys = keys.iter().filter_map(|(_, k)| k.parse::<Chord>().ok()).map(|c| c.label(platform)).collect::<Vec<_>>().join("  ");
-            (olo_kit::words::tr(line).to_owned(), keys)
+            Row::new(olo_kit::words::tr(line), keys)
         })
-        .chain(std::iter::once((olo_kit::words::tr("Select as you go: with any of these").to_owned(), if platform == Platform::Mac { "⇧" } else { "Shift" }.to_owned())))
+        .chain(std::iter::once(Row::new(olo_kit::words::tr("Select as you go: with any of these"), if platform == Platform::Mac { "⇧" } else { "Shift" })))
         .collect();
     Group { title: olo_kit::words::tr("Text").into(), rows }
 }
@@ -210,7 +243,7 @@ fn found(groups: &[Group], text: &str) -> Option<Vec<Group>> {
     let cards = groups
         .iter()
         .filter_map(|g| {
-            let rows: Vec<(String, String)> = g.rows.iter().filter(|(title, keys)| query.words_in(&[title, keys, &g.title])).cloned().collect();
+            let rows: Vec<Row> = g.rows.iter().filter(|r| query.words_in(&[&r.title, &r.keys, &r.spelled, &g.title])).cloned().collect();
             (!rows.is_empty()).then(|| Group { title: g.title.clone(), rows })
         })
         .collect();
@@ -316,14 +349,21 @@ impl Sheet {
             let heading = Bounds { origin: r.origin, size: size(r.size.width, px(HEADING)) };
             style::label_fit(g, r.left(), r.top() + px(HEADING / 2.0), style::Align::Left, group.title.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::BOLD), fg, r.size.width);
             agent::record(g, agent::Node { role: "Heading", name: Some(group.title.clone().into()), bounds: heading, enabled: true, ..Default::default() });
-            for (i, (title, keys)) in group.rows.iter().enumerate() {
+            for (i, Row { title, keys, fixed, .. }) in group.rows.iter().enumerate() {
                 let y = r.top() + px(HEADING + i as f32 * ROW + ROW / 2.0);
                 let keys_w = style::key_combo_column_width(keys);
                 style::key_combo_column(g, point(r.right(), y), keys, fg);
-                style::label_fit(g, r.left(), y, style::Align::Left, title.clone(), style::PLAIN_SIZE, font.clone(), fg, (r.size.width - px(keys_w + m::SPACING)).max(px(40.0)));
+                let room = (r.size.width - px(keys_w + m::SPACING)).max(px(40.0));
+                style::label_fit(g, r.left(), y, style::Align::Left, title.clone(), style::PLAIN_SIZE, font.clone(), fg, room);
+                if *fixed {
+                    let named = style::text_width(title.clone(), style::PLAIN_SIZE, font.clone());
+                    let mark = format!(" · {}", olo_kit::words::tr("Can’t be changed"));
+                    style::label_whole(g, r.left() + named, y, mark, style::PLAIN_SIZE, font.clone(), style::secondary_text(&p), room - named);
+                }
                 // For agents: each shortcut and its keys.
                 let row = Bounds { origin: point(r.left(), y - px(ROW / 2.0)), size: size(r.size.width, px(ROW)) };
-                agent::record(g, agent::Node { role: "Row", name: Some(title.clone().into()), value: Some(keys.clone().into()), bounds: row, enabled: true, ..Default::default() });
+                let title = if *fixed { olo_kit::tr!("{}, can’t be changed", title) } else { title.clone() };
+                agent::record(g, agent::Node { role: "Row", name: Some(title.into()), value: Some(keys.clone().into()), bounds: row, enabled: true, ..Default::default() });
             }
         }
     }
@@ -421,24 +461,30 @@ mod tests {
         let menus = commands::Menus { app_id: "olo.tracker".into(), entries: vec![entry("File", "Open", Some("⌘O")), entry("File", "Get Info…", Some("⌘I")), entry("Edit", "Select All", None)] };
         let mac = KeyboardProfile::default();
         let g = groups(&mac, Some(&menus), Some("olo.tracker"), &[]);
-        assert_eq!(g[0], Group { title: "Tracker: File".into(), rows: vec![("Open".into(), "⌘O".into()), ("Get Info".into(), "⌘I".into())] });
+        assert_eq!(g[0], Group { title: "Tracker: File".into(), rows: vec![Row::new("Open", "⌘O"), Row::new("Get Info", "⌘I")] });
         assert_eq!(g[1].title, "Text");
-        assert_eq!(g[1].rows[0], ("Start or end of the line".into(), "⌘←  ⌘→".into()));
+        assert_eq!(g[1].rows[0], Row::new("Start or end of the line", "⌘←  ⌘→"));
         let switching = g.iter().find(|g| g.title == shortcuts::SWITCHING).unwrap();
-        assert!(switching.rows.contains(&("Switch applications (Twitcher)".into(), "⌘⇥".into())));
+        assert!(switching.rows.contains(&Row::new("Switch applications (Twitcher)", "⌘⇥")));
         // Windows' names.
         let w = groups(&KeyboardProfile::builtin(Platform::Windows), None, None, &[]);
-        assert_eq!(w[0].rows[0].1, "Home  End");
+        assert_eq!(w[0].rows[0].keys, "Home  End");
         let desktop = w.iter().find(|g| g.title == shortcuts::DESKTOP).unwrap();
-        assert!(desktop.rows.contains(&("Keyboard shortcuts".into(), "Win+Shift+/".into())));
+        assert!(desktop.rows.contains(&Row::new("Keyboard shortcuts", "Win+Shift+/")));
         // Chrome in front: its keys first, as the profile has them.
         let c = groups(&mac, None, Some("google-chrome"), &[]);
         assert_eq!(c[0].title, "Chrome: Tabs and Windows");
-        assert_eq!(c[0].rows[0], ("New Tab".into(), "⌘T".into()));
+        assert_eq!(c[0].rows[0], Row::new("New Tab", "⌘T"));
         let tools = c.iter().find(|g| g.title == "Chrome: Bookmarks and History").unwrap();
-        assert!(tools.rows.contains(&("History".into(), "⌘Y".into())), "{:?}", tools.rows);
+        assert!(tools.rows.contains(&Row::new("History", "⌘Y")), "{:?}", tools.rows);
         let w = groups(&KeyboardProfile::builtin(Platform::Windows), None, Some("chromium"), &[]);
-        assert!(w.iter().any(|g| g.rows.contains(&("History".into(), "Ctrl+H".into()))));
+        assert!(w.iter().any(|g| g.rows.contains(&Row::new("History", "Ctrl+H"))));
+        // The ways back from a program that captured the keyboard are
+        // always there, a command that has Release's keys or not.
+        let taken = [("Notes".to_owned(), "Ctrl+Alt+Cmd+Escape".to_owned())];
+        let g = groups(&mac, None, None, &taken);
+        let desktop = g.iter().find(|g| g.title == shortcuts::DESKTOP).unwrap();
+        assert_eq!(desktop.rows[desktop.rows.len() - 2..], [Row::new("Release keyboard capture", "⌃⌥⌘ Esc"), Row { fixed: true, ..Row::new("Olo Rescue", "⌃⇧⌘⌫") }]);
         // Not for another browser.
         assert!(groups(&mac, None, Some("firefox"), &[]).iter().all(|g| !g.title.starts_with("Chrome")));
     }
@@ -450,7 +496,7 @@ mod tests {
         for (app, command) in [("olo.otalk.0123456789abcdef01234567", "otalk:new"), ("olo.otalk.new-app", "new"), ("olo.deskbar", "otalk-new-app")] {
             let mut menus = commands::Menus { app_id: app.into(), entries: vec![entry(command)] };
             let cards = |menus: &commands::Menus| groups(&profile, Some(menus), Some(app), &[]);
-            assert_eq!(cards(&menus)[0].rows[0].0, "New App");
+            assert_eq!(cards(&menus)[0].rows[0].title, "New App");
             assert!(crate::sources::remove_otalk_commands(&mut menus));
             assert_eq!(cards(&menus), groups(&profile, None, None, &[]));
         }
@@ -458,14 +504,30 @@ mod tests {
 
     #[test]
     fn search_narrows_the_cards() {
-        let right = ("Right half".into(), "⌘→".into());
-        let g = vec![Group { title: "Halves and Quarters".into(), rows: vec![("Left half".into(), "⌘←".into()), right.clone()] }];
+        let right = Row::new("Right half", "⌘→");
+        let g = vec![Group { title: "Halves and Quarters".into(), rows: vec![Row::new("Left half", "⌘←"), right.clone()] }];
         for text in [r#""right half""#, "⌘→", "-left", "halves -left"] {
             let hits = found(&g, text).unwrap();
             assert_eq!(hits.len(), 1, "{text}");
             assert_eq!(hits[0].rows, std::slice::from_ref(&right), "{text}");
         }
         assert_eq!(found(&g, "quarters").unwrap(), g);
+        // Keys written with the Hyper key's ✦ are found by their modifiers.
+        let mut windows = KeyboardProfile::builtin(Platform::Windows);
+        windows.hyper.key = shortcuts::HyperKey::CapsLock;
+        let g = groups(&windows, None, None, &[]);
+        let hits = found(&g, "win+ctrl+alt+h").unwrap();
+        assert_eq!(hits.iter().flat_map(|g| &g.rows).map(|r| r.keys.as_str()).collect::<Vec<_>>(), ["✦+H"]);
+        // The front app's too, whose menus say ✦ themselves.
+        let mut mac = KeyboardProfile::default();
+        mac.hyper.key = shortcuts::HyperKey::CapsLock;
+        let entry = |label: &str, keys: &str| commands::Entry { path: vec!["View".into()], label: label.into(), command: label.to_lowercase(), keys: Some(keys.into()), enabled: true, checked: false };
+        let menus = commands::Menus { app_id: "olo.tracker".into(), entries: vec![entry("Sidebar", "✦I"), entry("Icons", "⌘I")] };
+        let g = groups(&mac, Some(&menus), Some("olo.tracker"), &[]);
+        for text in ["⌃⌥⌘I", "✦I"] {
+            let hits = found(&g, text).unwrap();
+            assert_eq!((hits[0].title.as_str(), hits[0].rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>()), ("Tracker: View", vec!["Sidebar"]), "{text}");
+        }
         assert!(found(&g, "zzzz").unwrap().is_empty());
         assert!(found(&g, "  ").is_none());
     }

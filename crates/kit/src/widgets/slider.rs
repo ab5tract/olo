@@ -236,7 +236,7 @@ impl IntoElement for Slider {
                 style::label(g, b.right(), y, style::Align::Right, max.clone(), style::SMALL_SIZE, font.clone(), ink);
             }
             // Agents get the value text a person sees, since a stepped
-            // slider's position is only an index (Security's "Lock after"
+            // slider's position is only an index (the screen lock's delay
             // said "0" while it showed "1 minute").
             let shown = value_text.clone().unwrap_or_else(|| format!("{value}").into());
             g.agent(agent::Node { role: "Slider", name: name.clone(), value: Some(shown), bounds: b, enabled, clickable: enabled, focused: state.focused, ..Default::default() });

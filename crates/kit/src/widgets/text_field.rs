@@ -79,7 +79,10 @@ const UNDO: usize = 100;
 pub struct TextField {
     /// It has the keyboard (as its `body` last found).
     focused: Cell<bool>,
-    text: String,
+    text: Text,
+    /// A secret being cut, until the display has said whether it took it.
+    cutting: Option<Cutting>,
+    cuts: u64,
     selected: Range<usize>,
     /// The selection grows from its end, back towards its start.
     reversed: bool,
@@ -124,6 +127,10 @@ pub struct TextField {
     password: bool,
     /// A secret, shown or not ([`TextField::secret`]).
     secret: bool,
+    /// How often its text was written ([`TextField::written`]), and how often
+    /// it was cleared as a secret (a paste asked for before isn't taken).
+    written: u64,
+    cleared: u64,
     /// Shown dim while it's empty ("Password").
     hint: SharedString,
     /// Can't be typed in now (a password while PAM checks the last).
@@ -140,6 +147,7 @@ pub struct TextField {
     pass_empty_up_down: bool,
     /// The window handles Paste for this field.
     window_handles_paste: bool,
+    trim_pasted_line_endings: bool,
     /// A multi-line field's paragraphs as drawn, the line height, and how
     /// far its text is scrolled up (it keeps the caret in view).
     paragraphs: RefCell<Vec<WrappedLine>>,
@@ -168,10 +176,43 @@ pub type Colors = std::rc::Rc<dyn Fn(&str, &olo_theme::Palette) -> Vec<(Range<us
 /// What a password field shows for each character.
 const BULLET: char = '•';
 
+/// A field's text, and how often it may have changed: what was asked of one
+/// text isn't done to the next.
+#[derive(Default)]
+struct Text {
+    text: String,
+    changes: u64,
+}
+
+impl std::ops::Deref for Text {
+    type Target = String;
+    fn deref(&self) -> &String {
+        &self.text
+    }
+}
+
+impl std::ops::DerefMut for Text {
+    fn deref_mut(&mut self) -> &mut String {
+        self.changes += 1;
+        &mut self.text
+    }
+}
+
+/// A secret on its way to the clipboard, to go from the field once it is
+/// there, unless the text has changed by then ([`Text::changes`]).
+struct Cutting {
+    number: u64,
+    range: Range<usize>,
+    changes: u64,
+}
+
 /// What a field is told besides what's typed into it.
 pub enum FieldMessage {
-    /// The clipboard's text, read: put in.
-    Pasted(String),
+    /// The clipboard's text, read: put in, unless the field was `cleared`
+    /// since it was asked for (as a secret, by its count then).
+    Pasted { text: String, cleared: u64 },
+    /// Whether the clipboard has the secret of this cut ([`Cutting`]).
+    Cut { number: u64, taken: bool },
     /// The caret's blink.
     Blink,
 }
@@ -186,7 +227,9 @@ impl TextField {
     pub fn new() -> TextField {
         TextField {
             focused: Cell::new(false),
-            text: String::new(),
+            text: Text::default(),
+            cutting: None,
+            cuts: 0,
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -213,6 +256,8 @@ impl TextField {
             blink: None,
             password: false,
             secret: false,
+            written: 0,
+            cleared: 0,
             enabled: true,
             hint: SharedString::default(),
             colors: None,
@@ -221,6 +266,7 @@ impl TextField {
             keeps_enter: false,
             pass_empty_up_down: false,
             window_handles_paste: false,
+            trim_pasted_line_endings: false,
             paragraphs: RefCell::new(Vec::new()),
             line_height: Cell::new(px(style::PLAIN_SIZE * style::LINE_HEIGHT)),
             scroll: Cell::new(px(0.0)),
@@ -305,6 +351,13 @@ impl TextField {
         self
     }
 
+    /// Drop trailing CR and LF when pasting into a single-line field.
+    /// A copied path can end in a newline. Spaces before it belong to the name.
+    pub fn trim_pasted_line_endings(mut self) -> Self {
+        self.trim_pasted_line_endings = true;
+        self
+    }
+
     /// A multi-line field's line height at `font_size` on this window:
     /// whole device pixels, so every line's baseline is on one.
     pub fn line_height_for(scale: f32, font_size: f32) -> Pixels {
@@ -349,8 +402,11 @@ impl TextField {
     /// ([`password`](Self::password) off: a password's Show). Shown or
     /// not, agents read [`MASKED`](crate::agent::MASKED) in its place, or
     /// nothing while it's empty; shown, it is drawn as any text is, but no
-    /// tip has it, no review record, and no cache of laid-out text. (For a
-    /// field of one line.)
+    /// tip has it, no review record, and no cache of laid-out text. The
+    /// input method gets none of it either way, and is told it is a
+    /// password; what is copied or cut from it is a secret on the
+    /// clipboard ([`crate::copy::secret_for_chosen_time`]). (For a field of
+    /// one line.)
     pub fn secret(mut self, on: bool) -> Self {
         self.secret = on;
         self
@@ -362,6 +418,11 @@ impl TextField {
             self.password = on;
             if on {
                 self.forget_before_marked();
+                // (The input method had what was shown, and would keep it
+                // until the caret next moved.)
+                if cx.is_focused() {
+                    cx.set_ime_surrounding_text(None);
+                }
             }
             cx.notify();
         }
@@ -384,9 +445,18 @@ impl TextField {
         self.enabled
     }
 
+    /// Goes up each time its text is written, also by an input method, whose
+    /// composition no `Changed` tells of. While it is the same, so is the
+    /// text.
+    pub fn written(&self) -> u64 {
+        self.written
+    }
+
     /// Forgets the text, leaving no copy in freed memory (a password,
-    /// once used): no undo of it either.
+    /// once used): no undo of it either. A paste still on its way is dropped.
     pub fn clear_secret(&mut self, cx: &mut Cx<Self>) {
+        self.written += 1;
+        self.cleared += 1;
         // SAFETY: zero bytes keep the strings valid UTF-8.
         unsafe { self.text.as_bytes_mut().fill(0) };
         for (t, _) in self.undo.iter_mut().chain(self.redo.iter_mut()) {
@@ -510,7 +580,7 @@ impl TextField {
 
     /// Its text to begin with (the caret after it).
     pub fn with_text(mut self, text: impl Into<String>) -> Self {
-        self.text = text.into();
+        *self.text = text.into();
         self.selected = self.text.len()..self.text.len();
         self
     }
@@ -523,9 +593,10 @@ impl TextField {
     /// end.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Cx<Self>) {
         let text = text.into();
-        if text != self.text {
+        if text != *self.text {
             self.replace_next_typed = None;
-            self.text = text;
+            self.written += 1;
+            *self.text = text;
             self.marked = None;
             self.forget_before_marked();
         }
@@ -533,10 +604,15 @@ impl TextField {
         cx.notify();
     }
 
+    /// Whether its text is drawn as bullets.
+    pub fn is_password(&self) -> bool {
+        self.password
+    }
+
     /// Replaces all the text as an undo step (the app's own edit of it: a
     /// calculator's key, Clear), the caret at the end.
     pub fn replace_all(&mut self, text: &str, cx: &mut Cx<Self>) {
-        if text != self.text {
+        if text != *self.text {
             self.typed = None;
             self.replace(0..self.text.len(), text, cx);
         }
@@ -546,7 +622,7 @@ impl TextField {
     /// result. Undo and Redo report changes as usual. The replacement
     /// itself sends no event back to the owner.
     pub fn set_text_undoable(&mut self, text: &str, cx: &mut Cx<Self>) {
-        if text != self.text && !self.password && !self.secret && !self.is_composing() {
+        if text != *self.text && !self.password && !self.secret && !self.is_composing() {
             self.typed = None;
             self.replace_range(0..self.text.len(), text, false, cx);
             self.typed = None;
@@ -727,6 +803,7 @@ impl TextField {
         }
         self.redo.clear();
         self.replace_next_typed = None;
+        self.written += 1;
         self.text.replace_range(range.clone(), new);
         let at = range.start + new.len();
         self.selected = at..at;
@@ -856,17 +933,47 @@ impl TextField {
         self.select_to(self.line_edge(true), cx);
     }
 
-    fn copy(&mut self) {
-        if !self.selected.is_empty() && !self.password {
-            clipboard::write(ClipboardItem::new_string(self.text[self.selected.clone()].to_string()));
-        }
+    /// Something is selected, and it isn't shown as bullets.
+    fn copyable(&self) -> bool {
+        !self.selected.is_empty() && !self.password
     }
 
-    fn cut(&mut self, cx: &mut Cx<Self>) {
-        if !self.selected.is_empty() && !self.password {
-            clipboard::write(ClipboardItem::new_string(self.text[self.selected.clone()].to_string()));
-            self.replace(self.selected.clone(), "", cx);
+    /// The selection put on the clipboard, a secret's as a secret.
+    fn copy(&self) {
+        if !self.copyable() {
+            return;
         }
+        let text = &self.text[self.selected.clone()];
+        if self.secret {
+            return crate::copy::secret_for_chosen_time(text, |went| _ = went.inspect_err(|e| tracing::warn!("a secret wasn't copied: {e}")));
+        }
+        clipboard::write(ClipboardItem::new_string(text.to_string()));
+    }
+
+    /// (A secret goes from the field only once it is on the clipboard: what
+    /// couldn't be put there stays.)
+    fn cut(&mut self, cx: &mut Cx<Self>) {
+        if !self.copyable() {
+            return;
+        }
+        let range = self.selected.clone();
+        if !self.secret {
+            self.copy();
+            self.replace(range, "", cx);
+            return;
+        }
+        let changes = self.text.changes;
+        // (⌘X again before the first was answered.)
+        if self.cutting.as_ref().is_some_and(|c| c.changes == changes && c.range == range) {
+            return;
+        }
+        self.cuts += 1;
+        let (number, me) = (self.cuts, cx.messenger());
+        self.cutting = Some(Cutting { number, range: range.clone(), changes });
+        crate::copy::secret_for_chosen_time(&self.text[range], move |went| {
+            let _ = me.send(FieldMessage::Cut { number, taken: went.is_ok() });
+            _ = went.inspect_err(|e| tracing::warn!("a secret wasn't cut: {e}"));
+        });
     }
 
     /// Return false when the window handles ⌘V.
@@ -893,21 +1000,23 @@ impl TextField {
     }
 
     fn paste_text(&mut self, cx: &mut Cx<Self>) {
-        let me = cx.messenger();
+        let (me, cleared) = (cx.messenger(), self.cleared);
         clipboard::paste_item(move |item| {
             if let Some(text) = item.and_then(|item| item.text()) {
-                me.send(FieldMessage::Pasted(text));
+                me.send(FieldMessage::Pasted { text, cleared });
             }
         });
     }
 
-    /// Pastes `text` as if from the clipboard (the app's Paste command):
-    /// in one line, a line break becomes a space (`one_line`).
+    /// Paste `text` over the selection. In a single-line field each
+    /// remaining line break becomes one space.
     pub fn insert(&mut self, text: &str, cx: &mut Cx<Self>) {
-        // (Pasted or from an input method into a field of one line: each
-        // line break one space, before a field that keeps no control
-        // characters drops what is left of them.)
-        let text = if self.multiline { text.replace("\r\n", "\n").replace('\r', "\n").into() } else { crate::style::one_line(text) };
+        let text = if self.multiline {
+            text.replace("\r\n", "\n").replace('\r', "\n").into()
+        } else {
+            let text = if self.trim_pasted_line_endings { text.trim_end_matches(['\r', '\n']) } else { text };
+            crate::style::one_line(text)
+        };
         self.replace(self.selected.clone(), &text, cx);
     }
 
@@ -1050,7 +1159,7 @@ impl TextField {
     /// Cut, Copy, Paste and Select All, from the right button.
     fn edit_menu(&mut self, e: &MouseDownEvent, cx: &mut Cx<Self>) {
         cx.focus();
-        let copyable = !self.selected.is_empty() && !self.password;
+        let copyable = self.copyable();
         let menu = crate::Menu::new("Edit")
             .item("Cut", "cut")
             .enabled(self.enabled && copyable)
@@ -1066,11 +1175,8 @@ impl TextField {
             .enabled(!self.text.is_empty())
             .keys("⌘A");
         let chosen = cx.listener(|f: &mut Self, cmd: &str, cx| match cmd {
-            "cut" if !f.selected.is_empty() && !f.password => {
-                clipboard::write(ClipboardItem::new_string(f.text[f.selected.clone()].to_string()));
-                f.replace(f.selected.clone(), "", cx);
-            }
-            "copy" if !f.selected.is_empty() && !f.password => clipboard::write(ClipboardItem::new_string(f.text[f.selected.clone()].to_string())),
+            "cut" => f.cut(cx),
+            "copy" => f.copy(),
             "paste" if f.window_handles_paste => {
                 cx.command("paste");
             }
@@ -1091,7 +1197,8 @@ impl TextField {
         self.typed = None;
         if let Some((text, selected)) = self.undo.pop() {
             self.replace_next_typed = None;
-            self.redo.push((std::mem::replace(&mut self.text, text), self.selected.clone()));
+            self.redo.push((std::mem::replace(&mut *self.text, text), self.selected.clone()));
+            self.written += 1;
             self.selected = selected;
             cx.emit(TextFieldEvent::Changed);
             cx.notify();
@@ -1104,7 +1211,8 @@ impl TextField {
         }
         if let Some((text, selected)) = self.redo.pop() {
             self.replace_next_typed = None;
-            self.undo.push((std::mem::replace(&mut self.text, text), self.selected.clone()));
+            self.undo.push((std::mem::replace(&mut *self.text, text), self.selected.clone()));
+            self.written += 1;
             self.selected = selected;
             cx.emit(TextFieldEvent::Changed);
             cx.notify();
@@ -1194,9 +1302,9 @@ impl TextField {
             cx.set_ime_position(at);
         }
         // The input method also gets the text around the caret, except in
-        // a password field, so app_server's accents can check that a held
-        // letter went in.
-        if !self.password {
+        // a password field or one holding a secret, shown or not, so
+        // app_server's accents can check that a held letter went in.
+        if !self.password && !self.secret {
             let anchor = if self.reversed { self.selected.end } else { self.selected.start };
             cx.set_ime_surrounding(&self.text, self.caret(), anchor);
         }
@@ -1288,10 +1396,11 @@ impl TextField {
     /// what it ends with goes in over. (A password, which keeps no copy
     /// of them: the composition taken out, and its place.)
     fn end_marked(&mut self) -> Range<usize> {
+        self.written += 1;
         let marked = self.marked.take();
         match (self.before_marked.take(), marked) {
             (Some((text, selected)), _) => {
-                self.text = text;
+                *self.text = text;
                 self.selected = selected.clone();
                 selected
             }
@@ -1369,6 +1478,7 @@ impl TextInput for TextField {
             self.before_marked = Some((self.text.clone(), self.selected.clone()));
         }
         let range = self.marked.clone().unwrap_or(self.selected.clone());
+        self.written += 1;
         self.text.replace_range(range.clone(), text);
         self.marked = Some(range.start..range.start + text.len());
         self.selected = range.start + text.len()..range.start + text.len();
@@ -1427,7 +1537,18 @@ impl View for TextField {
 
     fn message(&mut self, message: FieldMessage, cx: &mut Cx<Self>) {
         match message {
-            FieldMessage::Pasted(text) => self.insert(&text, cx),
+            FieldMessage::Pasted { text, cleared } if cleared == self.cleared => self.insert(&text, cx),
+            // SAFETY: zero bytes keep the string valid UTF-8.
+            FieldMessage::Pasted { mut text, .. } => unsafe { text.as_bytes_mut().fill(0) },
+            // (An earlier cut's stays: the last is what is on the clipboard.)
+            FieldMessage::Cut { number, taken } => {
+                if let Some(cut) = self.cutting.take_if(|c| c.number == number)
+                    && taken
+                    && cut.changes == self.text.changes
+                {
+                    self.replace(cut.range, "", cx);
+                }
+            }
             FieldMessage::Blink => {
                 let Some((timer, shown)) = self.blink.as_mut() else { return };
                 *shown += BLINK;
@@ -1482,7 +1603,10 @@ impl View for TextField {
             root = self.scrolled(root, &handle, cx);
         }
         if self.enabled {
-            let purpose = if self.password { olo_interface::TextPurpose::Password } else { olo_interface::TextPurpose::Normal };
+            // (A secret's is a password's while it shows too: with none of
+            // its text offered, an accent picked for a held letter would be
+            // dropped, so the letter repeats as in any password field.)
+            let purpose = if self.password || self.secret { olo_interface::TextPurpose::Password } else { olo_interface::TextPurpose::Normal };
             root = root.cursor(CursorStyle::IBeam).tab_stop().on_text_input(cx.text_input()).text_purpose(purpose);
         }
         root

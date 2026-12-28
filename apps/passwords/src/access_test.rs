@@ -68,6 +68,7 @@ fn passwords_questions_and_lock() {
         let mut child = Command::new(std::env::current_exe().unwrap());
         child
             .env_clear()
+            .envs(test_app::checkout())
             .env(CASE, case)
             .env("HOME", &*dir)
             .env("TMPDIR", &*dir)
@@ -385,7 +386,7 @@ fn run_case(case: &str) {
             a.security.lock_with_screen = false;
         }
         let pending = (case == "edit").then(|| {
-            let mut editor = Editor::new_item(ItemCategory::Login, 0, None);
+            let mut editor = Editor::new_item(ItemCategory::Login, String::new(), None);
             editor.tags = "maps".into();
             a.editor = Some(editor);
             a.grants.allow(cli::Session::of_olo());
@@ -636,7 +637,7 @@ fn private(a: &mut Passwords, rx: mpsc::Receiver<Box<dyn std::any::Any + Send>>)
     let _bus = zbus::blocking::connection::Builder::session().unwrap().name("org.freedesktop.Notifications").unwrap().serve_at("/org/freedesktop/Notifications", Notes(tx)).unwrap().build().unwrap();
     let mut item = ItemCreateParams::new(ItemCategory::SshKey, a.new_item_vault().unwrap(), "Sample");
     item.fields = vec![ItemField::new("private_key", "private key", ItemFieldType::SshKey, crate::sshkey::generate(crate::sshkey::Kind::Ed25519).unwrap())];
-    a.store.send(Job::Create(Box::new(item), None));
+    a.store.send(Job::Create { params: Box::new(item), editor: None, tag: None });
     let (ask, socket) = request(Request::SshKeys);
     a.keychain(ask);
     let Some(Response::SshKeys { ref keys }) = read_reply(&socket) else { panic!("no sample key") };

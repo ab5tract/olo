@@ -225,13 +225,26 @@ impl Shown {
 }
 
 // Box Reset and Undo rebuild settings from JSON. Only the server's
-// reply tells us which Security controls it supports.
+// reply tells us which controls it supports.
 fn keep_server_support(new: &mut Settings, before: &Settings) {
+    if before.tiling.app_opacity.is_none() {
+        new.tiling.app_opacity = None;
+    }
     if before.deskbar.pagers_omitted.0 {
         new.deskbar.put_pagers(None);
     }
     if before.security.never_lock_by_itself.is_none() {
         new.security.never_lock_by_itself = None;
+    }
+    // (What Revert and Undo keep may be from before the server was upgraded,
+    // and a backup from before there was a choice.)
+    new.security.keys.put_back_touches(Some(&before.security.keys));
+    if before.security.keys.touches.is_none() {
+        new.security.keys.touches = None;
+    }
+    // (It locks at the next whole minute, `lock_minutes`: that is shown.)
+    if before.screen_saver.lock_delay_seconds.is_none() {
+        new.screen_saver.lock_delay_seconds = None;
     }
     let p = &mut new.security.passwords;
     p.manager_omitted = before.security.passwords.manager_omitted;
@@ -1489,4 +1502,13 @@ mod kept_tests {
         assert_eq!(restored(r#"["sound"]"#).unwrap().0, ["sound"]);
         assert!(restored("{}").is_none());
     }
+}
+
+#[test]
+fn windows_defaults_preserve_missing_window_opacity_support() {
+    let mut older = Settings::default();
+    older.tiling.app_opacity = None;
+    let mut defaults = Settings::default();
+    keep_server_support(&mut defaults, &older);
+    assert!(defaults.tiling.app_opacity.is_none());
 }

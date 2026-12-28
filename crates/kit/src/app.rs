@@ -47,8 +47,8 @@ pub struct WindowOptions {
     pub dialog: Option<olo_interface::Dialog>,
     /// Never resized (an alert).
     pub fixed: bool,
-    /// Covers this output while the session is locked (`lock_session`).
-    pub lock_output: Option<String>,
+    /// The arrival number from `display_arrivals` for this lock window.
+    pub lock_output: Option<u64>,
     /// Belongs to the app's window that has the keyboard (a chat's Info
     /// over its chat): opens over it, never a tab beside it.
     pub child: bool,
@@ -330,7 +330,7 @@ impl WindowOptions {
             dialog: self.dialog,
             toplevel_tag: (!tags.is_empty()).then(|| tags.join(" ")),
             foreign_parent: self.foreign_parent.clone(),
-            session_lock_output: self.lock_output.clone(),
+            session_lock_output: self.lock_output,
             // A layer that draws no panel (an overlay drawing its own
             // panel, the command palette's) shows what's under it.
             background: if self.layer.is_some() && !self.panel { olo_interface::WindowBackgroundAppearance::Transparent } else { olo_interface::WindowBackgroundAppearance::Opaque },
@@ -1382,6 +1382,15 @@ fn takes_launches() -> bool {
     LAUNCH_WHILE.get().is_none_or(|f| f())
 }
 
+static BEFORE_CONNECTING: olo_sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = olo_sync::Mutex::new(None);
+
+/// Has `f` run once [`run`] has made its changes to the environment, which
+/// need the program to have one thread, and before it waits for app_server.
+/// A service starts the thread here that has to answer meanwhile.
+pub fn before_connecting(f: impl FnOnce() + Send + 'static) {
+    *BEFORE_CONNECTING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
+}
+
 /// Runs the program as `app_id` ("olo.deskcalc"): its theme, its socket
 /// for agents, and `build`, which opens its windows. It returns when the
 /// program quits: when its last window closes, unless it's
@@ -1398,11 +1407,11 @@ pub fn run(app_id: &str, build: impl FnOnce(&mut AppCx)) {
     // GPUs.
     // SAFETY: the app's first act, before any thread is started.
     unsafe { std::env::remove_var("ZED_DEVICE_ID") };
-    // The state an upgrade handed over, its file gone whether or not the
-    // app asks for it.
-    olo_kit_base::restore::claim();
     olo_kit_base::moving::claim();
     crate::upgrade::claim();
+    // Claim the saved state last. This can start the reaper thread, so
+    // the other claims must finish changing the environment first.
+    olo_kit_base::restore::claim();
     // Olo's own crates keep their info (what is rare and worth knowing
     // after), dependencies only their warnings.
     // (Ready for a crash first: its report, and stderr to the journal
@@ -1411,6 +1420,11 @@ pub fn run(app_id: &str, build: impl FnOnce(&mut AppCx)) {
     olo_crash::install();
     log_to_stderr();
     olo_kit_base::keys::set_app_id(app_id);
+    let before = BEFORE_CONNECTING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(before) = before {
+        before();
+    }
+    // (This waits for app_server too, for 3 s at most.)
     theme::init();
     // (Quit with what it copied still on the clipboard, it runs on for
     // that alone: launches start a copy of their own meanwhile, and what

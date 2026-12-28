@@ -12,14 +12,12 @@
 
 #[path = "../../../tools/dev/test_dir.rs"]
 pub mod test_dir;
-#[path = "../../../tools/dev/test_live.rs"]
-mod test_live;
 
 // (Its Wayland pump is for a test's own client in process; the programs
 // here run in processes of their own.)
 #[allow(dead_code)]
 mod headless;
-use headless::Server;
+use headless::{Server, test_live};
 
 /// The Wayland client type headless's pump is written for: this test has
 /// none in process.
@@ -1367,8 +1365,7 @@ fn a_late_quit_never_ends_another_program_of_the_same_app() {
 #[test]
 #[ignore = "live: olo-lock on a headless app_server"]
 fn a_program_app_server_started_itself_is_never_offered_to_quit() {
-    let program = std::path::Path::new(env!("CARGO_BIN_EXE_olo-app-server"));
-    let beside = program.canonicalize().unwrap().with_file_name("olo-lock");
+    let beside = headless::app_server().canonicalize().unwrap().with_file_name("olo-lock");
     let (lock, server) = if let Some(helper) = test_live::helper("olo-lock") {
         assert!(helper.is_file(), "missing {}", helper.display());
         let mut lock = helper.canonicalize().unwrap();

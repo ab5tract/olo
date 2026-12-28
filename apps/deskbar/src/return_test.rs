@@ -57,6 +57,7 @@ fn bar_returns_while_the_old_window_is_still_closing() {
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("TMPDIR", dir)
+            .env("TSESSION_PROFILE", "debug")
             .env("CARGO_TARGET_DIR", &target)
             .env("OLO_REALTIME", "0")
             .env("OLO_POOL_PORT", "0")

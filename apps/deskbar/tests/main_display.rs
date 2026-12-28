@@ -32,6 +32,7 @@ fn deskbar_on_the_main_display_only_leaves_the_others_their_room() {
         .env("TSESSION_DIR", dir)
         .env("TSESSION_TREE_ONLY", "1")
         .env("OLO_LANGUAGE", "en")
+        .env("TSESSION_PROFILE", "debug")
         .env("CARGO_TARGET_DIR", target)
         // Nothing of the computer's: a test desktop shares its system bus
         // and sound unless told otherwise.

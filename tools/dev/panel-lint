@@ -1,6 +1,6 @@
 #!/bin/sh
-# Run the layout lint (`ui-lint` alias from .cargo/config.toml) through jato
-# when available. The lead invokes it for affected windows.
+# Run the ui-lint alias from .cargo/config.toml through jato dev when
+# available. The lead invokes it for affected windows.
 # Extra arguments are passed through: cargo's (such as --no-fail-fast) go
 # before the alias's own `--`, and what follows a `--` of the caller's goes
 # to the test binaries, after the alias's.
@@ -20,7 +20,7 @@ CFG="$PWD/.cargo/config.toml"
 [ -f "$CFG" ] || CFG="$ROOT/.cargo/config.toml"
 alias=$(sed -n 's/^ui-lint[[:space:]]*=[[:space:]]*"\(.*\)"$/\1/p' "$CFG")
 if [ -z "$alias" ]; then
-    # (A tree from before the alias was read here: as it was run then.)
+    # Cargo handles aliases that the script cannot expand.
     exec cargo ui-lint "$@"
 fi
 cargo_args=${alias%% -- *}
@@ -47,6 +47,8 @@ if [ "$split" = 0 ]; then
     # shellcheck disable=SC2086
     set -- "$@" -- $test_args
 fi
+# The panels run locally and need no binaries for remote hosts.
+export OLO_ARMADAD_SKIP=1 OLO_DISKBACKUP_HOST_SKIP=1 OLO_POOL_HOST_SKIP=1 OLO_REX_LINK_SKIP=1
 # Jato can key test results by language without changing compiler inputs.
 test_env=false
 if command -v jato >/dev/null 2>&1; then

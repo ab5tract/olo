@@ -32,7 +32,7 @@ use olo_kit::{
 };
 use olo_protocol::{
     Chord, Keys, Settings, app_keys, letters,
-    shortcuts::{self, CommandShortcut, Entry, GROUPS, SHORTCUTS, Shadowed, Whose},
+    shortcuts::{self, CommandShortcut, Entry, FIXED, Fixed, GROUPS, KeyboardProfile, Platform, RELEASE, Refusal, Reserved, SHORTCUTS, Shadowed, Whose},
 };
 
 use crate::{PanelView, form::Ui, keyboard, server::Server};
@@ -47,14 +47,7 @@ pub struct State {
     /// The shortcut last given one chord here, and the chord: the one
     /// Add a Second Key adds to.
     last: Option<(&'static str, Chord)>,
-    /// What the last change did, to say under the list.
-    /// What the last change took from another shortcut, said under the
-    /// list, and the shortcuts as that change left them: said only while
-    /// they stand so (after Revert or Defaults it was still said, of keys
-    /// that had gone back: QA 005).
-    /// (And whether the panel has been drawn with them yet: the change
-    /// is on its way to the settings the panel draws from as it is made.)
-    note: Option<(String, olo_protocol::shortcuts::KeyboardProfile, bool)>,
+    note: Option<Note>,
     /// The name being typed for the profile's Save As.
     pub saving: Option<Child<TextField>>,
     list: ListModel,
@@ -79,7 +72,33 @@ pub struct State {
     shadowed_for: Option<(olo_protocol::shortcuts::KeyboardProfile, u64, Vec<String>)>,
 }
 
+/// What came of the last change, or why there was none, said under the
+/// list.
+struct Note {
+    text: String,
+    /// The shortcuts as the change left them: it is said only while they
+    /// stand so (after Revert or Defaults it was still said, of keys that
+    /// had gone back: QA 005).
+    then: KeyboardProfile,
+    /// Whether the panel has been drawn with them yet: the change is on
+    /// its way to the settings the panel draws from as it is made.
+    seen: bool,
+    /// The row selected as it was said (its place in `State::rows`), of
+    /// one that is only said until another is.
+    row: Option<usize>,
+}
+
 impl State {
+    /// The selected row's place in `rows`.
+    fn selected(&self) -> Option<usize> {
+        self.shown.get(self.list.selected_row()?).copied()
+    }
+
+    /// Says why nothing was changed, until another row is selected.
+    fn refuse(&mut self, text: String, profile: &KeyboardProfile) {
+        self.note = Some(Note { text, then: profile.clone(), seen: true, row: self.selected() });
+    }
+
     /// A shortcut's keys are being typed: nothing else of the panel's
     /// is to be pressed meanwhile (Defaults, Revert).
     pub fn recording(&self) -> bool {
@@ -138,8 +157,7 @@ impl State {
         if self.recording.is_some() || text != &self.searched || profile != &s.keyboard.profile {
             return None;
         }
-        let row = *self.shown.get(self.list.selected_row()?)?;
-        match &self.rows[row] {
+        match &self.rows[self.selected()?] {
             Row::Shortcut(e) if e.id == id && e.keys(profile) == [Keys::from(first)] => Some((id, first)),
             _ => None,
         }
@@ -179,6 +197,8 @@ impl State {
 enum Row {
     Group(&'static str),
     Shortcut(Entry),
+    /// Olo Rescue's keys, which can't be changed.
+    Fixed(&'static Fixed),
     Command(usize, String, Vec<Keys>),
 }
 
@@ -187,6 +207,7 @@ fn rows() -> Vec<Row> {
     for g in GROUPS {
         rows.push(Row::Group(g));
         rows.extend(SHORTCUTS.iter().filter(|i| i.group == *g).filter_map(|i| shortcuts::entry(i.id)).map(Row::Shortcut));
+        rows.extend(FIXED.iter().filter(|f| f.group == *g).map(Row::Fixed));
     }
     let apps = std::iter::once(None).chain(app_keys::APPS.iter().map(|(a, _)| Some(*a)));
     for app in apps {
@@ -200,13 +221,16 @@ fn rows() -> Vec<Row> {
 }
 
 /// Returns the rows that agree with `text` (indices into `rows`). The
-/// keys are written as the profile in `s` writes them. If `text` has no
-/// words, the function returns all the rows.
+/// keys are written as the profile in `s` writes them, and also as it
+/// would without a Hyper key: nobody types ✦. If `text` has no words, the
+/// function returns all the rows.
 fn found(rows: &[Row], text: &str, s: &Settings) -> Vec<usize> {
     let query = Query::parse(text, &[]);
     if query.is_empty() {
         return (0..rows.len()).collect();
     }
+    let profile = &s.keyboard.profile;
+    let spelled = |label: &str| shortcuts::spelled_out(label, profile).unwrap_or_default();
     let mut out = Vec::new();
     let mut i = 0;
     while i < rows.len() {
@@ -218,8 +242,15 @@ fn found(rows: &[Row], text: &str, s: &Settings) -> Vec<usize> {
         let end = rows[i + 1..].iter().position(|r| matches!(r, Row::Group(_))).map_or(rows.len(), |n| i + 1 + n);
         let hits: Vec<usize> = (i + 1..end)
             .filter(|&j| match &rows[j] {
-                Row::Shortcut(e) => query.words_in(&[olo_kit::words::tr(e.title), e.title, group, name, &keys_text(e, s)]),
-                Row::Command(_, title, keys) => query.words_in(&[title, group, name, &Keys::labels(keys, s.keyboard.profile.platform)]),
+                Row::Shortcut(e) => {
+                    let keys = keys_text(e, s);
+                    query.words_in(&[olo_kit::words::tr(e.title), e.title, group, name, &keys, &spelled(&keys)])
+                }
+                Row::Fixed(f) => query.words_in(&[olo_kit::words::tr(f.title), f.title, group, name, &(f.keys)(profile.platform).label(profile.platform)]),
+                Row::Command(_, title, keys) => {
+                    let keys = Keys::labels_in(keys, profile);
+                    query.words_in(&[title, group, name, &keys, &spelled(&keys)])
+                }
                 Row::Group(_) => false,
             })
             .collect();
@@ -286,7 +317,7 @@ const CARET_ROOM: f32 = 3.0;
 fn keys_text(e: &Entry, s: &Settings) -> String {
     let p = &s.keyboard.profile;
     let keys = e.keys(p);
-    if keys.is_empty() { olo_kit::words::tr("None").to_owned() } else { olo_protocol::Keys::labels(&keys, p.platform) }
+    if keys.is_empty() { olo_kit::words::tr("None").to_owned() } else { olo_protocol::Keys::labels_in(&keys, p) }
 }
 
 /// Why `keys` do nothing on the keyboard's layout, where they don't: no key
@@ -302,6 +333,29 @@ fn idle(whose: Whose, keys: &Keys, shadowed: &[Shadowed], commands: &[CommandSho
         Whose::Command(n) => commands.get(n).map(|c| c.name.as_str()),
     };
     Some(olo_kit::tr!("“{}” uses these keys on this layout.", title?))
+}
+
+/// What is said of Olo Rescue's keys.
+const FIXED_KEYS: &str = "These keys can’t be changed. They open Olo Rescue whatever your settings are.";
+
+/// Why a shortcut wasn't given the keys typed for it.
+fn refused(why: Refusal, profile: &KeyboardProfile) -> String {
+    match why {
+        Refusal::Needed(keys) => olo_kit::tr!("“Release keyboard capture” always needs keys. It still has {}.", keys.label_in(profile)),
+        Refusal::Release(chord) => olo_kit::tr!("{} is kept for “Release keyboard capture”. Choose other keys.", chord.label_in(profile)),
+        Refusal::Reserved(Reserved::Quit, chord) => olo_kit::tr!("{} is kept for quitting Olo in an emergency. Choose other keys.", chord.label_in(profile)),
+        Refusal::Reserved(Reserved::Console, chord) => olo_kit::tr!("{} is kept for switching to a text console. Choose other keys.", chord.label_in(profile)),
+        Refusal::Reserved(Reserved::Rescue, chord) => olo_kit::tr!("{} is kept for Olo Rescue. Choose other keys.", chord.label_in(profile)),
+        Refusal::Hardware => olo_kit::words::tr("Olo keeps these keys for typing or desktop shortcuts. Choose other keys.").to_owned(),
+        Refusal::Types => {
+            let [a, b, c] = match profile.platform {
+                Platform::Mac => ["⌃", "⌥", "⌘"],
+                Platform::Windows => ["Ctrl", "Alt", "Win"],
+                Platform::Beos => ["Ctrl", "Alt", "Opt"],
+            };
+            olo_kit::tr!("Keys that type are kept for typing. Add {}, {} or {}.", a, b, c)
+        }
+    }
 }
 
 /// `changes`: how many times app_server may have changed the commands.
@@ -329,25 +383,34 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
             (None, Some(chord)) => Some(chord.map(Keys::from)),
             (Some(first), Some(Some(then))) => Some(Some(Keys { first, then: Some(then) })),
         };
-        st.last = None;
-        st.note = given.and_then(|keys| {
-            if let Some(key) = keys
-                && let Some(row) = st.commands.rows.iter().find(|c| c.keys.iter().filter_map(|k| k.parse::<Keys>().ok()).any(|k| k.clashes(&key)))
-            {
-                return Some((olo_kit::tr!("“{}” already uses these keys. Choose other keys.", row.name), ui.s.keyboard.profile.clone(), true));
+        (st.last, st.note) = (None, None);
+        let profile = &ui.s.keyboard.profile;
+        let command = |key: Keys| st.commands.rows.iter().find(|c| c.keys.iter().filter_map(|k| k.parse::<Keys>().ok()).any(|k| k.clashes(&key)));
+        if let Some(keys) = given {
+            if let Some(why) = shortcuts::refuse_keys(id, keys, profile) {
+                st.refuse(refused(why, profile), profile);
+            } else if let Some(row) = keys.and_then(command) {
+                st.refuse(olo_kit::tr!("“{}” already uses these keys. Choose other keys.", row.name), profile);
+            } else {
+                let mut keyboard = ui.s.keyboard.clone();
+                let taken = keyboard.record(id, keys);
+                let then = keyboard.profile.clone();
+                crate::prefs().edit_as("", "Shortcut", |s| s.keyboard = keyboard);
+                // (Release is one chord.)
+                st.last = keys.and_then(|k| k.single()).filter(|_| id != RELEASE).map(|c| (id, c));
+                let taken: Vec<&str> = taken.into_iter().map(olo_kit::words::tr).collect();
+                if !taken.is_empty() {
+                    let text = olo_kit::tr!("{} was taken from “{}”.", keys.map(|c| c.label_in(&then)).unwrap_or_default(), taken.join("”, “"));
+                    st.note = Some(Note { text, then, seen: false, row: None });
+                }
             }
-            let mut keyboard = ui.s.keyboard.clone();
-            let taken = keyboard.record(id, keys);
-            let platform = keyboard.profile.platform;
-            let after = keyboard.profile.clone();
-            crate::prefs().edit_as("", "Shortcut", |s| s.keyboard = keyboard);
-            st.last = keys.and_then(|k| k.single()).map(|c| (id, c));
-            let taken: Vec<&str> = taken.into_iter().map(olo_kit::words::tr).collect();
-            (!taken.is_empty()).then(|| (olo_kit::tr!("{} was taken from “{}”.", keys.map(|c| c.label(platform)).unwrap_or_default(), taken.join("”, “")).to_string(), after, false))
-        });
+        }
     }
 
-    ui.settings_section("Keyboard Profile", |ui| keyboard::profile(ui, st.saving.as_ref()));
+    // (A profile's defaults are its platform's, and a change to one saves
+    // it: a box's own Reset emptied the list of saved profiles.)
+    let resets = ui.s.keyboard.profile_resets();
+    ui.settings_section_with_reset("Keyboard Profile", resets, |s| s.keyboard.reset_profile(), |ui| keyboard::profile(ui, st.saving.as_ref()));
     let s = ui.s.clone();
     let layout = letters::generation();
     if st.shadowed_for.as_ref().is_none_or(|(profile, on, starting)| *profile != s.keyboard.profile || *on != layout || *starting != s.keyboard.command_keys) {
@@ -376,6 +439,17 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
     let open = ui.on_view(move |v, i: &usize, cx| {
         let Some(st) = keyboard::state_of(v).map(|k| &mut k.shortcuts) else { return };
         let row = st.shown.get(*i).and_then(|r| st.rows.get(*r));
+        if let Some(Row::Fixed(_)) = row {
+            if st.recording.take().is_some() {
+                server2.record_shortcut(false);
+            }
+            (st.first, st.last) = (None, None);
+            if let Some(s) = &crate::prefs().settings {
+                st.refuse(olo_kit::words::tr(FIXED_KEYS).to_owned(), &s.keyboard.profile);
+            }
+            cx.notify();
+            return;
+        }
         if let Some(Row::Command(index, ..)) = row {
             if st.recording.is_none() && !st.commands.busy {
                 st.commands.open(Some(*index), cx);
@@ -408,7 +482,7 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
         server3.record_shortcut(true);
         cx.notify();
     });
-    let platform = s.keyboard.profile.platform;
+    let profile = s.keyboard.profile.clone();
     let columns = [Column::new("Command", 240.0).no_sort(), Column::new("Keys", 146.0).no_sort(), Column::new("Second key", 106.0).no_sort()];
     let list = ColumnListView::new(ui.cx, "keyboard-shortcuts", &st.list, columns, n, move |_: &PanelView, cell, g| {
         let row = &rows[shown[cell.row]];
@@ -419,12 +493,16 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
             }
             return;
         }
-        let assigned;
+        let (assigned, fixed);
         let (whose, keys) = match row {
             Row::Command(n, _, keys) => (Whose::Command(*n), keys.as_slice()),
             Row::Shortcut(info) => {
                 assigned = info.keys(&s.keyboard.profile);
                 (Whose::Entry(info.id), assigned.as_slice())
+            }
+            Row::Fixed(f) => {
+                fixed = [Keys::from((f.keys)(profile.platform))];
+                (Whose::Entry(f.id), fixed.as_slice())
             }
             Row::Group(_) => return,
         };
@@ -443,13 +521,21 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
             match row {
                 Row::Shortcut(info) => cell.text(g, olo_kit::words::tr(info.title)),
                 Row::Command(_, title, _) => cell.text(g, title.clone()),
+                Row::Fixed(f) => {
+                    let (title, font) = (olo_kit::words::tr(f.title), style::ui_font(FontWeight::NORMAL));
+                    let named = px(m::CELL_INSET) + style::text_width(title, style::PLAIN_SIZE, font.clone());
+                    let mark = format!(" · {}", olo_kit::words::tr("Can’t be changed"));
+                    let room = cell.bounds.size.width - px(m::CELL_INSET) - named;
+                    style::label_whole(g, cell.bounds.left() + named, cell.bounds.center().y, mark, style::PLAIN_SIZE, font.clone(), style::secondary_on(&p, cell.ground), room);
+                    cell.text_read_as(g, title, olo_kit::tr!("{}, can’t be changed", title), font, cell.text_color);
+                }
                 Row::Group(_) => {}
             }
             return;
         }
         if matches!(row, Row::Shortcut(info) if recording == Some(info.id)) {
             if cell.column == 1 {
-                let text = has_first.map(|chord| format!("{}  …", chord.label(platform))).unwrap_or_else(|| olo_kit::words::tr("Type the keys…").to_owned());
+                let text = has_first.map(|chord| format!("{}  …", chord.label_in(&profile))).unwrap_or_else(|| olo_kit::words::tr("Type the keys…").to_owned());
                 cell.say(text.clone());
                 waiting_field(g, cell.bounds, &text, has_first.is_some(), &p);
             }
@@ -458,10 +544,10 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
         // Alternatives stay together. Only a single sequence can be
         // split across columns without losing which strokes go together.
         let text = match (keys, cell.column) {
-            ([key], 1) => key.first.label(platform),
-            ([key], _) => key.then.map(|c| c.label(platform)).unwrap_or_default(),
+            ([key], 1) => key.first.label_in(&profile),
+            ([key], _) => key.then.map(|c| c.label_in(&profile)).unwrap_or_default(),
             ([], 1) => olo_kit::words::tr("None").to_owned(),
-            (_, 1) => Keys::labels(keys, platform),
+            (_, 1) => Keys::labels_in(keys, &profile),
             _ => return,
         };
         if text.is_empty() {
@@ -490,16 +576,24 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
         cx.notify();
     }));
 
+    let selected = st.selected();
     match &mut st.note {
-        Some((_, then, seen)) if *then == ui.s.keyboard.profile => *seen = true,
-        Some((_, _, true)) => st.note = None,
+        Some(note) if note.row.is_some() && note.row != selected => st.note = None,
+        Some(note) if note.then == ui.s.keyboard.profile => note.seen = true,
+        Some(Note { seen: true, .. }) => st.note = None,
         _ => {}
     }
+    let tr = |text: &'static str| olo_kit::words::tr(text).to_owned();
     let text = match (&st.recording, st.first, &st.note) {
-        (Some(_), Some(chord), _) => olo_kit::tr!("Type the key to press after {}. Esc leaves it as it is.", chord.label(platform)),
-        (Some(_), None, _) => olo_kit::words::tr("Type the keys. Esc cancels; ⌫ removes them.").to_owned(),
-        (None, _, Some((note, _, _))) => note.clone(),
-        (None, _, None) => olo_kit::words::tr("Return edits the selected shortcut.").to_owned(),
+        (Some(_), Some(chord), _) => olo_kit::tr!("Type the key to press after {}. Esc leaves it as it is.", chord.label_in(&ui.s.keyboard.profile)),
+        (Some(id), None, _) if *id == RELEASE => tr("Type the keys. Esc cancels."),
+        (Some(_), None, _) => tr("Type the keys. Esc cancels; ⌫ removes them."),
+        (None, _, Some(note)) => note.text.clone(),
+        (None, _, None) => match selected.map(|i| &st.rows[i]) {
+            Some(Row::Shortcut(e)) if e.id == RELEASE => tr("Return edits these keys. They take the keyboard back from an app that captured it."),
+            Some(Row::Fixed(_)) => tr(FIXED_KEYS),
+            _ => tr("Return edits the selected shortcut."),
+        },
     };
     let can_add = st.second_target(ui.s).is_some();
     let add = ui.on_click_view(|v, cx| {
@@ -585,6 +679,7 @@ mod tests {
             .map(|&i| match &rows[i] {
                 Row::Group(g) => *g,
                 Row::Shortcut(e) => e.id,
+                Row::Fixed(f) => f.id,
                 Row::Command(..) => "command",
             })
             .collect()
@@ -899,6 +994,81 @@ mod tests {
         assert_eq!(*commands.lock().unwrap(), theirs, "an earlier app_server saved it over them");
     }
 
+    /// The keys that get the person out of trouble can't be given to
+    /// another shortcut here, or taken from the one that has them. The line
+    /// under the list says why nothing changed, until another shortcut is
+    /// selected.
+    #[test]
+    fn keys_that_are_kept_are_refused_with_the_reason() {
+        use olo_kit::{KeyDownEvent, Keystroke, WindowOptions, lint};
+        use std::sync::mpsc;
+
+        if lint::own_program("shortcuts::tests::keys_that_are_kept_are_refused_with_the_reason").is_some() {
+            return;
+        }
+        let (tx, sent) = mpsc::channel();
+        let server = Server::told_to(tx);
+        let (opened, opens) = mpsc::channel();
+        let theirs = server.clone();
+        let _ended = lint::program_that_ends(move |_| {
+            crate::set_for_tests(crate::Prefs { server: theirs, ..crate::lint::fresh_prefs() });
+            let panel = crate::panel::Panel::Keyboard;
+            let (width, height) = PanelView::design(panel);
+            let window = olo_kit::open_window(WindowOptions::new(panel.window_title(), width, height), move |cx| PanelView::new(panel, Settings::default(), cx));
+            window.messenger().send(crate::PanelMsg::Show { tab: Some("Shortcuts".into()), group: None, name: None });
+            opened.send(window).unwrap();
+        });
+        let window = opens.recv_timeout(lint::HANG_GUARD).unwrap();
+        let state = |ready: fn(&State) -> bool| lint::until_drawn(&window, "the shortcuts", move |v, _| keyboard::state_of(v).is_some_and(|k| ready(&k.shortcuts)));
+        let shows = |text: &'static str| lint::drawn(&window, move |cx| cx.agent_nodes().iter().any(|n| n.name.as_ref().is_some_and(|name| name.as_ref() == text)));
+        // The one shortcut called this, opened as Return opens it.
+        let open = |title: &'static str| {
+            window.update(move |v, cx| keyboard::state_of(v).unwrap().shortcuts.search.update(cx, |search, cx| search.choose(title, cx)));
+            lint::until_drawn(&window, "the shortcut", move |v, _| keyboard::state_of(v).unwrap().shortcuts.shown_for.as_ref().is_some_and(|(text, ..)| text == title));
+            crate::lint::click(&window, "Row", title);
+            let (tx, rx) = mpsc::channel();
+            window.update(move |_, cx| tx.send(cx.headless_key_event(KeyDownEvent { keystroke: Keystroke { key: "enter".into(), ..Default::default() }, is_held: false })).unwrap());
+            rx.recv_timeout(lint::HANG_GUARD).unwrap().recv_timeout(lint::HANG_GUARD).unwrap();
+        };
+        let record = |title: &'static str, keys: &str| {
+            open(title);
+            state(|st| st.recording.is_some());
+            server.records(Some(keys));
+            window.messenger().send(crate::PanelMsg::Redraw);
+            state(|st| st.recording.is_none());
+        };
+        state(|st| st.shown_for.is_some());
+        let deskbar = "Hide or show Deskbar";
+        for (keys, why) in [
+            ("Ctrl+Alt+F5", "⌃⌥ F5 is kept for switching to a text console. Choose other keys."),
+            ("Ctrl+Alt+Cmd+Escape", "⌃⌥⌘ Esc is kept for “Release keyboard capture”. Choose other keys."),
+            ("Ctrl+Shift+Cmd+Delete", "⌃⇧⌘⌦ is kept for Olo Rescue. Choose other keys."),
+            ("Shift+Q", "Keys that type are kept for typing. Add ⌃, ⌥ or ⌘."),
+        ] {
+            record(deskbar, keys);
+            assert!(shows(why), "{keys}");
+        }
+        // A German keyboard's ß, which goes by its place, types too.
+        olo_protocol::letters::set_current(olo_protocol::letters::Letters::of(olo_kit::keyboard_layout("de", "").expect("this computer has no layout de")));
+        record("Release keyboard capture", "Key4108");
+        assert!(shows("Keys that type are kept for typing. Add ⌃, ⌥ or ⌘."));
+        olo_protocol::letters::set_current(Default::default());
+        record("Release keyboard capture", "");
+        assert!(shows("“Release keyboard capture” always needs keys. It still has ⌃⌥⌘ Esc."));
+        assert!(sent.try_recv().is_err(), "a refusal changed the settings");
+        // Olo Rescue's say so too, and wait for no keys.
+        open("Olo Rescue");
+        assert!(shows(FIXED_KEYS) && shows("Olo Rescue, can’t be changed  ⌃⇧⌘⌫"));
+        state(|st| st.recording.is_none() && st.note.is_some());
+        // Release is changed as any other is, by one chord.
+        record("Release keyboard capture", "Ctrl+Cmd+D");
+        assert!(shows("⌃⌘D was taken from “Hide or show Deskbar”."));
+        let profile = sent.recv_timeout(lint::HANG_GUARD).unwrap().unwrap().keyboard.profile;
+        assert_eq!((profile.shortcuts[RELEASE].as_slice(), profile.shortcuts["toggle-deskbar"].len()), (&["Ctrl+Cmd+D".to_owned()][..], 0));
+        let second = lint::drawn(&window, |cx| cx.agent_nodes().into_iter().find(|n| n.name.as_ref().is_some_and(|name| name.as_ref() == "Add a Second Key")).unwrap().enabled);
+        assert!(!second, "its keys would do nothing");
+    }
+
     #[test]
     fn search_narrows_the_list() {
         let rows = rows();
@@ -918,6 +1088,10 @@ mod tests {
         let label = Keys::labels(std::slice::from_ref(&keys), s.keyboard.profile.platform);
         assert!(found(&rows, &label, &s).is_empty());
         shortcuts::assign(&mut s.keyboard.profile, "tile-left", Some(keys));
+        assert_eq!(names(&rows, &found(&rows, &label, &s)), [shortcuts::HALVES, "tile-left"]);
+        // Written with ✦, it is found by its modifiers all the same.
+        s.keyboard.profile.hyper.key = shortcuts::HyperKey::CapsLock;
+        assert_eq!(Keys::labels_in(&[keys], &s.keyboard.profile), "✦⇧Q");
         assert_eq!(names(&rows, &found(&rows, &label, &s)), [shortcuts::HALVES, "tile-left"]);
         // Nothing, and everything.
         assert!(found(&rows, "zzzz", &s).is_empty());

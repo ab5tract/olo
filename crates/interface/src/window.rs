@@ -1641,6 +1641,11 @@ impl<'a> WindowCx<'a> {
                 {
                     self.with_any_view(view, |view, id, cx| view.window_shown(id, !state.hidden, cx));
                 }
+                if before.captures_keyboard != state.captures_keyboard
+                    && let Some(view) = self.core.main_view.or(self.core.root_view)
+                {
+                    self.with_any_view(view, |view, id, cx| view.keyboard_captured(id, state.captures_keyboard, cx));
+                }
             }
         }
     }
@@ -2476,7 +2481,8 @@ impl<'a> WindowCx<'a> {
     /// reaching further ends where they do. A field for words calls this
     /// as its caret moves, while it has the keyboard, so app_server's
     /// accents can check that a held letter went in, and that nothing is
-    /// selected after it. A password field never calls it.
+    /// selected after it. A password field never calls it, nor does one
+    /// holding a secret the person has shown.
     pub fn set_ime_surrounding(&mut self, text: &str, caret: usize, anchor: usize) {
         let caret = caret.min(text.len());
         let mut start = caret.saturating_sub(SURROUNDING);
@@ -2760,6 +2766,24 @@ impl<'a> WindowCx<'a> {
         self.on_display(move |window| window.set_keep_awake(on));
     }
 
+    /// Asks for every key while the window is in front, Olo's shortcuts
+    /// too (a remote desktop, a virtual machine), or stops asking. The
+    /// person is asked once for each run of the program, and can take the
+    /// keyboard back at any time, so its view hears when the keys are its
+    /// own ([`View::keyboard_captured`]) and [`Self::captures_keyboard`]
+    /// says whether they are now. They come as pressed: ⌘C as Super and C,
+    /// not the Ctrl+C that a window otherwise gets. A window with nowhere
+    /// to send such keys doesn't ask.
+    pub fn set_keyboard_capture(&self, on: bool) {
+        self.on_display(move |window| window.set_keyboard_capture(on));
+    }
+
+    /// Whether every key is the window's own now
+    /// ([`Self::set_keyboard_capture`]).
+    pub fn captures_keyboard(&self) -> bool {
+        self.core.state.captures_keyboard
+    }
+
     /// Draws the window in `gamut` from its next frame (Display P3 while
     /// it shows a photo wider than sRGB; HDR10, an HDR video): its sRGB
     /// colours converted as drawn, pictures in that space as they are.
@@ -2856,6 +2880,15 @@ impl<'a> WindowCx<'a> {
     #[doc(hidden)]
     pub fn presses_held(&self) -> usize {
         self.core.pressed.len()
+    }
+
+    /// What the input method was last told of the element with the
+    /// keyboard: what the element is for (None where it takes no typing),
+    /// and the text around its caret, if it is offered any. For a test
+    /// that a secret stays out of it.
+    #[doc(hidden)]
+    pub fn input_method_told(&self) -> (Option<crate::TextPurpose>, Option<String>) {
+        (self.core.text_input_told.flatten().map(|(_, purpose)| purpose), self.core.ime_surrounding.as_ref().map(|c| c.text.clone()))
     }
 
     /// The window's clock ticks now, in a window with no display: it

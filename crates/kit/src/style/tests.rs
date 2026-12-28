@@ -156,6 +156,86 @@ fn a_selection_without_the_keyboard_stands_out_less_but_is_seen() {
     }
 }
 
+/// A card's quiet words (a caption under a figure, a label beside its
+/// value) read at 4.5 to 1 on the card, on the card under the pointer
+/// and in the gutter, and are quieter than its text, in every look,
+/// light and dark. (Fault: 3.56 to 1 on Classic's white card, and under
+/// 4.5 on a card in 54 of the 56.)
+#[test]
+fn a_cards_quiet_words_read_in_every_look() {
+    use olo_theme::{ThemeMode, contrast, mix};
+    let rgba = |c: Hsla| {
+        let c = olo_interface::Rgba::from(c);
+        [c.r, c.g, c.b, c.a].map(|v| (v * 255.0).round() as u8)
+    };
+    let mut faults = Vec::new();
+    for theme in olo_theme::looks::THEMES {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let ink = card_ink(&olo_theme::looks::palette(theme.id, mode));
+            for (on, ground) in [("a card", ink.card), ("the card under the pointer", ink.hover), ("the gutter", ink.gutter)] {
+                let (ground, [r, g, b, a]) = (rgba(ground), rgba(ink.dim));
+                let (reads, text) = (contrast(mix(ground, [r, g, b, 255], f32::from(a) / 255.0), ground), contrast(rgba(ink.text), ground));
+                if reads < 4.5 || reads >= text {
+                    faults.push(format!("{} {mode:?}, {on}: {reads:.2} (its text {text:.2})", theme.id));
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// `ink` as it shows on `ground`, and how well it reads there.
+fn reads(ink: Hsla, ground: olo_theme::Rgba) -> (olo_theme::Rgba, f32) {
+    let ink = olo_interface::Rgba::from(ink);
+    let [r, g, b, a] = [ink.r, ink.g, ink.b, ink.a].map(|v| (v * 255.0).round() as u8);
+    let shown = olo_theme::mix(ground, [r, g, b, 255], f32::from(a) / 255.0);
+    (shown, olo_theme::contrast(shown, ground))
+}
+
+/// A day heading's words ("Today") read at 4.5 to 1 on their pill in a
+/// conversation, in every look, light and dark. Classic's light pill
+/// keeps its grey. (Fault: under 4.5 in 21 of the 28 light looks, 3.15 in
+/// Tomorrow.)
+#[test]
+fn a_day_headings_words_read_in_every_look() {
+    use olo_theme::ThemeMode;
+    let mut faults = Vec::new();
+    for theme in olo_theme::looks::THEMES {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let p = olo_theme::looks::palette(theme.id, mode);
+            let (pill, words) = day_pill(&p);
+            let (ground, _) = reads(pill, card_paper(&p).0);
+            let (_, ratio) = reads(words, ground);
+            if ratio < 4.5 {
+                faults.push(format!("{} {mode:?}: {ratio:.2}", theme.id));
+            }
+            if theme.id == "classic" && mode == ThemeMode::Light {
+                assert_eq!(ground, [0x6d, 0x71, 0x79, 0xff], "Classic's light pill");
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// Words of warning read at 4.5 to 1 on a panel, in every look, light and
+/// dark. (Fault: under 4.5 in 26 of the 28 light looks, 3.94 in Classic
+/// and 2.19 in Amiga, and in Solarized's dark one.)
+#[test]
+fn a_warnings_words_read_on_a_panel_in_every_look() {
+    use olo_theme::ThemeMode;
+    let mut faults = Vec::new();
+    for theme in olo_theme::looks::THEMES {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let p = olo_theme::looks::palette(theme.id, mode);
+            let (_, ratio) = reads(warning_text(&p), p.panel_background);
+            if ratio < 4.5 {
+                faults.push(format!("{} {mode:?}: {ratio:.2}", theme.id));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
 /// What it costs a selected row's drawing: `cargo test --release -p
 /// olo-kit selection_ground_cost -- --ignored --nocapture`.
 #[test]

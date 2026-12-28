@@ -526,6 +526,12 @@ never come.
   `.raised()` paints it over its siblings.
 - `cx.stop_propagation()` in a handler keeps what's under from hearing
   the same event.
+- A window that shows another computer asks for every key, Olo's
+  shortcuts too, with `cx.set_keyboard_capture(true)`. Olo asks the
+  person first, and they can take the keyboard back at any time. Draw and
+  send keys by what `View::keyboard_captured` last said, never by having
+  asked. It says `false` too while another window is in front. The keys come as pressed, so ⌘C is Super and C. (HACKING,
+  "Keyboard capture".)
 
 **The pointer's moves reach a window only where they matter.** The
 display thread sends a window's looper a move with no button held only
@@ -911,11 +917,14 @@ bounds, name)` an icon at one texel a device pixel. Text's colours
 come from `style` too: the palette's text; `style::secondary_text(p)`
 for what's quieter but read (a note under a setting, a file's size and
 dates, a status line: `StringView::dim` draws in it), held to 4.5:1
-against the panel; `style::disabled_text(p)` only for what can't be
-used now, quieter still; `style::well_rim(p, darker)` for the rim of a
-well a mark sits in (a check box's, a radio button's), darker than the
-panel by day and lighter by night, where a dark rim round a dark well
-vanished.
+against the panel; `style::warning_text(p)` for words of warning on a
+panel, held to the same (the palette's `warning` alone is 3.9:1 on
+Classic light's panel, though 8.57:1 in Classic dark: for marks, not
+words); `style::disabled_text(p)` only for what
+can't be used now, quieter still; `style::well_rim(p, darker)` for the
+rim of a well a mark sits in (a check box's, a radio button's), darker
+than the panel by day and lighter by night, where a dark rim round a
+dark well vanished.
 
 **Controls** (`olo_kit::widgets`), each a builder that's an element:
 

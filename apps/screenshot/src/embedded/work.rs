@@ -258,28 +258,18 @@ pub(super) struct Recorder {
 }
 
 fn same_recording(shown: &Going, current: Option<&Going>) -> bool {
-    current.is_some_and(|g| g.pid == shown.pid && g.started == shown.started && g.path == shown.path && g.paused == shown.paused)
-}
-
-// The controls and recorder use the same executable. A stale status
-// file must never turn a newly opened Screenshot window into a recorder.
-fn holds_recorder_lock(pid: i32) -> bool {
-    use olo_protocol::recording::{lock_path_for, this_display};
-    let Ok(lock) = std::fs::metadata(lock_path_for(&this_display())) else { return false };
-    let Ok(files) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { return false };
-    files.flatten().any(|f| std::fs::metadata(f.path()).is_ok_and(|m| (m.dev(), m.ino()) == (lock.dev(), lock.ino())))
+    current.is_some_and(|g| g.pid == shown.pid && g.start == shown.start && g.started == shown.started && g.path == shown.path && g.paused == shown.paused)
 }
 
 impl Recorder {
     // Keep the pidfd from the moment the menu opens. A later status
     // check can refuse the action, but it can never select a new target.
     pub fn current() -> std::result::Result<Option<Self>, ()> {
-        let Some(shown) = olo_protocol::recording::going() else { return Ok(None) };
+        let Some((shown, process)) = recording::current(None).map_err(|_| ())? else { return Ok(None) };
         let pid = i32::try_from(shown.pid).map_err(|_| ())?;
-        let process = olo_system::process::Id::now(pid).hold().map_err(|_| ())?.ok_or(())?;
         let exe = std::fs::read_link(format!("/proc/{pid}/exe")).map_err(|_| ())?;
         if !matches!(exe.file_name().and_then(|s| s.to_str()), Some("olo-screenshot" | "olo-screenshot (deleted)"))
-            || !holds_recorder_lock(pid)
+            || !recording::has_lock_open(pid)
             || !same_recording(&shown, olo_protocol::recording::going().as_ref())
             || !process.has_its_number().unwrap_or(false)
         {
@@ -387,7 +377,19 @@ mod tests {
 
     #[test]
     fn menu_recording_controls_never_retarget_a_later_recording() {
-        let shown = Going { pid: 1245, path: "sample.mp4".into(), started: 120, paused: false, recording: true, what: "display".into(), recorded_ms: 12, as_of: 125, args: Vec::new(), output: None };
+        let shown = Going {
+            pid: 1245,
+            start: 1200,
+            path: "sample.mp4".into(),
+            started: 120,
+            paused: false,
+            recording: true,
+            what: "display".into(),
+            recorded_ms: 12,
+            as_of: 125,
+            args: Vec::new(),
+            output: None,
+        };
         for (command, signal, paused) in [("pause", libc::SIGUSR1, false), ("resume", libc::SIGUSR2, true), ("stop", libc::SIGTERM, false)] {
             let old = Going { paused, ..shown.clone() };
             let advanced = Going { recorded_ms: 1500, ..old.clone() };
@@ -401,6 +403,7 @@ mod tests {
             for current in [
                 None,
                 Some(Going { pid: 7777, ..old.clone() }),
+                Some(Going { start: 1300, ..old.clone() }),
                 Some(Going { path: "later.mp4".into(), ..old.clone() }),
                 Some(Going { started: 500, ..old.clone() }),
                 Some(Going { paused: !paused, ..old.clone() }),
