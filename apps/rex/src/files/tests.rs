@@ -166,6 +166,28 @@ fn the_path_picker_can_retry_a_refused_or_truncated_folder_with_a_longer_prefix(
 }
 
 #[test]
+fn receiving_a_directory_without_a_size_does_not_report_completion() {
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (control, _peer) = hub.test_requests().await;
+        let key = install(&hub, control);
+        let pane = hub.file_pane(&key).unwrap();
+        pane.transfer(async {
+            for (done, total) in [(0, 0), (4096, 0), (8192, 0), (512, 2048), (2048, 2048)] {
+                pane.progress("Downloading…".into(), done, total);
+                let block = pane.block.lock().unwrap();
+                let progress = block.upload_progress.as_ref().unwrap();
+                assert_eq!((progress.done, progress.total), (done, total));
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(pane.block.lock().unwrap().upload_progress.is_none());
+    });
+}
+
+#[test]
 fn stop_is_specific_to_a_transfer_and_removing_a_pane_cancels_a_blocked_read() {
     let hub = RexHub::test_offline(|_| {});
     hub.rt.block_on(async {

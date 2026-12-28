@@ -284,8 +284,12 @@ impl Pane {
     }
 
     pub(crate) fn destination(&self) -> String {
+        let label = if self.is_terminal() && self.info.label == "shell" { olo_kit::words::tr("Shell") } else { self.info.label.as_str() };
+        if self.local {
+            return olo_kit::tr!("{} on this computer", label);
+        }
         let host = if self.on_server { self.label.as_str() } else { self.info.host.as_deref().unwrap_or(&self.info.host_id) };
-        olo_kit::tr!("{} on {}", self.info.label, host)
+        olo_kit::tr!("{} on {}", label, host)
     }
 
     pub(crate) fn is_terminal(&self) -> bool {
@@ -353,7 +357,8 @@ impl Pane {
         {
             let mut b = self.block.lock().unwrap_or_else(|e| e.into_inner());
             let Some(&(id, _)) = b.file_stop.as_ref() else { return };
-            b.upload_progress = Some(Transfer { said, done, total: total.max(done), key: self.key.clone(), id });
+            // Directory offers can leave the size unknown until the stream ends.
+            b.upload_progress = Some(Transfer { said, done, total, key: self.key.clone(), id });
         }
         (self.inner.notify)(HubNotice::StateChanged);
     }

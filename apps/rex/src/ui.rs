@@ -259,21 +259,10 @@ fn tab_agent_panes(hub: &RexHub, host_key: &str, session_id: &str, w: &olo_rex_c
     w.focused_block_id.as_deref().or_else(|| w.all_blocks().next().map(|b| b.block_id.as_str())).map(key).into_iter().collect()
 }
 
-/// A file going to or from a pane's host, at the status bar's end: what,
-/// a bar, how much of how much, and Stop where it can be stopped.
+/// The status bar shows transferred bytes and Stop. Only draw a progress
+/// bar when the sender supplied a usable total.
 fn transfer_said(t: crate::hub::Transfer) -> Element {
-    let fraction = if t.total > 0 { t.done as f32 / t.total as f32 } else { 0.0 };
-    let bar = canvas(move |g, b| {
-        let p = theme::palette();
-        let bar = style::snap_centred(g, b.center(), 120.0, 8.0);
-        widgets::level_bar(g, bar, fraction, None, &p);
-    })
-    .paint_key(style::key((t.done.saturating_mul(1000) / t.total.max(1), t.total)))
-    .w(px(120.0))
-    .h(px(m::LABEL_ROW))
-    .flex_shrink_0();
-    // (The news while it lasts: it keeps its room, the status line gives
-    // way; a long name is cut, at most 260 points.)
+    // Limit the filename so Stop stays within reach.
     let mut row = div()
         .flex_shrink_0()
         .flex()
@@ -284,9 +273,26 @@ fn transfer_said(t: crate::hub::Transfer) -> Element {
             // (Its own width, measured: a cut line has none of its own.)
             let wide = f32::from(style::text_width(t.said.clone(), style::SMALL_SIZE, style::ui_font(FontWeight::NORMAL))).ceil().min(260.0);
             div().w(px(wide)).child(StringView::new(t.said).size(style::SMALL_SIZE).height(m::LABEL_ROW).cut(true))
+        });
+    let amount = if t.total > 0 && t.done <= t.total {
+        let fraction = t.done as f32 / t.total as f32;
+        let bar = canvas(move |g, b| {
+            let p = theme::palette();
+            let bar = style::snap_centred(g, b.center(), 120.0, 8.0);
+            widgets::level_bar(g, bar, fraction, None, &p);
         })
-        .child(bar)
-        .child(StringView::new(olo_kit::tr!("{} of {}", megabytes(t.done), megabytes(t.total))).size(style::SMALL_SIZE).height(m::LABEL_ROW).dim(true));
+        .paint_key(style::key((t.done.saturating_mul(1000) / t.total, t.total)))
+        .w(px(120.0))
+        .h(px(m::LABEL_ROW))
+        .flex_shrink_0();
+        row = row.child(bar);
+        Some(olo_kit::tr!("{} of {}", megabytes(t.done), megabytes(t.total)))
+    } else {
+        (t.done > 0).then(|| megabytes(t.done))
+    };
+    if let Some(amount) = amount {
+        row = row.child(StringView::new(amount).size(style::SMALL_SIZE).height(m::LABEL_ROW).dim(true));
+    }
     row = row.child(Button::new("Stop").small().id("rex-transfer-stop").on_click(move |_, _| {
         the_hub().stop_transfer(&t.key, t.id);
     }));
