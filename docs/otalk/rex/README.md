@@ -1,4 +1,4 @@
-# Rex for OTalk
+# Olo Rex Client in OTalk
 
 The alternate client runs as an installed OTalk app. Preferences ▸
 Experimental controls whether OTalk is available. The desktop checks the
@@ -6,13 +6,27 @@ complete shipped package before it prepares a terminal profile. A new
 package with the same ID, a preview, a private window and a safe launch
 get no terminal access.
 
-The editable files in `data/otalk/apps/rex` select the workspace layout,
-focus mode, tabs, status line and setup pages. The window keeps the same
-terminal view across edits. The Rust host owns the connection, terminal
-input, clipboard permissions, device invitations and the target of each
-operation. It only tells the program which navigation mode or setup
-page to show. Window replies use a handle for the embedded child, which
-expires when that view is removed.
+Start in `data/otalk/apps/rex/app.otalk`. The app chooses a layout,
+remembers the last list across focus changes and decides which setup
+or host page to show. Its other files have distinct responsibilities.
+
+| OTalk source | Choices you can change |
+| --- | --- |
+| `navigation.otalk` | Session and Activity order, captions, marks and footer actions |
+| `panes.otalk` | Tab strip orientation, search and breadcrumb order, split and close buttons, empty action |
+| `status.otalk` | Location details, transfer status and service indicators |
+| `menus.otalk` | Menu and item order, sections, contextual groups and live tab list |
+| `keys.otalk` | Default keys, sequences, command arguments and keyboard profile mappings |
+| `commands.otalk` | Command palette, shortcut editor, filters and toolbar operations |
+| `preferences.otalk` | Search scope, labels and editors for 88 settings in 11 sections |
+| `hosts.otalk` | Available tools, guidance and recovery steps for each connection state |
+
+The Rust provider keeps a live terminal surface across edits. It shares
+the protocol, rendering, input and command handlers with the native
+client. It binds a menu item to a known operation and checks its current
+target when invoked. The app receives coarse host state, setup and
+navigation events. Credentials, terminal contents and raw connections
+stay outside the VM.
 
 ## What the checks cover
 
@@ -24,6 +38,13 @@ server matrix, release checks and ten separate Mac comparison scenarios.
 Each line is a JSON object. Keep its ID and argument contract unchanged.
 Fill in the location, entry points, check and observed outcome as evidence
 arrives. Clear `remaining` only after every part of the row passes.
+
+`details.jsonl` records 1,143 comparisons from the 53 numbered sections
+of the Mac client deep dive. Some describe the same action in different
+contexts. Keep them separate from the 239 command outcomes. Each comparison
+names the source lines, the behavior and the check. An `inferred` item
+still needs confirmation against the Mac client. A test of part of a case
+can add an observation while the rest stays open.
 
 On December 28, the 239 IDs and 164 shortcut entries in the
 [Mac Actions table](https://www.superlogical.com/rex/docs/reference/mac-actions)
@@ -39,6 +60,7 @@ a local file and never needs network access or the Mac project at build time.
 ```sh
 tools/dev/otalk-rex-coverage --inventory
 tools/dev/otalk-rex-coverage --inventory --mac-actions "$scratch/mac-actions.html"
+tools/dev/otalk-rex-coverage --inventory --deep-dive "$reference/MAC-REX-CLIENT-DEEP-DIVE.md"
 ```
 
 The desktop fixture starts a private session in Bubblewrap. It gets the
@@ -60,6 +82,32 @@ user-defined arguments. Keep
 host names, commands, tokens and paths out of committed evidence. The
 full check fails while a provider, argument contract or observation is
 missing. Registration and key bindings alone cannot verify a command.
+
+## Local automation
+
+The following example reads the active session of the client already
+running in `$profile`. Send one JSON object on standard input. The CLI
+limits the request to 64 KiB and waits up to 150 seconds for the provider.
+
+```sh
+otalk --profile "$profile" rex inventory
+printf '%s\n' '{"intent":"GetRexSessionsIntent","onlyCurrent":true}' |
+  otalk --profile "$profile" rex perform
+```
+
+| Intent | Inputs |
+| --- | --- |
+| `GetRexSessionsIntent` | Set `onlyCurrent` to restrict the result to the active session. |
+| `NewRexSessionIntent` | Optional `name`, `host`, `folder` and `command`. |
+| `OpenRexSessionIntent` | `session` accepts one reference or a list. Prefer an object with `host` and `id`. |
+| `OpenFoldersInRexIntent` | `folders` is an ordered list of paths. The client checks all paths before opening the first tab. |
+| `RunRexActionIntent` | `action` accepts a command ID, an object with `id` and `args`, or a list in execution order. |
+| `RunRexCommandIntent` | Supply `command` and optionally `session` and `folder`. Review the exact command before allowing it. |
+
+Inspect the response to a batch before retrying. A rejected operation
+can follow completed ones. Quitting the caller cancels pending approval.
+Closing the window releases the automation socket even when the process
+stays alive to serve copied text.
 
 ## Private server results on December 28, 2026
 
@@ -99,9 +147,23 @@ The server tests do not exercise the window's automatic tab cleanup.
 A detached audio probe on snapshot 3930 saw both devices starting.
 It opened no media stream.
 
+The personal upgrade test used the four release archives in separate
+homes. It applied snapshot 3930 over stable, preview and snapshot 3927.
+In each run the old server kept its PID while the shell read back a
+value saved before the upgrade. After the last session and client left,
+the old server stopped on its own. The new one selected API 75 and
+retained the host identity and configuration. The test uses a local
+release feed and simulates the system installation inventory.
+
+```sh
+jato dev test -j 3 --locked --offline -p olo-rex-client --test managed_idle \
+  --test-env OLO_REX_UPGRADE_PINS="$builds" \
+  -- --ignored --exact verified_personal_upgrade_activates_after_idle --nocapture
+```
+
 ## Open verification
 
-Process replacement, real update and recovery exercises, device consent,
+Shared service updates and recovery exercises, device consent,
 desktop interactions and direct observations on a clean Mac profile remain
 separate obligations. Olo's release service currently has no preview and
 snapshot feeds for the desktop. The Rex server channels do not supply

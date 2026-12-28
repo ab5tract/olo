@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
@@ -10,6 +11,8 @@ from pathlib import Path
 REFERENCE = Path(__file__).resolve().parents[2] / "docs" / "otalk" / "rex"
 SIGNATURE = "400552c793d5fc8d488ac593f39afec43b516c4d859f94de54ae0466066fbf76"
 CONTRACT = ("id", "group", "setting_path", "arguments", "mac_keys", "minProperties")
+DETAILS = "cf4776e3734b10dd15d3b4ac7117246cf275d23b0bc357c91ba153ce32d72ef1"
+DEEP_DIVE = "4aec158fb743e638715248b084684745a71a670f018e63d160e1ec3f5d07c04d"
 
 
 def unique(items):
@@ -138,6 +141,33 @@ def complete(row):
     return not row["remaining"] and all(row.get(key) for key in ("location", "user", "automation", "expected", "check", "observed"))
 
 
+def check_details(details, reference=None):
+    """Preserve individual comparison cases as implementations change."""
+    fixed = [{k: row[k] for k in ("id", "lines", "section", "behavior", "inferred")} for row in details.values()]
+    digest = hashlib.sha256(json.dumps(fixed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if digest != DETAILS:
+        raise ValueError("The Mac behavior inventory changed. Review additions and removals against the deep dive.")
+    bounds = {}
+    if reference:
+        source = reference.read_bytes()
+        if hashlib.sha256(source).hexdigest() != DEEP_DIVE:
+            raise ValueError("The reference changed. Compare the updated sections before accepting their evidence.")
+        headings = [(i, m[1]) for i, line in enumerate(source.decode().splitlines(), 1)
+                    if (m := re.match(r"^### (\d+\.\d+) ", line))]
+        bounds = {key: (begin, next_heading - 1)
+                  for (begin, key), (next_heading, _) in zip(headings, headings[1:] + [(998, "")])}
+        if set(bounds) != {row["section"] for row in fixed}:
+            raise ValueError("A detailed section has no comparison.")
+    for row in details.values():
+        start, end = row["lines"]
+        low, high = bounds.get(row["section"], (1, 997))
+        if not low <= start <= end <= high or not row["check"] or row["bundle"] not in {f"B{i}" for i in range(1, 10)}:
+            raise ValueError(f"Check the reference and test for {row['id']}.")
+        if not row["remaining"] and (not row["location"] or not row["observed"]):
+            raise ValueError(f"Missing implementation or observation for {row['id']}.")
+    return sum(not r["remaining"] for r in details.values())
+
+
 def compare(rows, report, legacy, live, keymap):
     problems = []
     commands = index(report["commands"])
@@ -217,8 +247,14 @@ def main():
     parser.add_argument("--actions", type=Path, help="JSON from rex -C CLIENT actions --json")
     parser.add_argument("--keymap", type=Path, help="Effective client.keymap response for this connection")
     parser.add_argument("--mac-actions", type=Path, help="Saved HTML from Rex Docs, References, Mac Actions")
+    parser.add_argument("--deep-dive", type=Path, help="Check source ranges against the local build 2522 deep dive")
     options = parser.parse_args()
     rows, workflows = read_list("actions"), read_list("checks")
+    details = read_list("details")
+    verified_details = check_details(details, options.deep_dive)
+    print(f"Deep dive covers {len({r['section'] for r in details.values()})} sections. "
+          f"{verified_details}/{len(details)} comparisons complete, "
+          f"{sum(bool(r['observed']) for r in details.values())} with observations.")
     if options.mac_actions:
         compare_mac_page(rows, options.mac_actions.read_text())
     if len(rows) != 239 or sum("setting_path" in r for r in rows.values()) != 88 or signature(rows) != SIGNATURE:
@@ -243,7 +279,8 @@ def main():
         print("Unregistered " + ", ".join(missing))
     for issue in problems:
         print(issue, file=sys.stderr)
-    return int(bool(problems) or not options.inventory and (bool(missing) or verified != len(rows) or closed != len(workflows)))
+    return int(bool(problems) or not options.inventory and (
+        bool(missing) or verified != len(rows) or closed != len(workflows) or verified_details != len(details)))
 
 
 if __name__ == "__main__":

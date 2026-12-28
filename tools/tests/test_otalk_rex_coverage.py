@@ -11,6 +11,25 @@ CHECK = runpy.run_path(str(Path(__file__).resolve().parents[1] / "dev/otalk-rex-
 
 
 class MacReference(unittest.TestCase):
+    def test_the_detail_inventory_keeps_every_behavior_and_its_source(self):
+        rows = CHECK["read_list"]("details")
+        check = CHECK["check_details"]
+        check(rows)
+        name = next(name for name, row in rows.items() if row["inferred"])
+        with self.assertRaisesRegex(ValueError, "inventory changed"):
+            check({key: row for key, row in rows.items() if key != name})
+        for change in ({"behavior": "Different outcome"}, {"inferred": False}, {"lines": [1, 2]}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "inventory changed"):
+                check({**rows, name: {**rows[name], **change}})
+
+    def test_a_closed_comparison_needs_an_observation_and_implementation(self):
+        rows = CHECK["read_list"]("details")
+        name = next(iter(rows))
+        for missing in ("observed", "location"):
+            record = {**rows[name], "remaining": "", missing: None}
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "Missing implementation"):
+                CHECK["check_details"]({**rows, name: record})
+
     def test_descriptions_can_contain_code_and_shortcuts_have_an_order(self):
         rows = {"app.one": {"mac_keys": ["ctrl+a", "ctrl+b"]}}
         row = ('<tr><td><span id="action-one"></span>A <code>value</code></td>'
