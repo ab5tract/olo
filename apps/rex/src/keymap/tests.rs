@@ -601,3 +601,123 @@ fn one_bad_lua_binding_has_one_problem_and_keeps_its_fallback() {
     engine.rebuild(&[unknown], &[], &[unrelated]);
     assert_eq!(engine.diagnostics.len(), 2);
 }
+
+#[test]
+fn every_hosted_workspace_name_decodes_the_registered_arguments() {
+    // The process chooses its command catalog once, after loading the profile.
+    let home = crate::test_dir::new("rex-decode-");
+    let name = "keymap::tests::every_hosted_workspace_name_decodes_the_registered_arguments";
+    if olo_kit::lint::own_program_with(name, |cmd| {
+        cmd.env_clear().env("OLO_HEADLESS", "1");
+        if let Some(path) = std::env::var_os("LD_LIBRARY_PATH") {
+            cmd.env("LD_LIBRARY_PATH", path);
+        }
+        for key in ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME"] {
+            cmd.env(key, home.path());
+        }
+    })
+    .is_some()
+    {
+        return;
+    }
+    let _client = crate::HostedRex::prepare(home.path()).unwrap();
+    let revision = olo_rex_client::REX_API_REVISION;
+    let mut wire = HashMap::new();
+    for entry in register_actions_for(revision) {
+        assert!(wire.insert(entry.name.clone(), entry.args).is_none(), "{} registered twice", entry.name);
+    }
+    // Bridge requests have a separate permission and argument path.
+    for entry in bridge_catalog() {
+        assert_eq!(wire.remove(entry.id), Some(entry.args_schema), "{} bridge schema", entry.id);
+        assert!(action_spec(entry.id).is_none() && decode_action(entry.id, None).is_err(), "{} reached the workspace", entry.id);
+    }
+    for spec in action_catalog() {
+        for id in std::iter::once(spec.id).chain(spec.aliases.iter().copied()) {
+            if !spec.supports_revision(revision) {
+                assert!(!wire.contains_key(id), "{id} is unavailable on API {revision}");
+                assert!(decode_action(id, None).is_err(), "{id} decoded without a provider");
+                continue;
+            }
+            let schema = wire.remove(id).unwrap_or_else(|| panic!("{id} missing from registration"));
+            check_registered_arguments(id, spec, schema.as_ref());
+        }
+    }
+    assert!(wire.is_empty(), "unaccounted registrations {:?}", wire.keys());
+}
+
+fn check_registered_arguments(id: &str, spec: &CommandSpec, schema: Option<&Value>) {
+    let verify = |args: Option<Value>, expected: bool| {
+        let decoded = decode_action(id, args.clone());
+        assert_eq!(decoded.is_ok(), expected, "{id} {args:?} decoded as {decoded:?}");
+        if let Ok(command) = decoded {
+            assert_eq!((command.id, command.provider), (spec.id, spec.provider), "{id} {args:?}");
+            if command.id.starts_with("pane.copy_mode.") {
+                command.copy_command().unwrap_or_else(|e| panic!("{id} {args:?} failed copy mode conversion: {e}"));
+            }
+            if let Some(tab) = id.strip_prefix("window.select_") {
+                assert_eq!(command.args, Some(json!({"index":tab.parse::<u32>().unwrap()})), "{id} selected the wrong tab");
+            }
+        }
+    };
+    for bad in [json!(false), json!([]), json!(0), json!("")] {
+        verify(Some(bad), false);
+    }
+    let mut sample = json!({});
+    let Some(schema) = schema else {
+        verify(None, true);
+        verify(Some(sample), true);
+        verify(Some(json!({"unexpected":true})), false);
+        return;
+    };
+    assert_eq!(schema["type"], "object", "{id}");
+    assert_eq!(schema["additionalProperties"], false, "{id}");
+    let properties = schema["properties"].as_object().unwrap_or_else(|| panic!("{id} must declare its argument names"));
+    for (field, rule) in properties {
+        sample[field] = if let Some(choices) = rule["enum"].as_array() {
+            choices.first().unwrap_or_else(|| panic!("{id}.{field} has no choices")).clone()
+        } else {
+            match rule["type"].as_str() {
+                Some("integer" | "number") => json!(1),
+                Some("boolean") => json!(true),
+                Some("string") if field == "value" => crate::settings::otalk::SETTINGS.iter().find(|s| s.id == id).unwrap_or_else(|| panic!("{id}.{field} needs a sample")).default_value(),
+                Some("string") if field == "path" => json!("/fixture/theme.json"),
+                Some("string") if field == "url" => json!("file:///fixture/notes"),
+                Some("string") if field == "key" => json!("a"),
+                Some("string") => json!("layout"),
+                _ => panic!("{id}.{field} needs an example for {rule}"),
+            }
+        };
+    }
+    verify(Some(sample.clone()), true);
+    let required = schema["required"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let minimum = schema["minProperties"].as_u64().unwrap_or(0);
+    let empty = required.is_empty() && minimum == 0 && schema.get("anyOf").is_none();
+    verify(None, empty);
+    verify(Some(json!({})), empty);
+    if id == "client.mode.enter" {
+        verify(Some(json!({"once":true})), false);
+        verify(Some(json!({"mode":"a","name":"b"})), false);
+    }
+    for (field, rule) in properties {
+        let mut missing = sample.clone();
+        let args = missing.as_object_mut().unwrap();
+        args.remove(field);
+        let allowed = !required.contains(&json!(field)) && args.len() as u64 >= minimum;
+        verify(Some(missing), allowed);
+        let mut trial = sample.clone();
+        for bad in [Value::Null, json!({"wrong":"type"})] {
+            trial[field] = bad;
+            verify(Some(trial.clone()), false);
+        }
+        if let Some(choices) = rule["enum"].as_array() {
+            for choice in choices {
+                trial[field] = choice.clone();
+                verify(Some(trial.clone()), true);
+            }
+            trial[field] = json!("unknown.choice");
+            verify(Some(trial), false);
+        }
+    }
+    sample["unexpected"] = json!(true);
+    verify(Some(sample), false);
+}

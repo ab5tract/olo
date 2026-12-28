@@ -5,6 +5,36 @@ use crate::{
     keymap::{KeyTarget, Scope},
 };
 
+// The kit translates Command and Control to the same menu modifier.
+// Keep physical Control for the terminal unless the user assigned it.
+fn control_assignment(key: &olo_kit::Keystroke) -> Option<&'static str> {
+    use olo_kit_base::keys::{self, Shortcut};
+    use olo_protocol::{CommandKey, app_keys, shortcuts};
+    type Assignments = Vec<(Shortcut, &'static str)>;
+    thread_local! {
+        static KEPT: std::cell::RefCell<(u64, Assignments)> = const { std::cell::RefCell::new((u64::MAX, Vec::new())) };
+    }
+    KEPT.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        let now = keys::generation();
+        if kept.0 != now {
+            let profile = keys::profile();
+            let assignments = profile.shortcuts.keys().filter_map(|id| {
+                let entry = app_keys::by_id(id).filter(|entry| entry.app == Some(APP_ID))?;
+                let chord = shortcuts::hosted_keys(id, &profile).first()?.single()?;
+                let command = match profile.command_key {
+                    CommandKey::Command => chord.cmd,
+                    CommandKey::Alt => chord.alt,
+                    CommandKey::Control => chord.ctrl,
+                };
+                (chord.ctrl && !command).then_some((keys::app_side(&chord, profile.command_key, false)?, entry.command))
+            });
+            *kept = (now, assignments.collect());
+        }
+        kept.1.iter().find_map(|(s, action)| olo_kit::keys::pressed(s, key).then_some(*action))
+    })
+}
+
 struct Forwarded {
     key: String,
     physical: Option<u32>,
@@ -39,6 +69,29 @@ pub(super) struct ShowHints(pub(super) Option<Instant>);
 impl RexWindow {
     pub(super) fn current_destination(&self) -> Option<Destination> {
         Destination::for_window(self).filter(|target| target.current(self))
+    }
+
+    pub(super) fn workspace_menu_key(&mut self, key: &olo_kit::Keystroke, command: bool, cx: &mut WindowCx) -> bool {
+        let control = if key.modifiers.control && crate::alternate::profile().is_some() && olo_kit_base::keys::command_key() { control_assignment(key) } else { None };
+        if !command && control.is_none() && !own_plain_shortcut(key) {
+            return false;
+        }
+        menu::menus_beginning(cx, self.build_menu_bar());
+        let Some(active) = menu::shortcut_command(cx, key) else { return false };
+        if let Some(expected) = control {
+            // Quick Look ties its command to the current pane and selection.
+            let assigned = active == expected || self.build_menu_bar().iter().find_map(|m| m.find_action(&active)).is_some_and(|a| a.keyed_as == Some(expected));
+            let physical_control = !command;
+            if key.composing || assigned != physical_control {
+                // Keep the other modifier from choosing this item in the frame.
+                cx.stop_propagation();
+                return false;
+            }
+        }
+        if command || control.is_some() {
+            self.command_chord = Some(key.key.clone());
+        }
+        true
     }
 
     pub(super) fn configured_copy_key(&mut self, event: &KeyDownEvent, cx: &mut olo_kit::Cx<Self>) -> bool {

@@ -4781,15 +4781,8 @@ impl RexWindow {
         if configured_first && self.configured_key(e, cmd, cx) {
             return;
         }
-        if command || own_plain_shortcut(k) {
-            let menus = self.build_menu_bar();
-            olo_kit::menu::menus_beginning(cx, menus);
-            if olo_kit::menu::shortcut_command(cx, k).is_some() {
-                if command {
-                    self.command_chord = Some(k.key.clone());
-                }
-                return;
-            }
+        if self.workspace_menu_key(k, command, cx) {
+            return;
         }
         if bound && !configured_first && self.configured_key(e, cmd, cx) {
             return;

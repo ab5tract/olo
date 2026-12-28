@@ -749,6 +749,50 @@ fn a_remote_session_keeps_the_local_keymap_server_and_its_reload_result() {
 }
 
 #[test]
+fn control_follows_only_an_assigned_and_visible_rex_command_after_sequences() {
+    let Some(desk) = Desk::open_otalk("control_follows_only_an_assigned_and_visible_rex_command_after_sequences") else { return };
+    select_copy_test_pane(&desk);
+    desk.install_sidebar_menu();
+    olo_kit_base::keys::use_command_profile("olo.rex");
+    let mut profile = olo_protocol::KeyboardProfile::builtin(olo_protocol::Platform::Mac);
+    profile.shortcuts.insert("rex.sidebar".into(), vec!["Ctrl+F8".into()]);
+    olo_kit_base::keys::set(&profile);
+    let before = desk.shown();
+    drawn(&desk.window, |cx| cx.headless_command_key("ctrl-f8")).recv_timeout(WAIT).unwrap();
+    assert_eq!(desk.shown(), before, "Command must not choose a Control shortcut");
+    for is_held in [false, true] {
+        let event = KeyDownEvent { keystroke: olo_kit::Keystroke::parse("ctrl-f8").unwrap(), is_held };
+        drawn(&desk.window, move |cx| cx.headless_key_event(event)).recv_timeout(WAIT).unwrap();
+        assert_ne!(desk.shown(), before, "the first press hides the sidebar and a repeat leaves it hidden");
+    }
+    let up = olo_kit::KeyUpEvent { keystroke: olo_kit::Keystroke::parse("ctrl-f8").unwrap() };
+    drawn(&desk.window, move |cx| cx.headless_key_event(up)).recv_timeout(WAIT).unwrap();
+    desk.key("ctrl-f8");
+    assert_eq!(desk.shown(), before);
+
+    let sequence = olo_rex_client::KeymapBinding { keys: vec!["ctrl+f8".into(), "x".into()], action: "client.sidebar.toggle".into(), ..Default::default() };
+    app().keymap.rebuild(&[sequence], &[], &[]);
+    desk.key("ctrl-f8");
+    assert!(app().keymap.pending());
+    assert_eq!(desk.shown(), before);
+    desk.key("escape");
+    assert!(!app().keymap.pending());
+
+    // Control and Command reach the kit as the same menu modifier.
+    // A Control shortcut on an absent item cannot trigger Command+F8.
+    profile.shortcuts.insert("rex.sidebar".into(), vec!["Cmd+F8".into()]);
+    profile.shortcuts.insert("rex.new-tab".into(), vec!["Ctrl+F8".into()]);
+    olo_kit_base::keys::set(&profile);
+    app().keymap.rebuild(&[], &[], &[]);
+    desk.key("ctrl-f8");
+    assert_eq!(desk.shown(), before);
+    profile.shortcuts.clear();
+    olo_kit_base::keys::set(&profile);
+    desk.key("ctrl-f8");
+    assert_eq!(desk.shown(), before);
+}
+
+#[test]
 fn a_configured_sequence_takes_priority_over_the_hosted_menu() {
     let Some(desk) = Desk::open("a_configured_sequence_takes_priority_over_the_hosted_menu") else { return };
     let profile = crate::test_dir::new("rex-shortcut-order-");
