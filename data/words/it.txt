@@ -42220,3 +42220,21 @@ Il server non ha proposto questa azione.
 
 This client doesn’t support this action.
 Questo client non supporta questa azione.
+
+Only this program receives your answer.
+Solo questo programma riceve la tua risposta.
+
+Program panel
+Pannello del programma
+
+Save a Copy…
+Salva una copia…
+
+The program panel has no state to share.
+Il pannello del programma non contiene dati da condividere.
+
+Wait for the last change to finish, then try again.
+Attendi che venga applicata l’ultima modifica e riprova.
+
+This reply is too large. Shorten it and try again.
+Questa risposta è troppo lunga. Accorciala e riprova.

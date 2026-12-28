@@ -41844,3 +41844,21 @@ The server didn’t offer this action.
 
 This client doesn’t support this action.
 此客户端不支持此操作。
+
+Only this program receives your answer.
+只有此程序会收到您的回答。
+
+Program panel
+程序面板
+
+Save a Copy…
+保存副本…
+
+The program panel has no state to share.
+程序面板中没有可共享的数据。
+
+Wait for the last change to finish, then try again.
+请等待上次更改生效后再试。
+
+This reply is too large. Shorten it and try again.
+回答过长。请缩短内容后重试。

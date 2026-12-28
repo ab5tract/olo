@@ -42219,3 +42219,21 @@ Le serveur n’a pas proposé cette action.
 
 This client doesn’t support this action.
 Ce client ne prend pas en charge cette action.
+
+Only this program receives your answer.
+Seul ce programme reçoit votre réponse.
+
+Program panel
+Panneau du programme
+
+Save a Copy…
+Enregistrer une copie…
+
+The program panel has no state to share.
+Le panneau du programme ne contient aucune donnée à partager.
+
+Wait for the last change to finish, then try again.
+Attendez que la dernière modification soit appliquée, puis réessayez.
+
+This reply is too large. Shorten it and try again.
+Cette réponse est trop longue. Raccourcissez-la, puis réessayez.

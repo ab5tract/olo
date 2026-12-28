@@ -42215,3 +42215,21 @@ Der Server hat diese Aktion nicht angeboten.
 
 This client doesn’t support this action.
 Dieser Client unterstützt diese Aktion nicht.
+
+Only this program receives your answer.
+Nur dieses Programm erhält Ihre Antwort.
+
+Program panel
+Programmfenster
+
+Save a Copy…
+Kopie sichern …
+
+The program panel has no state to share.
+Dieses Programmfenster enthält keine Daten zum Weitergeben.
+
+Wait for the last change to finish, then try again.
+Warten Sie, bis die letzte Änderung abgeschlossen ist, und versuchen Sie es erneut.
+
+This reply is too large. Shorten it and try again.
+Diese Antwort ist zu lang. Kürzen Sie sie und versuchen Sie es erneut.

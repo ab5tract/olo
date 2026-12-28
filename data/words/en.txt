@@ -13946,3 +13946,9 @@ Needs API {}. The server supports up to {}.
 Needs API {}. This connection uses {}.
 The server didn’t offer this action.
 This client doesn’t support this action.
+Only this program receives your answer.
+Program panel
+Save a Copy…
+The program panel has no state to share.
+Wait for the last change to finish, then try again.
+This reply is too large. Shorten it and try again.

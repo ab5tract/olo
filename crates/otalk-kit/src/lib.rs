@@ -16,6 +16,7 @@ mod files;
 mod inputs;
 mod opening;
 mod permissions;
+pub mod program_panel;
 mod table;
 mod timing;
 mod tones;
@@ -32,6 +33,7 @@ pub use author::preview_controls;
 use bridge::{Message, Snapshot, Window};
 use olo_kit::{Proxy, WindowHandle, WindowOptions, instance};
 pub use olo_rex::automation as terminal_automation;
+pub use olo_rex::program_ui;
 
 /// The launcher and the running terminal must agree on which links
 /// belong to a workspace and which belong to Tracker.
@@ -201,7 +203,7 @@ pub fn prepare_folder_previews() {
 struct Options {
     foundation: Foundation,
     native_base: Option<otalk_package::Package>,
-    assets: Option<Arc<assets::Files>>,
+    assets: Option<assets::Source>,
     app_id: String,
     title: String,
     size: (f32, f32),
@@ -296,8 +298,15 @@ impl Desktop {
     /// Supply the effective package assets for a standalone preview or a
     /// safe launch. Installed windows use the assets of their own revision.
     pub fn assets(mut self, files: BTreeMap<String, Vec<u8>>) -> Self {
-        self.options.assets = Some(Arc::new(files));
+        self.options.assets = Some(assets::Source::Files(Arc::new(files)));
         self
+    }
+
+    /// Decode a complete set of supplied PNGs on a worker before replacing
+    /// an interactive preview. The windows share the checked pixels.
+    pub fn preview_assets(mut self, files: &BTreeMap<String, Vec<u8>>, cancel: &AtomicBool) -> anyhow::Result<Self> {
+        self.options.assets = Some(assets::Source::checked(files, cancel)?);
+        Ok(self.preview())
     }
 
     pub fn size(mut self, width: f32, height: f32) -> Self {

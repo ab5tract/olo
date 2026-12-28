@@ -42216,3 +42216,21 @@ The server didn’t offer this action.
 
 This client doesn’t support this action.
 यह क्लाइंट इस क्रिया का समर्थन नहीं करता।
+
+Only this program receives your answer.
+आपका जवाब सिर्फ़ इस प्रोग्राम को मिलेगा।
+
+Program panel
+प्रोग्राम पैनल
+
+Save a Copy…
+एक प्रति सहेजें…
+
+The program panel has no state to share.
+प्रोग्राम के पैनल में साझा करने के लिए कोई डेटा नहीं है।
+
+Wait for the last change to finish, then try again.
+पिछला बदलाव लागू होने तक प्रतीक्षा करें, फिर कोशिश करें।
+
+This reply is too large. Shorten it and try again.
+यह जवाब बहुत लंबा है। इसे छोटा करके फिर कोशिश करें।

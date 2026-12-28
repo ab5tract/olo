@@ -42215,3 +42215,21 @@ De server bood deze actie niet aan.
 
 This client doesn’t support this action.
 Deze client ondersteunt deze actie niet.
+
+Only this program receives your answer.
+Alleen dit programma ontvangt uw antwoord.
+
+Program panel
+Programmapaneel
+
+Save a Copy…
+Een kopie opslaan…
+
+The program panel has no state to share.
+Het programmapaneel bevat geen gegevens om te delen.
+
+Wait for the last change to finish, then try again.
+Wacht tot de laatste wijziging is verwerkt en probeer het opnieuw.
+
+This reply is too large. Shorten it and try again.
+Dit antwoord is te lang. Kort het in en probeer het opnieuw.

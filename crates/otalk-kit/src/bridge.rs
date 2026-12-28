@@ -207,6 +207,8 @@ pub(crate) struct Window {
     running: Option<Running>,
     revision: Option<Revision>,
     serial: u64,
+    sample_input: u64,
+    sample_problem: Option<bool>,
     stop: Cancellation,
     viewport: (f32, f32),
     sample: Option<Box<Result<Picture, String>>>,
@@ -278,6 +280,8 @@ impl Window {
             running: None,
             revision: None,
             serial: 0,
+            sample_input: 0,
+            sample_problem: None,
             stop: Cancellation::default(),
             viewport: room,
             sample: None,
@@ -335,6 +339,37 @@ impl Window {
 
     pub(crate) fn sample_ready(&self) -> bool {
         self.sample_size == Some(self.viewport) && (if self.first_open { self.sample.is_some() } else { self.error.is_none() })
+    }
+
+    pub(crate) fn watch_sample_problems(&mut self) {
+        self.sample_problem = Some(false);
+    }
+
+    pub(crate) fn sample_valid(&self) -> bool {
+        self.sample_problem == Some(false)
+    }
+
+    // Resizing and repainting a preview can replace the picture without
+    // a new edit. Track the inputs a replacement must preserve separately.
+    pub(crate) fn sample_input(&self, cx: &olo_kit::WindowCx) -> Option<u64> {
+        (!self.controls.inputs.has_pending_edit() && !self.controls.inputs.composing(cx)).then_some(self.sample_input)
+    }
+
+    // A native answer button must not send the previous field value while
+    // a change is on its way to the sandbox.
+    pub(crate) fn sample_state(&self) -> Option<Arc<Value>> {
+        if !self.options.embedded
+            || self.first_open
+            || !self.sample_ready()
+            || self.sensitive
+            || self.running.is_some()
+            || !self.queue.is_empty()
+            || self.controls.inputs.has_pending_edit()
+            || self.component_view().is_none()
+        {
+            return None;
+        }
+        Some(self.picture.as_ref()?.state.clone())
     }
 
     pub(crate) fn show_sample(&mut self, cx: &mut Cx<Self>) -> Option<Result<(), String>> {
@@ -508,6 +543,9 @@ impl Window {
             self.controls.platform.pending_form(true, cx);
         }
         self.serial += 1;
+        if self.options.embedded && !matches!(task, Task::Refresh | Task::Visible { .. } | Task::Open) {
+            self.sample_input = self.serial;
+        }
         self.queue.push_back(Queued { serial: self.serial, task, reply, after_edits });
         self.next(cx);
     }
@@ -1008,6 +1046,14 @@ impl Window {
             }
             self.subscribe(cx);
         }
+        // A field correction can change the host's answer buttons without
+        // changing the preview's size. Notify only on a transition.
+        if let Some(previous) = &mut self.sample_problem {
+            let problem = picture.view.visible_nodes().any(|n| n.kind == "Problem");
+            if std::mem::replace(previous, problem) != problem && self.picture.is_some() {
+                cx.emit(Ok::<(), String>(()));
+            }
+        }
         let foundation = if self.options.private || self.options.preview || self.sensitive { Foundation::None } else { self.options.foundation };
         self.controls.platform.sync(foundation, &picture.view, saved.as_deref().map(|s| &s.native), cx);
         let game = picture.view.walk().any(|n| n.kind == "Playfield" && !n.flag("away"));
@@ -1090,6 +1136,7 @@ impl Window {
         let Some(bytes) = self.controls.inputs.changed(key, serial, cx) else { return };
         self.controls.platform.pending_form(true, cx);
         self.serial = serial;
+        self.sample_input = serial;
         if self.worker.is_none() && self.running.is_none() {
             self.controls.inputs.failed(serial);
             self.sync_capture_edits(cx);
@@ -1167,6 +1214,7 @@ impl Window {
 
     pub(crate) fn edit_order(&mut self) -> u64 {
         self.serial += 1;
+        self.sample_input = self.serial;
         self.serial
     }
 

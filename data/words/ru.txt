@@ -42960,3 +42960,21 @@ The server didn’t offer this action.
 
 This client doesn’t support this action.
 Этот клиент не поддерживает это действие.
+
+Only this program receives your answer.
+Ваш ответ получит только эта программа.
+
+Program panel
+Панель программы
+
+Save a Copy…
+Сохранить копию…
+
+The program panel has no state to share.
+На панели программы нет данных для передачи.
+
+Wait for the last change to finish, then try again.
+Дождитесь завершения последнего изменения и повторите попытку.
+
+This reply is too large. Shorten it and try again.
+Ответ слишком длинный. Сократите его и повторите попытку.
