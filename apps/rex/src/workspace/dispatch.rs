@@ -277,12 +277,19 @@ impl Request {
             self.begin()?;
             return transfer(hub, host, ctrl, ep, self, to).await;
         }
-        if let Edit::MoveToTab { tab, anchor } = &self.edit {
-            // The picker can outlive the destination. The move RPC
-            // carries only the anchor ID, so verify its tab first.
+        if matches!(&self.edit, Edit::Move { .. } | Edit::MoveToTab { .. }) {
+            // The move RPC uses only the anchor. Check that it still
+            // names the neighbor or destination selected in the window.
             let latest = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
             let selected = self.pin.check(&latest)?;
-            if !latest.windows.iter().any(|w| w.window_id == *tab && w.window_id != selected.window_id && w.find_block(anchor).is_some()) {
+            if let Edit::Move { direction, neighbor } = &self.edit
+                && self.pin.block.as_deref().and_then(|id| workspace::move_target(selected, id, direction)) != Some(neighbor.as_str())
+            {
+                return Err("The layout changed. Choose the pane again.".into());
+            }
+            if let Edit::MoveToTab { tab, anchor } = &self.edit
+                && !latest.windows.iter().any(|w| w.window_id == *tab && w.window_id != selected.window_id && w.find_block(anchor).is_some())
+            {
                 return Err("The destination pane moved or closed.".into());
             }
             self.allowed(ctrl)?;
@@ -428,11 +435,7 @@ impl Request {
             Edit::Rename { .. } | Edit::Arrange(_) => unreachable!(),
             Edit::MoveToTab { anchor, .. } => ctrl.session_move_block(sid, focused()?, anchor, "right").await,
             Edit::MoveToNewTab => return self.move_to_new_tab(ctrl, focused()?).await,
-            Edit::Move(direction) => {
-                let id = focused()?;
-                let to = workspace::move_target(window, id, direction).ok_or("There is no adjacent pane in that direction.")?;
-                ctrl.session_move_block(sid, id, to, direction).await
-            }
+            Edit::Move { direction, neighbor } => ctrl.session_move_block(sid, focused()?, neighbor, direction).await,
             Edit::Resize { .. } | Edit::Balance => unreachable!(),
             Edit::Restore { layers, .. } => {
                 for (i, id) in layers.iter().enumerate() {
@@ -1243,6 +1246,84 @@ mod move_tests {
                     _ => assert!(result.unwrap_err().contains("moved again")),
                 }
                 assert!(wire.try_recv().is_err());
+            });
+        }
+    }
+
+    #[test]
+    fn a_queued_pane_command_keeps_its_focus_and_original_neighbor() {
+        let hub = RexHub::test_offline(|_| {});
+        for case in ["steady", "insert", "replace", "left", "right", "up", "down", "next", "previous", "zoom"] {
+            hub.rt.block_on(async {
+                let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                let mut original = tab("t", &["a", "b"]);
+                original["focused_block_id"] = json!("a");
+                original["layers"][0]["layout"] = json!({"split":{"split_id":"group","direction":"horizontal",
+                    "ratio":0.5,"before":{"block_id":"a"},"after":{"block_id":"b"}}});
+                let view: SessionView = serde_json::from_value(json!({"session_id":"s","revision":1,"active_window_id":"t","windows":[original]})).unwrap();
+                let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+                let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), view.clone())]));
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+                let edit = match case {
+                    "next" | "previous" => Edit::Cycle { forward: case == "next", wrap: true },
+                    "left" | "right" | "up" | "down" => Edit::Focus { direction: case.into(), wrap: true },
+                    "zoom" => Edit::Zoom,
+                    _ => Edit::Move { direction: "right".into(), neighbor: "b".into() },
+                };
+                let answer = hub.workspace_edit("lab", &view, edit, None);
+                let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+                let mut newer = json!(view);
+                newer["revision"] = json!(2);
+                let window = &mut newer["windows"][0];
+                let layer = &mut window["layers"][0];
+                match case {
+                    "steady" => layer["layout"]["split"]["ratio"] = json!(0.6),
+                    "replace" => {
+                        layer["blocks"][1]["block_id"] = json!("c");
+                        layer["layout"]["split"]["after"]["block_id"] = json!("c");
+                    }
+                    "insert" => {
+                        layer["blocks"].as_array_mut().unwrap().push(json!({"block_id":"c"}));
+                        layer["layout"]["split"]["after"] = json!({"split":{"split_id":"added","direction":"horizontal",
+                            "ratio":0.5,"before":{"block_id":"c"},"after":{"block_id":"b"}}});
+                    }
+                    _ => window["focused_block_id"] = json!("b"),
+                }
+                // In the insertion case the server learned of the split
+                // before the client received the corresponding event.
+                if case != "insert" {
+                    let mut st = hub.state.lock().unwrap();
+                    st.hosts.get_mut("lab").unwrap().sessions.insert("s".into(), serde_json::from_value(newer.clone()).unwrap());
+                }
+                let endpoint = RexEndpoint::Unix(PathBuf::new());
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    let worker = job.run(&hub.inner, "lab", &ctrl, &endpoint);
+                    tokio::pin!(worker);
+                    loop {
+                        tokio::select! {
+                            _ = &mut worker => {
+                                assert_ne!(case, "steady");
+                                assert!(answer.await.unwrap_err().contains("changed"));
+                                break;
+                            }
+                            Some((call, reply)) = wire.recv() => {
+                                if call["method"] == "session.view" {
+                                    reply.send(newer.clone()).unwrap();
+                                    continue;
+                                }
+                                assert_eq!(case, "steady", "Unexpected request: {call}");
+                                assert_eq!(call["method"], "session.move_block");
+                                assert_eq!(call["payload"]["block_id"], "a");
+                                assert_eq!(call["payload"]["anchor_block_id"], "b");
+                                break;
+                            }
+                        }
+                    }
+                })
+                .await
+                .unwrap();
             });
         }
     }

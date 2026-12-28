@@ -161,7 +161,13 @@ impl RexWindow {
             "pane.focus" => Edit::Focus { direction: direction().to_owned(), wrap },
             "pane.focus_left" | "pane.focus_right" | "pane.focus_up" | "pane.focus_down" => Edit::Focus { direction: provider["pane.focus_".len()..].to_owned(), wrap },
             "pane.focus_next" | "pane.focus_previous" => Edit::Cycle { forward: provider == "pane.focus_next", wrap },
-            "pane.move" => Edit::Move(direction().to_owned()),
+            "pane.move" => {
+                let Some((host, view)) = self.resolve_active_session() else { return Some(ProviderRun::refused("Choose a session.")) };
+                let neighbor = view.active_window().or_else(|| view.windows.first()).and_then(|w| workspace::move_target(w, workspace::focused(w)?, direction()));
+                let Some(neighbor) = neighbor else { return Some(ProviderRun::refused("There is no adjacent pane in that direction.")) };
+                let edit = Edit::Move { direction: direction().to_owned(), neighbor: neighbor.into() };
+                return Some(ProviderRun::pending(hub.workspace_edit(&host, &view, edit, remote)));
+            }
             "pane.move_to_new_tab" if remote.is_none() => Edit::MoveToNewTab,
             "session.refresh" => Edit::Refresh,
             "pane.resize" => Edit::Resize { direction: direction().to_owned(), percent: arg("amount").and_then(Value::as_f64).unwrap_or(5.) },

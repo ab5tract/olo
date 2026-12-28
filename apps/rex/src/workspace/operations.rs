@@ -62,7 +62,7 @@ pub(crate) enum Edit {
     Cycle { forward: bool, wrap: bool },
     Select(String),
     Reorder { window: String, neighbor: String, forward: bool },
-    Move(String),
+    Move { direction: String, neighbor: String },
     MoveToTab { tab: String, anchor: String },
     MoveToNewTab,
     Refresh,
