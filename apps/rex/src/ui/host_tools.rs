@@ -36,6 +36,7 @@ impl Reported {
 #[derive(Clone, Copy)]
 enum Action {
     Command(&'static str),
+    Edit,
     Routes,
     Temporary(olo_rex_client::tunnel::approved::Lifetime),
     Agent,
@@ -49,6 +50,7 @@ const TOOLS: &[(&str, &str, Action)] = &[
     ("host-add", "Add Host…", Action::Command("client.host.add")),
     ("host-connect", "Connect to Host…", Action::Command("client.host.connect")),
     ("host-disconnect", "Disconnect from Host…", Action::Command("client.host.disconnect")),
+    ("host-edit", "Edit Host…", Action::Edit),
     ("host-remove", "Remove Host…", Action::Command("client.host.remove")),
     ("host-new-session", "New Session on Host…", Action::Command("session.new.on_host")),
     ("host-sessions", "Switch Sessions…", Action::Command("session.switch")),
@@ -66,6 +68,7 @@ const TOOLS: &[(&str, &str, Action)] = &[
     ("host-server", "Manage Rex Server…", Action::Server { update: false }),
     ("host-update", "Check Server Update…", Action::Server { update: true }),
     ("host-diagnostics", "Diagnostics…", Action::Command("client.diagnostics")),
+    ("host-resources", "Server Resources…", Action::Inspect(inspection::Topic::Resources)),
     ("host-restart", "Restart Rex Server…", Action::Command("client.server.restart")),
 ];
 
@@ -167,7 +170,7 @@ impl Facts {
             "host-switch" => has("multiple") && !has("pinned"),
             "host-connect" => has("remote") && (has("offline") || has("failed") || has("retry")),
             "host-disconnect" => has("remote") && !has("offline"),
-            "host-remove" => has("remote") && has("saved"),
+            "host-edit" | "host-remove" => has("remote") && has("saved"),
             "host-new-session" => has("ready") && !has("pinned"),
             "host-sessions" => has("ready") && has("session") && !has("pinned"),
             "host-routes" | "host-diagnostics" => has("local") || has("remote"),
@@ -179,6 +182,7 @@ impl Facts {
             "host-details" | "host-access" => has("ready") && has("server"),
             "host-tailnet" => has("ready") && has("server") && has("tailnet"),
             "host-server" | "host-update" => has("manage"),
+            "host-resources" => has("local") && has("ready") && has("resources"),
             "host-restart" => has("ready") && has("restart"),
             _ => false,
         }
@@ -247,6 +251,7 @@ impl RexWindow {
                     self.run_command(command, None, cx).local(self.id);
                 }
             }
+            Action::Edit => super::host_actions::saved::edit(&self.active_host).local(self.id),
             Action::Routes => routes::open(&self.active_host),
             Action::Temporary(limit) => routes::open_with(&self.active_host, Some(limit)),
             Action::Inspect(topic) => inspection::open(&self.active_host, topic),
@@ -297,6 +302,15 @@ mod tests {
     }
 
     #[test]
+    fn editing_needs_an_unblocked_saved_remote_host() {
+        assert!(Facts(vec!["remote", "saved", "offline"]).admits("host-edit"));
+        assert!(!Facts(vec!["local", "ready"]).admits("host-edit"));
+        assert!(!Facts(vec!["remote", "ready"]).admits("host-edit"));
+        assert!(!Facts(vec!["remote", "saved", "blocked"]).admits("host-edit"));
+        assert!(named("host-edit:other").is_none());
+    }
+
+    #[test]
     fn the_host_summary_omits_identity_and_rechecks_a_lost_connection() {
         let hub = RexHub::test_offline(|_| {});
         let (ctrl, _rpc) = hub.rt.block_on(hub.test_requests_at(Some(75)));
@@ -312,6 +326,7 @@ mod tests {
         assert!(facts.admits("host-details"));
         assert!(facts.admits("host-access"));
         assert!(!facts.admits("host-tailnet"));
+        assert!(!facts.admits("host-resources"));
         assert!(facts.admits("host-restart"));
         assert!(!facts.admits("host-stop-forward"));
         let host = state.hosts.get_mut("private").unwrap();
@@ -343,6 +358,7 @@ mod tests {
         state.hosts.insert("local".into(), host);
         let before = Facts::from_state(&state, "local", false);
         assert!(before.admits("host-pair"));
+        assert!(before.admits("host-resources"));
         assert!(!before.admits("host-server"));
         assert!(!before.admits("host-disconnect"));
         state.hosts.get_mut("local").unwrap().server_status.as_mut().unwrap().device_policy =

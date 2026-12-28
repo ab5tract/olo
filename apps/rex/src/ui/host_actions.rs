@@ -1,6 +1,8 @@
 //! Host operations start from a local command. A picker captures both the
 //! saved record and its current destination. Recheck those before acting.
 
+pub(super) mod saved;
+
 use super::automation::Permit;
 use super::*;
 use olo_kit::{Cx, widgets::MenuField};
@@ -208,7 +210,7 @@ impl View for Picker {
     }
 }
 
-async fn confirm(permit: &Permit, title: &str, question: &str, verb: &str) -> Result<(), String> {
+async fn approved(permit: &Permit, title: &str, question: &str, verb: &str) -> Result<bool, String> {
     let (send, answer) = oneshot::channel();
     let sender = Mutex::new(Some(send));
     let window = widgets::alert::open_protected_alert(title, "warning", question, &[verb, "Cancel"], move |selected| {
@@ -217,7 +219,13 @@ async fn confirm(permit: &Permit, title: &str, question: &str, verb: &str) -> Re
         }
     });
     permit.prompt(&window)?;
-    if answer.await.unwrap_or(false) { permit.waiting() } else { Err("The request was cancelled.".into()) }
+    let accepted = answer.await.unwrap_or(false);
+    permit.waiting()?;
+    Ok(accepted)
+}
+
+async fn confirm(permit: &Permit, title: &str, question: &str, verb: &str) -> Result<(), String> {
+    if approved(permit, title, question, verb).await? { Ok(()) } else { Err("The request was cancelled.".into()) }
 }
 
 async fn select(win: WinId, choice: Choice, permit: Permit) -> Answer {
@@ -251,26 +259,30 @@ async fn select(win: WinId, choice: Choice, permit: Permit) -> Answer {
     rx.await.map_err(|_| "The workspace closed.".to_owned())?
 }
 
-fn forget(hosts: &mut Vec<olo_protocol::RexHost>, id: &str, endpoint: &str, permit: &Permit) -> Result<(), String> {
-    let index = hosts.iter().position(|h| h.id == id && h.endpoint.trim() == endpoint && h.moved_to.is_none()).ok_or(GONE)?;
+fn forget(hosts: &mut Vec<olo_protocol::RexHost>, expected: &olo_protocol::RexHost, permit: &Permit) -> Result<(), String> {
+    let mut matching = hosts.iter().enumerate().filter(|(_, host)| host.id == expected.id);
+    let (index, record) = matching.next().ok_or(GONE)?;
+    if matching.next().is_some() || record != expected || record.moved_to.is_some() {
+        return Err(GONE.into());
+    }
     permit.begin()?;
     hosts.remove(index);
     Ok(())
 }
 
 async fn remove(choice: Choice, permit: Permit) -> Answer {
-    let question = olo_kit::tr!("Remove “{}” ({}) from saved hosts? This disconnects the host and removes its grants. Its programs keep running.", choice.label, choice.address);
+    let record = saved::read_record(&choice).await?;
+    let destination = format!("{} · {}", record.id, record.endpoint.trim());
+    let question = olo_kit::tr!("Remove “{}” ({}) from saved hosts? This disconnects the host and removes its grants. Its programs keep running.", choice.label, destination);
     confirm(&permit, "Remove Host", &question, "Remove Host").await?;
     if !choice.current(Operation::Remove) {
         return Err(GONE.into());
     }
     let mut notices = changes();
-    let original = choice.original.ok_or(GONE)?;
     let key = choice.key;
-    let id = key.clone();
     let (tx, rx) = oneshot::channel();
     if !olo_kit::settings::update(move |settings| {
-        let _ = tx.send(forget(&mut settings.rex.hosts, &id, &original, &permit));
+        let _ = tx.send(forget(&mut settings.rex.hosts, &record, &permit));
     }) {
         return Err("Couldn’t reach the desktop settings service.".into());
     }
@@ -454,11 +466,23 @@ mod tests {
         let (permit, request) = Permit::test(Instant::now() + Duration::from_secs(60));
         permit.waiting().unwrap();
         request.cancel();
-        assert!(forget(&mut hosts, &original.id, &original.endpoint, &permit).is_err());
+        assert!(forget(&mut hosts, &original, &permit).is_err());
         assert_eq!(hosts, [original.clone()]);
-        assert!(forget(&mut hosts, &original.id, "ssh://bo@box", &Permit::default()).is_err());
-        assert_eq!(hosts, [original.clone()]);
-        forget(&mut hosts, &original.id, &original.endpoint, &Permit::default()).unwrap();
+        for change in [
+            olo_protocol::RexHost { endpoint: "ssh://bo@box".into(), ..original.clone() },
+            olo_protocol::RexHost { label: "New team".into(), ..original.clone() },
+            olo_protocol::RexHost { connect_at_start: true, ..original.clone() },
+            olo_protocol::RexHost { grants: olo_protocol::RexGrants { ssh_keys: true, ..Default::default() }, ..original.clone() },
+            olo_protocol::RexHost { moved_to: Some("other".into()), ..original.clone() },
+        ] {
+            let mut changed = vec![change.clone()];
+            assert!(forget(&mut changed, &original, &Permit::default()).is_err());
+            assert_eq!(changed, [change]);
+        }
+        let mut duplicate = vec![original.clone(), original.clone()];
+        assert!(forget(&mut duplicate, &original, &Permit::default()).is_err());
+        assert_eq!(duplicate.len(), 2);
+        forget(&mut hosts, &original, &Permit::default()).unwrap();
         assert!(hosts.is_empty());
     }
 

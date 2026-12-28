@@ -13325,3 +13325,20 @@ vibe
 warning
 warp
 yellow
+Connect to Host
+Connect to “{}” ({}) at {}?
+Connect to “{}” ({}) at {}? The saved address is {}.
+Edit Host
+Open the saved connection settings for “{}” ({}) at {}?
+The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.
+This saved host link is incomplete or invalid.
+Blocks
+Control clients
+Data streams
+Memory (bytes)
+Open file count
+Open sessions
+Server Resources
+Server Resources…
+Session attachments
+The server didn’t report its resource use.

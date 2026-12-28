@@ -741,6 +741,42 @@ async fn negotiated_server_matrix() -> Result {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "needs the two verified API 75 snapshots in OLO_REX_TEST_BUILDS"]
+async fn local_snapshot_diagnostics_report_the_running_instance() -> Result {
+    let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_BUILDS").ok_or("Set OLO_REX_TEST_BUILDS")?);
+    for (version, maximum) in PINNED_BUILDS {
+        if maximum != 75 {
+            continue;
+        }
+        let server = Scratch::start_with(Some(root.join(version).join("rex"))).await?.ok_or("Could not launch the selected server")?;
+        let (older, _events) = server.connect_with_range(ApiRange::pinned(69)).await?;
+        assert_eq!(older.welcome.api_server_revision, maximum);
+        assert!(!older.capabilities().can_request_local_diagnostics());
+        assert!(matches!(older.call_raw("server.diagnostics", None).await, Err(RexError::UnsupportedRevision { required: 75, selected: 69, .. })));
+
+        let (ctrl, _events) = server.connect_with_range(ApiRange::pinned(75)).await?;
+        assert_eq!(ctrl.server_version().await?.payload.version, version);
+        assert!(ctrl.capabilities().can_request_local_diagnostics());
+        let status = ctrl.server_status().await?.payload;
+        let report = ctrl.call_raw("server.diagnostics", Some(json!({}))).await?.payload;
+        assert_ne!(status.pid, 0);
+        assert!(!status.instance_id.is_empty());
+        assert_eq!(report["pid"].as_u64(), Some(u64::from(status.pid)));
+        assert!(report["instance_id"].as_str() == Some(status.instance_id.as_str()));
+        assert_eq!(report["counts"]["sessions"].as_u64(), Some(status.session_count as u64));
+        for field in ["sessions", "windows", "blocks", "clients", "attachments", "data_streams"] {
+            assert!(report["counts"][field].is_u64(), "Missing count for {field}");
+        }
+        assert!(report["process"]["memory_bytes"].as_u64().is_some_and(|n| n > 0));
+        for section in ["terminals", "sessions", "clients", "goroutines", "runtime_metrics", "malloc"] {
+            assert!(report[section].is_null(), "Unexpected section {section}");
+        }
+        eprintln!("PASS {version} local diagnostics at 75, rejected at 69");
+    }
+    Ok(())
+}
+
 /// All six connections see the same private session. Hold the installed
 /// build fixed while crossing the Undo, tiled zoom and creation boundaries.
 #[tokio::test]

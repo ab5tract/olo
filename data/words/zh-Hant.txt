@@ -39978,3 +39978,54 @@ warp
 
 yellow
 黃色
+
+Connect to Host
+連線至主機
+
+Connect to “{}” ({}) at {}?
+要連線至「{}」（{}）嗎？連線位址為 {}。
+
+Connect to “{}” ({}) at {}? The saved address is {}.
+要連線至「{}」（{}）嗎？這次連線的位址為 {}，已儲存的位址為 {}。
+
+Edit Host
+編輯主機
+
+Open the saved connection settings for “{}” ({}) at {}?
+要開啟為「{}」（{}）儲存的連線設定嗎？主機位址為 {}。
+
+The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.
+程式或連線與關閉要求不符。關閉工作階段前，請檢查工作階段中的窗格和連接埠轉送。
+
+This saved host link is incomplete or invalid.
+指向已儲存主機的連結不完整或無效。
+
+Blocks
+程式區塊
+
+Control clients
+控制用戶端
+
+Data streams
+資料流
+
+Memory (bytes)
+記憶體（位元組）
+
+Open file count
+已開啟的檔案數
+
+Open sessions
+已開啟的工作階段
+
+Server Resources
+伺服器資源
+
+Server Resources…
+伺服器資源…
+
+Session attachments
+工作階段連線數
+
+The server didn’t report its resource use.
+伺服器未回報資源使用情形。

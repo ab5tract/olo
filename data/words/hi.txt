@@ -40345,3 +40345,54 @@ warp
 
 yellow
 पीला
+
+Connect to Host
+होस्ट से जुड़ें
+
+Connect to “{}” ({}) at {}?
+“{}” ({}) से जुड़ें? कनेक्शन के लिए {} पते का इस्तेमाल होगा।
+
+Connect to “{}” ({}) at {}? The saved address is {}.
+“{}” ({}) से जुड़ें? कनेक्शन के लिए {} पते का इस्तेमाल होगा। सहेजा गया पता {} है।
+
+Edit Host
+होस्ट संपादित करें
+
+Open the saved connection settings for “{}” ({}) at {}?
+“{}” ({}) के लिए सहेजी गई कनेक्शन सेटिंग खोलें? होस्ट का पता {} है।
+
+The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.
+सत्र बंद करने के अनुरोध में प्रोग्राम या कनेक्शन की जानकारी मौजूदा स्थिति से मेल नहीं खाती। बंद करने से पहले सत्र के पैनल और पोर्ट फ़ॉरवर्ड जाँचें।
+
+This saved host link is incomplete or invalid.
+सहेजे गए होस्ट का यह लिंक अधूरा या अमान्य है।
+
+Blocks
+प्रोग्राम ब्लॉक
+
+Control clients
+कंट्रोल क्लाइंट
+
+Data streams
+डेटा स्ट्रीम
+
+Memory (bytes)
+मेमोरी (बाइट)
+
+Open file count
+खुली फ़ाइलों की संख्या
+
+Open sessions
+खुले सत्र
+
+Server Resources
+सर्वर के संसाधन
+
+Server Resources…
+सर्वर के संसाधन…
+
+Session attachments
+सत्रों के कनेक्शन
+
+The server didn’t report its resource use.
+सर्वर ने संसाधनों के इस्तेमाल की जानकारी नहीं दी।

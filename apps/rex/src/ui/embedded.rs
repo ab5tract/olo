@@ -9,6 +9,7 @@ pub(super) struct Presentation {
     pub panes: WorkspaceArea,
     pub status_parts: Option<status_parts::StatusParts>,
     pub menus: Arc<[menu_provider::WorkspaceMenu]>,
+    pub visits: HostVisits,
     pub last_host_tools: host_tools::Reported,
     pub toolbar_hover: bool,
     pub toolbar_reveal: u64,
@@ -23,6 +24,34 @@ pub(super) struct Presentation {
     pub last_navigation: Option<&'static str>,
     pub(super) guide: onboarding::Guide,
     pub waiting: Option<(&'static str, tokio::sync::oneshot::Sender<()>)>,
+}
+
+/// A session name or ID can be reused by a replacement server. Keep these
+/// visits in the workspace that saw them and on that connection only.
+#[derive(Default)]
+pub(super) struct HostVisits(Vec<(String, u64, u64, String)>);
+
+impl HostVisits {
+    pub(super) fn remember(&mut self, host: &crate::hub::HostRuntime, session: &str) {
+        if self.0.last().is_some_and(|(key, generation, connection, last)| key == &host.key && *generation == host.host_instance_id && *connection == host.screens_conn_id && last == session) {
+            return;
+        }
+        self.0.retain(|(key, ..)| key != &host.key);
+        if self.0.len() == 64 {
+            self.0.remove(0);
+        }
+        self.0.push((host.key.clone(), host.host_instance_id, host.screens_conn_id, session.to_owned()));
+    }
+
+    pub(super) fn returning(&self, host: &crate::hub::HostRuntime) -> Option<String> {
+        if host.conn_state != HostConnState::Connected {
+            return None;
+        }
+        let selected =
+            self.0.iter().find_map(|(key, generation, connection, id)| (key == &host.key && *generation == host.host_instance_id && *connection == host.screens_conn_id).then_some(id.as_str()));
+        let index = selected_session_index(&host.session_summaries, selected, 0)?;
+        Some(host.session_summaries[index].session_id.clone())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -289,6 +318,30 @@ mod navigation_tests {
     use super::*;
     use navigation_rail::{NavigationItem, NavigationList, Navigator};
     use olo_kit::lint::drawn;
+
+    #[test]
+    fn switching_hosts_remembers_only_the_surviving_session_on_that_connection() {
+        let mut visits = HostVisits::default();
+        let mut studio = crate::hub::HostRuntime::test_connected("studio", Default::default());
+        let mut office = crate::hub::HostRuntime::test_connected("office", Default::default());
+        let rows = ["alpha", "beta", "gamma"].map(|id| olo_rex_client::SessionSummary { session_id: id.into(), label: "Work".into() });
+        studio.session_summaries = rows.to_vec();
+        office.session_summaries = rows.to_vec();
+        visits.remember(&studio, "gamma");
+        visits.remember(&office, "beta");
+        assert_eq!(visits.returning(&studio).as_deref(), Some("gamma"));
+        assert_eq!(visits.returning(&office).as_deref(), Some("beta"));
+        assert_eq!(HostVisits::default().returning(&office).as_deref(), Some("alpha"));
+        studio.session_summaries.pop();
+        assert_eq!(visits.returning(&studio).as_deref(), Some("alpha"));
+        studio.session_summaries = rows.to_vec();
+        studio.host_instance_id += 1;
+        assert_eq!(visits.returning(&studio).as_deref(), Some("alpha"));
+        office.screens_conn_id += 1;
+        assert_eq!(visits.returning(&office).as_deref(), Some("alpha"));
+        office.conn_state = HostConnState::Disconnected;
+        assert!(visits.returning(&office).is_none());
+    }
 
     struct Host {
         surface: TerminalSurface,

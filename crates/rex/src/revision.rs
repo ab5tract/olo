@@ -170,6 +170,12 @@ impl Capabilities {
         rpc(method)
     }
 
+    /// An API 75 client may ask for this optional report on a local socket.
+    /// A known catalog can rule it out. The caller must check the transport.
+    pub fn can_request_local_diagnostics(&self) -> bool {
+        available_at("server.diagnostics", self.api_revision) && self.read().methods.as_ref().is_none_or(|methods| methods.contains("server.diagnostics"))
+    }
+
     /// A visible pane can have a different UI from other flavors of its creator.
     /// The first UI the renderer understands wins, in the block's order.
     pub fn preferred_ui(&self, block: &BlockInfo, supported: &[&str]) -> Option<String> {
@@ -226,7 +232,7 @@ impl Capabilities {
             if known && !self.supports(method) {
                 return Err(RexError::Unavailable(method.into()));
             }
-        } else if rpc(method) && !self.supports(method) {
+        } else if (rpc(method) && !self.supports(method)) || (method == "server.diagnostics" && !self.can_request_local_diagnostics()) {
             return Err(RexError::Unavailable(method.into()));
         }
         Ok(())

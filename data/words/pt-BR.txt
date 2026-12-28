@@ -40349,3 +40349,54 @@ Distorção
 
 yellow
 Amarelo
+
+Connect to Host
+Conectar ao host
+
+Connect to “{}” ({}) at {}?
+Conectar a “{}” ({}) no endereço {}?
+
+Connect to “{}” ({}) at {}? The saved address is {}.
+Conectar a “{}” ({}) no endereço {}? O endereço salvo é {}.
+
+Edit Host
+Editar host
+
+Open the saved connection settings for “{}” ({}) at {}?
+Abrir as configurações de conexão salvas para “{}” ({}) no endereço {}?
+
+The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.
+Os programas ou as conexões não correspondem à solicitação de fechamento. Antes de fechar a sessão, confira os painéis e os encaminhamentos de portas.
+
+This saved host link is incomplete or invalid.
+Este link para o host salvo está incompleto ou é inválido.
+
+Blocks
+Blocos de programa
+
+Control clients
+Clientes de controle
+
+Data streams
+Fluxos de dados
+
+Memory (bytes)
+Memória (bytes)
+
+Open file count
+Número de arquivos abertos
+
+Open sessions
+Sessões abertas
+
+Server Resources
+Recursos do servidor
+
+Server Resources…
+Recursos do servidor…
+
+Session attachments
+Conexões às sessões
+
+The server didn’t report its resource use.
+O servidor não informou o uso de recursos.

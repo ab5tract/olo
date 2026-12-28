@@ -105,6 +105,12 @@ impl super::HostRuntime {
 }
 
 impl RexHub {
+    /// Check the same endpoint, agent and relay policy as a new connection
+    /// without opening a transport or asking for credentials.
+    pub(crate) fn validate_connection(&self, address: &str) -> Result<(), String> {
+        self.inner.route(address).map(|_| ()).map_err(|e| e.to_string())
+    }
+
     /// The login URL stays in the local server’s volatile plugin status.
     /// A failed remote dial cannot supply a browser destination.
     pub(crate) fn plugin_sign_in(&self, key: &str) -> Option<(String, String)> {

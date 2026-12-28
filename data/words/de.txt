@@ -40344,3 +40344,54 @@ Wirbel
 
 yellow
 Gelb
+
+Connect to Host
+Mit Host verbinden
+
+Connect to “{}” ({}) at {}?
+Mit „{}“ ({}) unter der Adresse {} verbinden?
+
+Connect to “{}” ({}) at {}? The saved address is {}.
+Mit „{}“ ({}) unter der Adresse {} verbinden? Die gespeicherte Adresse lautet {}.
+
+Edit Host
+Host bearbeiten
+
+Open the saved connection settings for “{}” ({}) at {}?
+Gespeicherte Verbindungseinstellungen für „{}“ ({}) mit der Adresse {} öffnen?
+
+The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.
+Die Programme oder Verbindungen stimmen nicht mit der Anfrage zum Schließen überein. Prüfen Sie vor dem Schließen die Bereiche und Portweiterleitungen der Sitzung.
+
+This saved host link is incomplete or invalid.
+Dieser Link zum gespeicherten Host ist unvollständig oder ungültig.
+
+Blocks
+Programmblöcke
+
+Control clients
+Steuerclients
+
+Data streams
+Datenströme
+
+Memory (bytes)
+Speicher (Byte)
+
+Open file count
+Anzahl geöffneter Dateien
+
+Open sessions
+Offene Sitzungen
+
+Server Resources
+Serverressourcen
+
+Server Resources…
+Serverressourcen …
+
+Session attachments
+Sitzungsverbindungen
+
+The server didn’t report its resource use.
+Der Server hat keine Angaben zum Ressourcenverbrauch übermittelt.

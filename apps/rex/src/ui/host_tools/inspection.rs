@@ -20,6 +20,7 @@ pub(super) enum Topic {
     Build,
     Access,
     Tailnet,
+    Resources,
 }
 
 impl Topic {
@@ -28,6 +29,7 @@ impl Topic {
             Self::Build => "Running Server",
             Self::Access => "Device Access",
             Self::Tailnet => "Tailscale Status",
+            Self::Resources => "Server Resources",
         }
     }
 }
@@ -37,8 +39,19 @@ fn anonymous(status: &ServerStatus) -> bool {
     status.listeners.iter().flatten().any(|listener| listener.admission.as_deref() == Some("anonymous"))
 }
 
+fn resources(host: &HostRuntime, client: &ControlClient) -> bool {
+    host.key == "local"
+        && host.is_local
+        && host.server_socket.is_some()
+        && matches!(host.endpoint, Some(olo_rex_client::RexEndpoint::Local { autostart: true }))
+        && client.capabilities().can_request_local_diagnostics()
+}
+
 pub(super) fn report(flags: &mut Vec<&'static str>, host: &HostRuntime, control: &ControlClient) {
     flags.push("server");
+    if resources(host, control) {
+        flags.push("resources");
+    }
     if control.capabilities().api_server_revision > control.api_revision() {
         flags.push("older-api");
     }
@@ -166,9 +179,35 @@ fn network_rows(network: &TailscaleStatus) -> Rows {
     rows
 }
 
+const NO_RESOURCES: &str = "The server didn’t report its resource use.";
+
+// Project the numeric totals only. Even if a server sends extra sections,
+// no per-session, terminal or client details reach the window.
+fn resource_rows(status: &ServerStatus, data: &serde_json::Value) -> Answer {
+    if status.pid == 0 || status.instance_id.is_empty() || data["pid"].as_u64() != Some(u64::from(status.pid)) || data["instance_id"].as_str() != Some(status.instance_id.as_str()) {
+        return Err(GONE);
+    }
+    let mut rows = Rows::new();
+    for (label, name) in
+        [("Open sessions", "sessions"), ("Windows", "windows"), ("Blocks", "blocks"), ("Control clients", "clients"), ("Session attachments", "attachments"), ("Data streams", "data_streams")]
+    {
+        let count = data["counts"][name].as_u64().ok_or(NO_RESOURCES)?;
+        rows.push((label, count.to_string().into()));
+    }
+    for (label, name) in [("Memory (bytes)", "memory_bytes"), ("Open file count", "open_files")] {
+        if let Some(value) = data["process"][name].as_u64() {
+            rows.push((label, value.to_string().into()));
+        }
+    }
+    Ok(rows)
+}
+
 async fn read(topic: Topic, client: &ControlClient) -> Answer {
     if !client.supports("server.status") {
         return Err(GONE);
+    }
+    if topic == Topic::Resources && !client.capabilities().can_request_local_diagnostics() {
+        return Err(NO_RESOURCES);
     }
     let status = client.server_status().await.map_err(|_| "Couldn’t read the server status. Try refreshing.")?.payload;
     match topic {
@@ -177,6 +216,11 @@ async fn read(topic: Topic, client: &ControlClient) -> Answer {
             Ok(build_rows(&status, version.as_ref(), &client.capabilities()))
         }
         Topic::Access => Ok(access_rows(&status)),
+        Topic::Resources => {
+            // The empty request leaves garbage collection alone and asks for no extra sections.
+            let data = client.call_raw("server.diagnostics", Some(serde_json::json!({}))).await.map_err(|_| NO_RESOURCES)?;
+            resource_rows(&status, &data.payload)
+        }
         Topic::Tailnet => status.tailscale.as_ref().map(network_rows).ok_or("The server didn’t report its Tailscale status."),
     }
 }
@@ -197,20 +241,20 @@ enum Event {
     Closed,
 }
 
-fn connected(host: &HostRuntime) -> Option<&ControlClient> {
-    host.control.as_ref().filter(|client| host.conn_state == HostConnState::Connected && client.supports("server.status"))
+fn connected(host: &HostRuntime, topic: Topic) -> Option<&ControlClient> {
+    host.control.as_ref().filter(|client| host.conn_state == HostConnState::Connected && client.supports("server.status") && (topic != Topic::Resources || resources(host, client)))
 }
 
-fn current(hub: &RexHub, key: &str, client: &ControlClient) -> bool {
+fn current(hub: &RexHub, key: &str, client: &ControlClient, topic: Topic) -> bool {
     let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-    state.hosts.get(key).and_then(connected).is_some_and(|active| active.same_connection(client))
+    state.hosts.get(key).and_then(|host| connected(host, topic)).is_some_and(|active| active.same_connection(client))
 }
 
 pub(super) fn open(key: &str, topic: Topic) {
     let Some(hub) = app_hub() else { return };
     let client = {
         let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(client) = state.hosts.get(key).and_then(connected) else { return };
+        let Some(client) = state.hosts.get(key).and_then(|host| connected(host, topic)) else { return };
         client.clone()
     };
     let key = key.to_owned();
@@ -246,7 +290,7 @@ impl View for Inspection {
         if !sign_in::available() || self.screen != sign_in::screen() {
             return cx.request_close();
         }
-        if matches!(event, Event::Closed) || !current(&hub, &self.key, &self.client) {
+        if matches!(event, Event::Closed) || !current(&hub, &self.key, &self.client, self.topic) {
             if let Some(request) = self.request.take() {
                 request.abort();
             }

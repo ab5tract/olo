@@ -39978,3 +39978,54 @@ warp
 
 yellow
 노랑
+
+Connect to Host
+호스트에 연결
+
+Connect to “{}” ({}) at {}?
+‘{}’({})에 연결할까요? 연결 주소는 {}입니다.
+
+Connect to “{}” ({}) at {}? The saved address is {}.
+‘{}’({})에 연결할까요? 이번에 연결할 주소는 {}이고 저장된 주소는 {}입니다.
+
+Edit Host
+호스트 편집
+
+Open the saved connection settings for “{}” ({}) at {}?
+‘{}’({})의 저장된 연결 설정을 열까요? 연결 주소는 {}입니다.
+
+The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.
+프로그램 또는 연결이 종료 요청과 일치하지 않습니다. 세션을 닫기 전에 패널과 포트 포워딩을 확인하세요.
+
+This saved host link is incomplete or invalid.
+저장된 호스트의 링크가 불완전하거나 유효하지 않습니다.
+
+Blocks
+프로그램 블록
+
+Control clients
+제어 클라이언트
+
+Data streams
+데이터 스트림
+
+Memory (bytes)
+메모리(바이트)
+
+Open file count
+열린 파일 수
+
+Open sessions
+열려 있는 세션
+
+Server Resources
+서버 리소스
+
+Server Resources…
+서버 리소스…
+
+Session attachments
+세션 연결 수
+
+The server didn’t report its resource use.
+서버가 리소스 사용량을 보고하지 않았습니다.

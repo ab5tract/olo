@@ -159,12 +159,50 @@ check rex.hosts "An interrupted connection keeps the stop action." {
     expect !screen.has("host-forward")
 }
 
+check rex.hosts "Editing a disconnected host does not remove it or retry a connection." {
+    given hostFlags = ["remote", "offline", "saved"]
+    given hostPage = "account"
+    expect screen.has("host-edit")
+    expect screen.has("host-remove")
+    expect !screen.has("host-connect")
+}
+
+check rex.hosts "Only saved remote hosts can be edited." {
+    given hostFlags = ["remote", "ready", "ssh"]
+    given hostPage = "account"
+    expect !screen.has("host-edit")
+    expect !screen.has("host-remove")
+}
+
+check rex.hosts "Recovery offers a new attempt while the host waits to reconnect." {
+    given hostFlags = ["remote", "retry", "saved"]
+    given hostPage = "recovery"
+    expect screen.has("host-connect")
+    expect screen.has("host-routes")
+    expect !screen.has("host-remove")
+}
+
 check rex.hosts "Keep a pinned session on its host during recovery." {
     given hostFlags = ["local", "ready", "pinned", "pair", "package", "restart"]
     given hostPage = "recovery"
     expect screen.has("host-diagnostics")
     expect screen.has("host-restart")
+    expect !screen.has("host-resources")
     expect !screen.has("host-connect")
+}
+
+check rex.hosts "Show server resources on the local recovery page." {
+    given hostFlags = ["local", "ready", "resources"]
+    given hostPage = "recovery"
+    expect screen.has("host-resources")
+    expect !screen.has("host-restart")
+}
+
+check rex.hosts "Keep local diagnostics off a remote connection." {
+    given hostFlags = ["remote", "ready", "resources"]
+    given hostPage = "recovery"
+    expect screen.has("host-diagnostics")
+    expect !screen.has("host-resources")
 }
 
 check rex.hosts "Inspect the selected server without offering to change it." {

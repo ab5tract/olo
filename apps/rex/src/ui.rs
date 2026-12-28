@@ -3436,7 +3436,11 @@ impl RexWindow {
         if self.active_session.as_ref() != Some(sid) {
             self.active_session = Some(sid.clone());
         }
-        Some((host.key.clone(), host.sessions.get(sid)?.clone()))
+        let view = host.sessions.get(sid)?;
+        if crate::alternate::profile().is_some() {
+            self.presentation.visits.remember(host, sid);
+        }
+        Some((host.key.clone(), view.clone()))
     }
 
     fn focused_block_key(&mut self) -> Option<BlockKey> {
@@ -3578,8 +3582,11 @@ impl RexWindow {
     fn jump_to(&mut self, target: JumpTarget, cx: &mut olo_kit::Cx<Self>) {
         match target {
             JumpTarget::Host(hk) => {
+                self.active_session = crate::alternate::profile().and_then(|_| {
+                    let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+                    self.presentation.visits.returning(state.hosts.get(&hk)?)
+                });
                 self.active_host = hk;
-                self.active_session = None;
             }
             JumpTarget::Session { host_key, session_id } => {
                 self.active_host = host_key;
@@ -6308,7 +6315,6 @@ impl RexWindow {
             .absolute()
             .inset_0();
 
-            // Opus Minor: crisp 9 / 6 / 6 / 9 pt vertical rhythm in filter bar.
             div()
                 .relative()
                 .w_full()
@@ -6318,7 +6324,7 @@ impl RexWindow {
                 .pb(px(9.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(m::TIGHT))
                 .child(filter_bg)
                 .child(search_row)
                 .child(div().w_full().flex().flex_row().items_center().gap(px(m::TIGHT)).child(type_menu).child(state_menu))
@@ -6337,18 +6343,8 @@ impl RexWindow {
                     } else {
                         olo_kit::words::tr("No matching agents or screens.").to_owned()
                     };
-                    list = list.child(
-                        div()
-                            .w_full()
-                            .pt(px(24.0))
-                            .pb(px(m::SECTION))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(StringView::new(empty_msg).dim(true).wrap(true))
-                            .children(rail.clear_button(cx).map(Button::small)),
-                    );
+                    // Show All stays beside the count when the last match disappears.
+                    list = list.child(div().w_full().py(px(m::SECTION)).child(StringView::new(empty_msg).dim(true).wrap(true)));
                 } else {
                     list = list.child(div().py(px(m::SECTION)).child(StringView::new("All agents and shells are quiet.").dim(true)));
                 }
@@ -12697,6 +12693,31 @@ mod paste_tests {
         assert_eq!(utc_stamp(0), "1970-01-01-000000");
         assert_eq!(utc_stamp(1_795_512_965), "2026-11-24-093605");
         assert_eq!(utc_stamp(951_782_400), "2000-02-29-000000");
+    }
+
+    #[test]
+    fn successive_pasted_pictures_keep_their_own_private_files() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        if !client_tests::isolated("ui::paste_tests::successive_pasted_pictures_keep_their_own_private_files", false) {
+            return;
+        }
+        let cache = olo_xdg::cache_dir().join("rex-pasted");
+        let pictures = [1, 2].map(|width| {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgba8(width, 1).write_to(&mut png, image::ImageFormat::Png).unwrap();
+            png.into_inner()
+        });
+        let [a, b] = pictures.each_ref().map(|image| pasted_image_file("image/png", image).unwrap());
+        assert_ne!(a, b);
+        for (path, bytes) in [a, b].iter().zip(pictures) {
+            assert_eq!(path.parent(), Some(cache.as_path()));
+            assert_eq!(path.extension().unwrap(), "png");
+            let meta = path.symlink_metadata().unwrap();
+            assert!(meta.is_file());
+            assert_eq!(meta.mode() & 0o077, 0);
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
     }
 
     #[test]

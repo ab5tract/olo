@@ -40344,3 +40344,54 @@ Vervorming
 
 yellow
 Geel
+
+Connect to Host
+Verbinding maken met host
+
+Connect to “{}” ({}) at {}?
+Verbinding maken met ‘{}’ ({}) op adres {}?
+
+Connect to “{}” ({}) at {}? The saved address is {}.
+Verbinding maken met ‘{}’ ({}) op adres {}? Het opgeslagen adres is {}.
+
+Edit Host
+Host bewerken
+
+Open the saved connection settings for “{}” ({}) at {}?
+De opgeslagen verbindingsinstellingen voor ‘{}’ ({}) op adres {} openen?
+
+The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.
+De programma’s of verbindingen komen niet overeen met het verzoek om de sessie te sluiten. Controleer eerst de panelen en poortdoorsturingen van de sessie.
+
+This saved host link is incomplete or invalid.
+Deze koppeling naar de opgeslagen host is onvolledig of ongeldig.
+
+Blocks
+Programmablokken
+
+Control clients
+Besturingsclients
+
+Data streams
+Gegevensstromen
+
+Memory (bytes)
+Geheugen (bytes)
+
+Open file count
+Aantal geopende bestanden
+
+Open sessions
+Geopende sessies
+
+Server Resources
+Serverbronnen
+
+Server Resources…
+Serverbronnen…
+
+Session attachments
+Sessieverbindingen
+
+The server didn’t report its resource use.
+De server heeft niet doorgegeven hoeveel systeembronnen hij gebruikt.

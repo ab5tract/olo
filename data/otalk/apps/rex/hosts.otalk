@@ -122,7 +122,10 @@ fn hostOperations(page: Text, flags: List<Text>) -> List<Text> for line rex.host
         if flags.contains("pair") { tools.add("host-pair") }
         if flags.contains("ssh") { tools.add("host-agent") }
         if flags.contains("login") { tools.add("host-add") }
-        if flags.contains("saved") { tools.add("host-remove") }
+        if flags.contains("saved") && flags.contains("remote") {
+            tools.add("host-edit")
+            tools.add("host-remove")
+        }
     }
     if page == "server" && flags.contains("ready") && flags.contains("server") {
         tools.add("host-details")
@@ -139,7 +142,10 @@ fn hostOperations(page: Text, flags: List<Text>) -> List<Text> for line rex.host
     }
     if page == "recovery" {
         tools.add("host-diagnostics")
-        if flags.contains("failed") && flags.contains("remote") {
+        if flags.contains("local") && flags.contains("ready") && flags.contains("resources") {
+            tools.add("host-resources")
+        }
+        if (flags.contains("failed") || flags.contains("retry")) && flags.contains("remote") {
             tools.add("host-routes")
             tools.add("host-connect")
         } else {

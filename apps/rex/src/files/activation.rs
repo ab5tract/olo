@@ -1,6 +1,7 @@
-//! Desktop activation reserves known destinations and a query-only
-//! session form. Tracker owns other rex://HOST/PATH links.
+//! Desktop activation reserves known destinations and query-only forms
+//! for sessions and saved hosts. Tracker owns other rex://HOST/PATH links.
 use super::*;
+use crate::ui::host_actions::saved::{self, HostAction};
 use std::{
     collections::VecDeque,
     path::Component,
@@ -21,6 +22,7 @@ enum Activation {
     Preferences(Option<&'static str>),
     Pairing,
     Diagnostics,
+    Host { id: String, action: HostAction },
     Session(SessionLink),
     Folders(Vec<PathBuf>),
 }
@@ -48,6 +50,27 @@ fn parse(raw: &str) -> Result<Option<Activation>, String> {
     if let Some(path) = raw.strip_prefix("rex://settings/") {
         let setting = crate::settings::otalk::SETTINGS.iter().find(|s| s.id.strip_prefix("client.setting.") == Some(path));
         return Ok(setting.map(|s| Activation::Preferences(Some(s.id))));
+    }
+    if let Some(query) = raw.strip_prefix("rex://host?") {
+        const INVALID: &str = "This saved host link is incomplete or invalid.";
+        if raw.len() > LIMIT || query.split('&').any(str::is_empty) {
+            return Err(INVALID.into());
+        }
+        let (mut id, mut action) = (None, None);
+        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+            match key.as_ref() {
+                "host_id" if id.is_none() && value != "local" && identifier(&value) => id = Some(value.into_owned()),
+                "action" if action.is_none() => {
+                    action = Some(match value.as_ref() {
+                        "edit" => HostAction::Edit,
+                        "connect" => HostAction::Connect,
+                        _ => return Err(INVALID.into()),
+                    });
+                }
+                _ => return Err(INVALID.into()),
+            }
+        }
+        return Ok(Some(Activation::Host { id: id.ok_or(INVALID)?, action: action.ok_or(INVALID)? }));
     }
     let Some(query) = raw.strip_prefix("rex://session?") else { return Ok(None) };
     if raw.len() > LIMIT || query.split('&').any(str::is_empty) {
@@ -313,6 +336,9 @@ fn workspace(linked: Option<Located>) -> Option<Ready> {
 }
 
 async fn wait_for(activation: &Activation) -> Result<Ready, String> {
+    if matches!(activation, Activation::Host { .. }) {
+        crate::ui::sign_in::wait_for_desktop().await;
+    }
     let mut raised = None;
     loop {
         let changed = CHANGED_STATE.notified();
@@ -320,7 +346,7 @@ async fn wait_for(activation: &Activation) -> Result<Ready, String> {
             let hub = the_hub();
             let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
             match activation {
-                Activation::Server | Activation::Preferences(_) | Activation::Pairing | Activation::Diagnostics => state.hosts.contains_key("local").then_some(None),
+                Activation::Server | Activation::Preferences(_) | Activation::Pairing | Activation::Diagnostics | Activation::Host { .. } => state.hosts.contains_key("local").then_some(None),
                 Activation::Folders(_) => local_ready(&state)?.then_some(None),
                 Activation::Session(link) => locate(&state, link)?.map(Some),
             }
@@ -341,6 +367,7 @@ async fn wait_for(activation: &Activation) -> Result<Ready, String> {
 
 async fn dispatch(owner: Ready, target: Activation) -> Result<(), String> {
     match target {
+        Activation::Host { id, action } => saved::activate(owner.id, &id, action).await,
         Activation::Preferences(id) => preferences::open(id),
         Activation::Diagnostics | Activation::Pairing => {
             use automation::{ActionRef, Intent, Selection};
@@ -461,6 +488,34 @@ mod tests {
         ] {
             assert_eq!(parse(other).unwrap(), None, "{other}");
         }
+    }
+
+    #[test]
+    fn only_a_saved_id_and_an_explicit_action_can_open_a_host_link() {
+        for (query, action) in [("host_id=host%3Astudio&action=edit", HostAction::Edit), ("action=connect&host_id=host:studio", HostAction::Connect)] {
+            let link = format!("rex://host?{query}");
+            assert!(crate::HostedRex::accepts_link(&link).unwrap());
+            assert_eq!(parse(&link).unwrap(), Some(Activation::Host { id: "host:studio".into(), action }));
+        }
+        for query in [
+            "host_id=local&action=edit",
+            "action=connect",
+            "host_id=studio",
+            "host_id=studio&action=add",
+            "host_id=studio&action=disconnect",
+            "host_id=studio&action=edit&host%5fid=other",
+            "host_id=studio&action=edit&action=connect",
+            "host_id=studio&action=connect&address=ssh://other",
+            "host_id=studio&action=connect&",
+            "host_id=studio&action=connect#account",
+            "host_id=ssh%3A%2F%2Fstudio&action=connect",
+            "host_id=studio%00&action=connect",
+        ] {
+            assert!(parse(&format!("rex://host?{query}")).is_err(), "{query}");
+        }
+        assert!(parse(&format!("rex://host?host_id={}&action=edit", "x".repeat(257))).is_err());
+        assert_eq!(parse("rex://host/folder?file").unwrap(), None);
+        assert_eq!(parse("rex://host").unwrap(), None);
     }
 
     #[test]

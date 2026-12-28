@@ -101,6 +101,8 @@ pub struct Saved {
     pub detail: Option<usize>,
     #[serde(default)]
     pub query: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub connection_only: bool,
 }
 
 /// `host:ID` opens Connection and `host:ID:permissions` opens Permissions
@@ -117,6 +119,17 @@ pub struct Saved {
 /// account's move to another host, each in its window (`rex_windows`),
 /// as `add-host`, `move` and `repos` are.
 pub fn show(st: &mut State, name: &str) -> Option<Page> {
+    // The whole suffix names one saved record. A colon inside its ID
+    // cannot open the server or account tools.
+    if let Some(id) = name.strip_prefix("saved-host:") {
+        if !(1..=256).contains(&id.len()) || matches!(id, "." | ".." | "local") || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b":._~-".contains(&b)) {
+            return None;
+        }
+        st.selected = Selection::Host(id.to_owned());
+        st.open(0);
+        st.connection_only = true;
+        return Some(Page::Hosts);
+    }
     // Windows of the pane's own that are of no host in particular, each
     // over Hosts: Add Host; the move under way; the repositories, and
     // their form for a new one (`repos:add`) or the one at a place in the
@@ -141,6 +154,7 @@ pub fn show(st: &mut State, name: &str) -> Option<Page> {
 fn show_host(st: &mut State, name: &str) -> Option<Page> {
     let rest = name.strip_prefix("host:")?;
     let (id, tab) = rest.split_once(':').map_or((rest, None), |(id, tab)| (id, Some(tab.trim())));
+    st.connection_only = false;
     st.selected = if id.is_empty() || id == "local" { Selection::Local } else { Selection::Host(id.to_owned()) };
     // (Its server is looked after from the page's Rex tab: shown behind
     // the window. Its account, its agent settings and its move are
@@ -261,6 +275,7 @@ pub struct State {
     refocus: bool,
     list: ListModel,
     pub selected: Selection,
+    connection_only: bool,
     editing: Option<String>,
     focus_name: bool,
     edited_addresses: HashSet<String>,
@@ -282,6 +297,7 @@ impl Default for State {
             refocus: false,
             list: ListModel::new(false),
             selected: Selection::Local,
+            connection_only: false,
             editing: None,
             focus_name: false,
             edited_addresses: HashSet::new(),
@@ -297,12 +313,16 @@ impl State {
         let (name, count) = match &self.selected {
             Selection::Local => (words::tr("This computer").to_owned(), 2),
             Selection::Host(id) => {
-                let Some(host) = hosts.iter().find(|h| &h.id == id) else {
+                let mut matches = hosts.iter().filter(|h| &h.id == id);
+                let Some(host) = matches.next().filter(|h| !self.connection_only || (matches.next().is_none() && h.moved_to.is_none())) else {
                     self.back();
                     self.selected = Selection::Local;
                     return None;
                 };
                 let label = if host.label.is_empty() { &host.endpoint } else { &host.label };
+                if self.connection_only {
+                    return Some((0, label.clone(), 1));
+                }
                 crate::rex_live::show_host(Some(id), self.live.tab_wanted.take().as_deref());
                 let known = crate::rex_live::has_page(id);
                 (label.clone(), if known { SECTIONS.len() } else { 2 })
@@ -313,22 +333,27 @@ impl State {
 
     pub fn open(&mut self, section: usize) {
         let section = if section >= SECTIONS.len() || (self.selected == Selection::Local && section > 1) { 0 } else { section };
+        if section != 0 {
+            self.connection_only = false;
+        }
         self.detail = Some(section);
         self.live.tab_wanted = (section >= 2).then(|| SECTIONS[section].to_owned());
     }
 
     pub fn back(&mut self) {
+        self.connection_only = false;
         self.detail = None;
         self.live.tab_wanted = None;
         self.refocus = true;
     }
 
     pub fn save(&self, hosts: bool) -> Saved {
-        Saved { rex_tab: usize::from(hosts), rex_selected: self.selected.clone(), detail: self.detail, query: self.query.clone() }
+        Saved { rex_tab: usize::from(hosts), rex_selected: self.selected.clone(), detail: self.detail, query: self.query.clone(), connection_only: self.connection_only }
     }
 
     pub fn restore(&mut self, saved: Saved) {
         self.detail = None;
+        self.connection_only = saved.connection_only && saved.detail == Some(0) && matches!(saved.rex_selected, Selection::Host(_));
         self.selected = saved.rex_selected;
         self.query = saved.query;
         if let Some(at) = saved.detail {
@@ -522,6 +547,16 @@ fn hosts(ui: &mut Ui, st: &mut State) {
         ui.clear_fields();
         st.editing = host.map(|h| h.id.clone());
         crate::rex_live::forget(Live::Hosts);
+    }
+    if st.connection_only {
+        // Opening a link to edit a record must not ask the remote host
+        // about its account, backups or installed services.
+        crate::rex_live::showing(&[]);
+        crate::rex_live::show_host(None, None);
+        st.live.rest(ui.cx);
+        ui.add(StringView::new("Connection").bold(true));
+        fields(ui, host, st, changed_host);
+        return;
     }
     crate::rex_live::showing(if host.is_some() { &[Live::Hosts, Live::Host] } else { &[Live::Hosts] });
     let details = ui.collect(|ui| {
@@ -852,6 +887,29 @@ fn grants(ui: &mut Ui, selected: &Selection, name: Option<&str>, grants: RexGran
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_host_editor_takes_the_exact_id_without_opening_live_sections() {
+        let mut st = State::default();
+        let host = RexHost { id: "host:server-update".into(), label: "Workbench".into(), endpoint: "ssh://work".into(), ..Default::default() };
+        let other = RexHost { id: "host".into(), label: "Other".into(), ..host.clone() };
+        let hosts = [other, host.clone()];
+        for id in ["", "local", "..", "work/box", "host:bad\n"] {
+            assert_eq!(show(&mut st, &format!("saved-host:{id}")), None);
+        }
+        assert_eq!(show(&mut st, "saved-host:host:server-update"), Some(Page::Hosts));
+        assert_eq!(st.selected, Selection::Host(host.id.clone()));
+        assert_eq!(st.inspector(&hosts), Some((0, "Workbench".into(), 1)));
+        assert!(st.live.tab_wanted.is_none());
+        let mut reopened = State::default();
+        reopened.restore(serde_json::from_value(serde_json::to_value(st.save(true)).unwrap()).unwrap());
+        assert_eq!(reopened.inspector(&hosts), Some((0, "Workbench".into(), 1)));
+        assert!(reopened.inspector(&[RexHost { endpoint: String::new(), ..host.clone() }]).is_some());
+        assert!(reopened.inspector(&[host.clone(), host.clone()]).is_none());
+        assert!(st.inspector(&[RexHost { moved_to: Some("other".into()), ..host }]).is_none());
+        assert!(st.detail.is_none());
+        assert!(!st.connection_only);
+    }
 
     #[test]
     fn a_host_asked_for_is_chosen_on_hosts() {

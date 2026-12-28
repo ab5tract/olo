@@ -39978,3 +39978,54 @@ warp
 
 yellow
 黄色
+
+Connect to Host
+连接到主机
+
+Connect to “{}” ({}) at {}?
+要连接到“{}”（{}）吗？连接地址为 {}。
+
+Connect to “{}” ({}) at {}? The saved address is {}.
+要连接到“{}”（{}）吗？本次连接的地址为 {}，已保存的地址为 {}。
+
+Edit Host
+编辑主机
+
+Open the saved connection settings for “{}” ({}) at {}?
+要打开为“{}”（{}）保存的连接设置吗？主机地址为 {}。
+
+The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.
+程序或连接与关闭请求不符。关闭会话前，请检查会话中的窗格和端口转发。
+
+This saved host link is incomplete or invalid.
+指向已保存主机的链接不完整或无效。
+
+Blocks
+程序块
+
+Control clients
+控制客户端
+
+Data streams
+数据流
+
+Memory (bytes)
+内存（字节）
+
+Open file count
+已打开的文件数
+
+Open sessions
+已打开的会话
+
+Server Resources
+服务器资源
+
+Server Resources…
+服务器资源…
+
+Session attachments
+会话连接数
+
+The server didn’t report its resource use.
+服务器未报告资源使用情况。

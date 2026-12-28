@@ -41079,3 +41079,54 @@ warp
 
 yellow
 Жёлтый
+
+Connect to Host
+Подключиться к узлу
+
+Connect to “{}” ({}) at {}?
+Подключиться к узлу «{}» ({}) по адресу {}?
+
+Connect to “{}” ({}) at {}? The saved address is {}.
+Подключиться к узлу «{}» ({}) по адресу {}? Сохранённый адрес: {}.
+
+Edit Host
+Изменить узел
+
+Open the saved connection settings for “{}” ({}) at {}?
+Открыть сохранённые настройки подключения к узлу «{}» ({}) по адресу {}?
+
+The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.
+Программы или подключения не совпадают с указанными в запросе на закрытие. Прежде чем закрыть сеанс, проверьте его панели и перенаправления портов.
+
+This saved host link is incomplete or invalid.
+Ссылка на сохранённый узел неполная или недействительна.
+
+Blocks
+Программные блоки
+
+Control clients
+Управляющие клиенты
+
+Data streams
+Потоки данных
+
+Memory (bytes)
+Память (байт)
+
+Open file count
+Число открытых файлов
+
+Open sessions
+Открытые сеансы
+
+Server Resources
+Ресурсы сервера
+
+Server Resources…
+Ресурсы сервера…
+
+Session attachments
+Подключения к сеансам
+
+The server didn’t report its resource use.
+Сервер не передал сведения об использовании ресурсов.

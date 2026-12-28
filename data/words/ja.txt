@@ -39978,3 +39978,54 @@ warp
 
 yellow
 黄
+
+Connect to Host
+ホストに接続
+
+Connect to “{}” ({}) at {}?
+「{}」（{}）に接続しますか？ 接続先は {} です。
+
+Connect to “{}” ({}) at {}? The saved address is {}.
+「{}」（{}）に接続しますか？ 今回の接続先は {} です。保存済みのアドレスは {} です。
+
+Edit Host
+ホストを編集
+
+Open the saved connection settings for “{}” ({}) at {}?
+「{}」（{}）の保存済み接続設定を開きますか？ 接続先は {} です。
+
+The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.
+実行中のプログラムまたは接続が、終了要求の内容と一致しません。セッションを閉じる前に、ペインとポート転送を確認してください。
+
+This saved host link is incomplete or invalid.
+保存済みホストへのリンクが不完全か、無効です。
+
+Blocks
+プログラムブロック
+
+Control clients
+制御クライアント
+
+Data streams
+データストリーム
+
+Memory (bytes)
+メモリ（バイト）
+
+Open file count
+開いているファイル数
+
+Open sessions
+開いているセッション
+
+Server Resources
+サーバーのリソース
+
+Server Resources…
+サーバーのリソース…
+
+Session attachments
+セッションへの接続数
+
+The server didn’t report its resource use.
+サーバーからリソース使用状況の報告がありません。
