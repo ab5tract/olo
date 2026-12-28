@@ -287,6 +287,8 @@ pub mod hint {
     /// `transient`, and only while its sender is on the bus: it goes
     /// with its sender, so nothing can leave one up for good.
     pub const NO_CLOSE: &str = "x-olo-no-close";
+    /// Volume of the requested `sound-name` (`y`, percent of its recorded level).
+    pub const SOUND_VOLUME: &str = "x-olo-sound-volume";
     /// Its actions are its answer (`b`): each shown as a button of the
     /// ordinary size, one above another where they don't fit side by
     /// side, and none left to its menu alone (the session's notice as

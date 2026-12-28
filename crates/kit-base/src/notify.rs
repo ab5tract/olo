@@ -90,6 +90,8 @@ pub struct Note {
     pub no_close: bool,
     /// No sound.
     pub silent: bool,
+    /// Freedesktop sound name and volume as a percentage of its recorded level.
+    pub cue: Option<(String, u8)>,
     /// How it looks, beyond its kind.
     pub look: NoteLook,
     /// What shows the thing it's about ([`Note::shows`]).
@@ -107,6 +109,13 @@ impl Note {
     /// A job under way, `fraction` done.
     pub fn progress(summary: impl Into<String>, fraction: f32) -> Note {
         Note { summary: summary.into(), kind: NoteKind::Progress, progress: Some(fraction.clamp(0.0, 1.0)), transient: true, silent: true, ..Default::default() }
+    }
+
+    /// Ask for a theme sound at a fraction of its recorded level. The
+    /// desktop's quiet hours, volume and per-app settings still apply.
+    pub fn cue(mut self, name: impl Into<String>, volume: f32) -> Note {
+        self.cue = Some((name.into(), (volume.clamp(0.0, 1.0) * 100.0).round() as u8));
+        self
     }
 
     pub fn body(mut self, body: impl Into<String>) -> Note {
@@ -286,6 +295,7 @@ pub enum NoteEvent {
 
 enum Ask {
     Show(NoteId, Box<Note>),
+    Cue(String, u8),
     Close(NoteId),
     Seen(NoteId),
     /// The count, and what waits where it's said (None: a count alone).
@@ -305,6 +315,15 @@ pub struct Notifier {
 }
 
 impl Notifier {
+    /// Play a theme sound with this app’s notification rules and no banner.
+    /// On older notification services this has no effect.
+    pub fn play_cue(&self, name: &str, volume: f32) {
+        let percent = (volume.clamp(0.0, 1.0) * 100.0).round() as u8;
+        if percent != 0 {
+            let _ = self.to.send(Ask::Cue(name.to_owned(), percent));
+        }
+    }
+
     /// `app` is the name shown, `desktop_entry` the app's id
     /// (`olo-tracker`), for its icon and for bringing it forward.
     pub fn new(proxy: Proxy, app: &str, desktop_entry: &str) -> Notifier {
@@ -782,8 +801,11 @@ fn args(note: &Note, entry: &str) -> (String, Vec<String>, HashMap<&'static str,
         hints.insert(hint::NO_CLOSE, Value::from(true));
         hints.insert("resident", Value::from(true));
     }
-    if note.silent {
+    if note.silent || matches!(note.cue, Some((_, 0))) {
         hints.insert("suppress-sound", Value::from(true));
+    } else if let Some((name, volume)) = &note.cue {
+        hints.insert("sound-name", Value::from(name.clone()));
+        hints.insert(hint::SOUND_VOLUME, Value::from((*volume).min(100)));
     }
     let look = &note.look;
     if let Some([r, g, b]) = look.accent {
@@ -862,6 +884,10 @@ fn serve(from: mpsc::Receiver<Ask>, delivery: Arc<Delivery>, app: String, entry:
         let ids = &s.ids;
         let r = match ask {
             Ask::Sync(_) => Ok(()),
+            Ask::Cue(name, volume) => {
+                let controls = (olo_protocol::notifications::CONTROL_PATH, olo_protocol::notifications::CONTROL);
+                s.ask(NAME, controls, "PlayCue", &(app.as_str(), name.as_str(), volume)).map(|_| ())
+            }
             Ask::Show(id, note) => {
                 // An update goes to the service that has the note, by its
                 // own connection: one started again since knows nothing of
@@ -1244,6 +1270,24 @@ mod tests {
         // Either is a put-away given up on whole, which is what this test asks; that the client
         // spoke first, 200 ms doesn't promise.)
         assert!(said.is_empty() || said.starts_with(b"\0AUTH"), "{said:?}");
+    }
+
+    #[test]
+    fn volume_applies_only_to_a_requested_sound_and_never_overrides_silence() {
+        use zbus::zvariant::Value;
+        let note = Note::new("Ready");
+        let (_, _, hints, _) = args(&note, "olo-rex");
+        assert!(!hints.contains_key("sound-name") && !hints.contains_key(hint::SOUND_VOLUME));
+        let mut note = note.cue("bell", 0.35);
+        let (_, _, hints, _) = args(&note, "olo-rex");
+        assert_eq!(hints["sound-name"], Value::from("bell"));
+        assert_eq!(hints[hint::SOUND_VOLUME], Value::from(35u8));
+        note.silent = true;
+        for silent in [note, Note::new("Done").cue("bell", 0.0)] {
+            let (_, _, hints, _) = args(&silent, "olo-rex");
+            assert_eq!(hints["suppress-sound"], Value::from(true));
+            assert!(!hints.contains_key("sound-name") && !hints.contains_key(hint::SOUND_VOLUME));
+        }
     }
 
     #[test]

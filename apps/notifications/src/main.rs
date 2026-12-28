@@ -626,13 +626,10 @@ impl Notifications {
         // Deskbar's notice that the session is ending shows whatever the
         // rest say (`Note::own`): its Cancel is the only one there is.
         let banner = note.own || (app.banners && ((!quiet && !never) || (note.urgent && !self.sharing_quiet())) && !snoozed && !there && !recorded);
-        if app.sounds
-            && !quiet
-            && !snoozed
-            && !note.replaces
-            && let Some(path) = note.sound.as_ref().and_then(|s| sound::for_note(s, note.kind))
+        if sound::allowed(app, quiet, snoozed, note.replaces)
+            && let Some(cue) = note.sound.as_ref()
         {
-            sound::play(&path);
+            sound::play(cue.clone(), note.kind);
         }
         // Even a replacement with no banner supersedes the held copy.
         self.held.retain(|c| c.note.id != note.id);
@@ -1721,6 +1718,13 @@ impl Notifications {
             Msg::In(In::Show(note)) => self.show(*note),
             Msg::In(In::Close(id)) => self.remove(id, Reason::Closed),
             Msg::In(In::PutAway(app, done)) => self.put_away(&app, done),
+            Msg::In(In::Cue(app, cue)) => {
+                self.refresh_settings();
+                if sound::allowed(self.settings.app(&app), self.quiet(), false, false) {
+                    sound::play(cue, server::Kind::Information);
+                }
+                return;
+            }
             Msg::In(In::SenderGone(sender)) => self.sender_gone(&sender),
             Msg::In(In::Control(c, done)) => {
                 self.control(c);

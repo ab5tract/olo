@@ -31,6 +31,9 @@ impl Note {
     pub fn progress(title: impl Into<String>, done: f32) -> Self {
         Self { title: title.into(), body: String::new(), kind: NoteKind::Progress(Some(done)) }
     }
+    pub fn cue(self, _name: impl Into<String>, _volume: f32) -> Self {
+        self
+    }
     pub fn body(mut self, body: impl Into<String>) -> Self {
         self.body = body.into();
         self
@@ -92,6 +95,8 @@ pub struct Notifier {
 }
 
 impl Notifier {
+    pub fn play_cue(&self, _name: &str, _volume: f32) {}
+    pub fn badge(&self, _count: u32) {}
     pub fn new(_proxy: Proxy, _app: impl Into<String>, _entry: impl Into<String>) -> Self {
         Self { next: std::sync::Arc::new(AtomicU64::new(1)), shows: true }
     }
