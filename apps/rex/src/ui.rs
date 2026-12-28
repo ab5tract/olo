@@ -3578,7 +3578,11 @@ impl RexWindow {
     /// that is gone, and where `top` is the tab in front already.
     fn tab_to_show(&self, st: &crate::hub::HubState, hk: &str, sess: &olo_rex_client::SessionView, top: &str, live: &HashSet<String>) -> String {
         let tree = st.tab_tree(hk, &sess.session_id);
-        let in_front = sess.active_window_id.as_deref().is_some_and(|id| tree.root_ancestor(hk, &sess.session_id, id, live) == top);
+        // An expanded session in the sidebar remembers its active tab
+        // even while this workspace is showing another session.
+        let in_front = self.active_host == hk
+            && self.active_session.as_ref() == Some(&sess.session_id)
+            && sess.active_window_id.as_deref().is_some_and(|id| tree.root_ancestor(hk, &sess.session_id, id, live) == top);
         self.went.chosen(hk, &sess.session_id, top, in_front, |w| live.contains(w) && tree.root_ancestor(hk, &sess.session_id, w, live) == top)
     }
 

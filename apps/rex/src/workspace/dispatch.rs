@@ -13,6 +13,7 @@ pub(super) struct Request {
     connection: ControlClient,
     edit: Edit,
     transfer: Box<[workspace::Tab]>,
+    site: Option<Box<workspace::Site>>,
     options: Option<Value>,
     remote: Option<client::Call>,
     permit: Option<Permit>,
@@ -65,6 +66,7 @@ impl RexHub {
         permit: Option<Permit>,
     ) -> impl Future<Output = Reply> + Send + 'static + use<> {
         let pin = Pin::new(view);
+        let site = if matches!(&submission, Submission::Now(Edit::Resize { .. } | Edit::Balance)) { pin.block.as_deref().and_then(|id| workspace::Site::read(view, id)).map(Box::new) } else { None };
         let options = if matches!(&submission, Submission::Now(Edit::Split(_) | Edit::NewFloat | Edit::Arrange(_)) | Submission::Arrange(_)) {
             let cwd = pin.block.as_ref().and_then(|id| {
                 let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -95,7 +97,7 @@ impl RexHub {
                     let _ = reply.send(Err(why));
                     return;
                 }
-                let request = Request { pin, connection, edit, transfer, options, remote, permit, reply };
+                let request = Request { pin, connection, edit, transfer, site, options, remote, permit, reply };
                 let _ = queue.send(HostWindowOp::Workspace(Box::new(request)));
             } else {
                 let _ = reply.send(Err("The host is disconnected.".into()));
@@ -144,6 +146,15 @@ impl Request {
             return undo(hub, host, ctrl, ep).await;
         }
         let view = view.ok_or("The session closed.")?;
+        if matches!(self.edit, Edit::Resize { .. } | Edit::Balance) {
+            let latest = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
+            let edits = self.divider_edits(&latest)?;
+            let result = self.adjust_dividers(ctrl, latest, edits).await;
+            let refreshed = refresh(hub, host, ctrl, ep, sid).await;
+            let value = result?;
+            refreshed?;
+            return Ok(value);
+        }
         if let Edit::Arrange(plan) = &self.edit {
             let current = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
             self.pin.check(&current)?;
@@ -320,6 +331,51 @@ impl Request {
         Ok(last)
     }
 
+    fn divider_edits(&self, view: &SessionView) -> Result<Vec<(String, f64)>, String> {
+        let window = self.pin.check(view)?;
+        let pane = self.pin.block.as_deref().ok_or("No visible pane is selected.")?;
+        if !self.site.as_ref().is_some_and(|site| site.current(view)) {
+            return Err("The layout changed. Choose the pane again.".into());
+        }
+        match &self.edit {
+            Edit::Resize { direction, percent } => {
+                let change = workspace::resize(window, pane, direction, *percent).ok_or("The divider cannot move that far.")?;
+                Ok(vec![change])
+            }
+            Edit::Balance => Ok(workspace::balance(window, pane)),
+            _ => unreachable!(),
+        }
+    }
+
+    /// A keyboard step is relative to the latest ratio. A multi-divider
+    /// balance can be interrupted, so check the next target after each reply.
+    async fn adjust_dividers(&self, ctrl: &ControlClient, mut view: SessionView, edits: Vec<(String, f64)>) -> Reply {
+        let pane = self.pin.block.as_deref().ok_or("No visible pane is selected.")?;
+        let mut sent = std::collections::HashSet::new();
+        let mut changes = edits.into_iter();
+        let mut last = json!({"changed":0});
+        while let Some((split, ratio)) = changes.next() {
+            self.allowed(ctrl)?;
+            if sent.is_empty() {
+                self.begin()?;
+            } else if sent.contains(&split) {
+                return Err("A divider moved again. Check the layout before balancing it.".into());
+            }
+            last = ctrl.session_resize_in_view(&view, pane, &split, ratio).await.map_err(|e| format!("Adjusted {} of {}. {e}", sent.len(), sent.len() + changes.len() + 1))?.payload;
+            if changes.len() == 0 {
+                break;
+            }
+            sent.insert(split);
+            let revision = last["revision"].as_u64().ok_or("The server did not confirm the divider.")?;
+            view = ctrl.session_view(&self.pin.session).await.map_err(|e| e.to_string())?.payload;
+            if view.revision < revision {
+                return Err("The server has not confirmed the new layout.".into());
+            }
+            changes = self.divider_edits(&view).map_err(|e| format!("Adjusted {} of {}. {e}", sent.len(), sent.len() + changes.len()))?.into_iter();
+        }
+        Ok(last)
+    }
+
     async fn apply(&self, ctrl: &ControlClient, window: &olo_rex_client::WindowView) -> Reply {
         let sid = self.pin.session.as_str();
         let focused = || self.pin.block.as_deref().ok_or("No visible pane is selected.");
@@ -352,19 +408,7 @@ impl Request {
                 let to = workspace::move_target(window, id, direction).ok_or("There is no adjacent pane in that direction.")?;
                 ctrl.session_move_block(sid, id, to, direction).await
             }
-            Edit::Resize { direction, percent } => {
-                let (split, ratio) = workspace::resize(window, focused()?, direction, *percent).ok_or("The divider cannot move that far.")?;
-                ctrl.session_resize_pane(sid, &split, ratio).await
-            }
-            Edit::Balance => {
-                let edits = workspace::balance(window, focused()?);
-                let mut last = json!({ "changed": 0 });
-                for (i, (split, ratio)) in edits.iter().enumerate() {
-                    self.allowed(ctrl)?;
-                    last = ctrl.session_resize_pane(sid, split, *ratio).await.map_err(|e| format!("Adjusted {i} of {} dividers. {e}", edits.len()))?.payload;
-                }
-                return Ok(last);
-            }
+            Edit::Resize { .. } | Edit::Balance => unreachable!(),
             Edit::Restore { layers, .. } => {
                 for (i, id) in layers.iter().enumerate() {
                     self.allowed(ctrl)?;
@@ -645,6 +689,7 @@ pub(super) struct Creation {
     connection: ControlClient,
     label: Option<String>,
     options: Option<Value>,
+    keep_output: bool,
     permit: Option<Permit>,
     reply: tokio::sync::oneshot::Sender<Result<SessionView, String>>,
 }
@@ -673,6 +718,7 @@ impl RexHub {
         command: Option<String>,
         permit: Option<Permit>,
     ) -> impl Future<Output = Result<SessionView, String>> + Send + 'static + use<> {
+        let keep_output = command.is_some();
         let options = self.shell_options(host, cwd, command);
         let (reply, answer) = tokio::sync::oneshot::channel();
         let queue = {
@@ -684,7 +730,7 @@ impl RexHub {
         {
             let _ = reply.send(Err(why));
         } else if let Some((connection, queue)) = queue {
-            let request = Creation { pin: view.map(Pin::new), connection, label, options, permit, reply };
+            let request = Creation { pin: view.map(Pin::new), connection, label, options, keep_output, permit, reply };
             let _ = queue.send(HostWindowOp::Create(Box::new(request)));
         } else {
             let _ = reply.send(Err("The host is disconnected.".into()));
@@ -757,11 +803,21 @@ impl Creation {
             permit.begin()?;
         }
         let label = self.label.as_deref();
-        let (view, seq, created) = if let Some(pin) = &self.pin {
+        // The creation reply identifies the command pane even if another
+        // client splits the new tab before we read back the session.
+        let command = |session: &str, window: &Value| {
+            if !self.keep_output {
+                return None;
+            }
+            let [pane] = window["block_ids"].as_array()?.as_slice() else { return None };
+            let pane = pane.as_str().filter(|id| !id.is_empty())?;
+            Some(BlockKey { host_key: host.to_owned(), session_id: session.to_owned(), block_id: pane.to_owned() })
+        };
+        let (view, seq, created, keep) = if let Some(pin) = &self.pin {
             let reply = ctrl.session_new_window(&pin.session, label, self.options.take()).await.map_err(|e| e.to_string())?;
             let tab = reply.payload["window_id"].as_str().ok_or("The server did not identify the new tab.")?;
             let current = ctrl.session_view(&pin.session).await.map_err(|e| format!("Created the tab but could not refresh the session. {e}"))?;
-            (current.payload, current.seq, tab.to_owned())
+            (current.payload, current.seq, tab.to_owned(), command(&pin.session, &reply.payload))
         } else {
             let reply = ctrl.session_create(label, self.options.take()).await.map_err(|e| e.to_string())?;
             let sid = reply.payload["session_id"].as_str().ok_or("The server did not identify the new session.")?;
@@ -772,12 +828,26 @@ impl Creation {
                 .or_else(|| (view.windows.len() == 1).then(|| view.windows[0].window_id.as_str()))
                 .ok_or("The server did not identify the first tab.")?;
             let created = tab.to_owned();
-            (view, attached.seq, created)
+            (view, attached.seq, created, command(sid, &reply.payload["initial_windows"][0]))
         };
         if created.is_empty() || !view.windows.iter().any(|w| w.window_id == created) {
             return Err("The new tab closed before it could be shown.".into());
         }
         hub.ingest_session(host, ctrl, ep, view.clone(), seq, &[]).await;
+        // CloseEnded runs on this same queue. A short command can finish
+        // before the workspace has painted the new tab even once.
+        if let Some(key) = keep
+            && key.session_id == view.session_id
+            && view.find_block(&key.block_id).is_some_and(|(w, _, _)| w.window_id == created)
+        {
+            let mut state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(server) = state.hosts.get(host)
+                && server.control.as_ref().is_some_and(|active| active.same_connection(ctrl))
+                && server.sessions.get(&key.session_id).map_or(self.pin.is_none(), |now| now.find_block(&key.block_id).is_some())
+            {
+                state.retained_commands.insert(key, ctrl.clone());
+            }
+        }
         let mut chosen = view;
         chosen.active_window_id = Some(created);
         Ok(chosen)
@@ -889,6 +959,68 @@ mod move_tests {
     }
 
     #[test]
+    fn divider_commands_use_the_current_ratio_and_refuse_reused_splits_or_lost_focus() {
+        let hub = RexHub::test_offline(|_| {});
+        for case in ["resize", "balance", "reused", "focus"] {
+            hub.rt.block_on(async {
+                let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                let view: SessionView = serde_json::from_value(json!({"session_id":"s","revision":4,"active_window_id":"t",
+                    "windows":[{"window_id":"t","focused_block_id":"a","layers":[{"kind":"tiled","layer_id":"l",
+                    "blocks":[{"block_id":"a"},{"block_id":"b"}],"layout":{"split":{"split_id":"group",
+                    "direction":"horizontal","ratio":0.5,"before":{"block_id":"a"},"after":{"block_id":"b"}}}}]}]}))
+                .unwrap();
+                let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+                let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), view.clone())]));
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+                let edit = if case == "balance" { Edit::Balance } else { Edit::Resize { direction: "left".into(), percent: 5. } };
+                let answer = hub.workspace_edit("lab", &view, edit, None);
+                let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+                let endpoint = RexEndpoint::Unix(PathBuf::new());
+                let mut latest = json!(view);
+                latest["revision"] = json!(5);
+                let tab = &mut latest["windows"][0];
+                tab["layers"][0]["layout"]["split"]["ratio"] = json!(0.7);
+                if case == "reused" {
+                    tab["layers"][0]["blocks"][1]["block_id"] = json!("new");
+                    tab["layers"][0]["layout"]["split"]["after"]["block_id"] = json!("new");
+                } else if case == "focus" {
+                    tab["focused_block_id"] = json!("b");
+                }
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    let worker = job.run(&hub.inner, "lab", &ctrl, &endpoint);
+                    tokio::pin!(worker);
+                    let (read, reply) = tokio::select! {
+                        _ = &mut worker => panic!("Skipped the current divider"),
+                        Some(rpc) = wire.recv() => rpc,
+                    };
+                    assert_eq!(read["method"], "session.view");
+                    reply.send(latest).unwrap();
+                    tokio::select! {
+                        _ = &mut worker => {
+                            assert!(matches!(case, "reused" | "focus"), "Skipped {case}");
+                            assert!(answer.await.is_err());
+                        }
+                        Some((call, _)) = wire.recv() => {
+                            assert_eq!(call["method"], "session.resize_pane");
+                            assert!(matches!(case, "resize" | "balance"), "Retargeted {case}");
+                            let p = &call["payload"];
+                            assert_eq!(p["before_block_id"], "a");
+                            assert_eq!(p["after_block_id"], "b");
+                            let ratio = p["ratio"].as_f64().unwrap();
+                            let expected = if case == "resize" { 0.65 } else { 0.5 };
+                            assert!((ratio - expected).abs() < 1e-9, "{case} sent {ratio}, expected {expected}");
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+            });
+        }
+    }
+
+    #[test]
     fn queued_moves_refuse_a_changed_group_or_a_relocated_anchor_before_moving_anything() {
         let hub = RexHub::test_offline(|_| {});
         for change in ["extra pane", "new child", "moved anchor", "other destination"] {
@@ -964,6 +1096,77 @@ mod move_tests {
     }
 
     #[test]
+    fn balancing_rechecks_the_remaining_dividers_after_each_accepted_change() {
+        let hub = RexHub::test_offline(|_| {});
+        for case in ["steady", "balanced", "reused", "changed", "older"] {
+            hub.rt.block_on(async {
+                let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                let view: SessionView = serde_json::from_value(json!({
+                    "session_id":"s","revision":4,"active_window_id":"t",
+                    "windows":[{"window_id":"t","focused_block_id":"a","layers":[{"kind":"tiled","layer_id":"l",
+                    "blocks":[{"block_id":"a"},{"block_id":"b"},{"block_id":"c"}],
+                    "layout":{"split":{"split_id":"outer","direction":"horizontal","ratio":0.25,"after":{"block_id":"c"},
+                    "before":{"split":{"split_id":"inner","direction":"horizontal","ratio":0.25,"before":{"block_id":"a"},"after":{"block_id":"b"}}}}}}]}]
+                }))
+                .unwrap();
+                let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+                let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), view.clone())]));
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+                let _answer = hub.workspace_edit("lab", &view, Edit::Balance, None);
+                let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+                let edits = job.divider_edits(&view).unwrap();
+                assert_eq!(edits, [("inner".into(), 0.5), ("outer".into(), 2. / 3.)]);
+
+                let mut changed = json!(view);
+                changed["revision"] = if case == "older" { json!(4) } else { json!(6) };
+                let layer = &mut changed["windows"][0]["layers"][0];
+                layer["layout"]["split"]["before"]["split"]["ratio"] = if case == "changed" { json!(0.61) } else { json!(0.5) };
+                if case == "balanced" {
+                    layer["layout"]["split"]["ratio"] = json!(2. / 3.);
+                }
+                if case == "reused" {
+                    layer["blocks"][2]["block_id"] = json!("d");
+                    layer["layout"]["split"]["after"]["block_id"] = json!("d");
+                }
+                let result = tokio::time::timeout(Duration::from_secs(3), async {
+                    let server = async {
+                        let (first, reply) = wire.recv().await.unwrap();
+                        assert_eq!(first["method"], "session.resize_pane");
+                        assert_eq!(first["payload"]["before_block_id"], "a");
+                        assert_eq!(first["payload"]["after_block_id"], "b");
+                        assert_eq!(first["payload"]["ratio"], 0.5);
+                        reply.send(json!({"revision":5})).unwrap();
+                        let (read, reply) = wire.recv().await.unwrap();
+                        assert_eq!(read["method"], "session.view");
+                        reply.send(changed).unwrap();
+                        if case == "steady" {
+                            let (next, reply) = wire.recv().await.unwrap();
+                            assert_eq!(next["method"], "session.resize_pane");
+                            assert_eq!(next["payload"]["before_block_id"], "a");
+                            assert_eq!(next["payload"]["after_block_id"], "c");
+                            assert!((next["payload"]["ratio"].as_f64().unwrap() - 2. / 3.).abs() < 1e-9);
+                            reply.send(json!({"revision":7})).unwrap();
+                        }
+                    };
+                    tokio::join!(job.adjust_dividers(&ctrl, view, edits), server).0
+                })
+                .await
+                .unwrap();
+                match case {
+                    "steady" => assert_eq!(result.unwrap()["revision"], 7),
+                    "balanced" => assert_eq!(result.unwrap()["revision"], 5),
+                    "older" => assert!(result.unwrap_err().contains("confirmed")),
+                    "reused" => assert!(result.unwrap_err().contains("layout changed")),
+                    _ => assert!(result.unwrap_err().contains("moved again")),
+                }
+                assert!(wire.try_recv().is_err());
+            });
+        }
+    }
+
+    #[test]
     fn new_tab_worker_removes_only_the_verified_exited_anchor() {
         let hub = RexHub::test_offline(|_| {});
         for revision in [31, 75] {
@@ -972,7 +1175,8 @@ mod move_tests {
                     let (ctrl, mut wire) = hub.test_requests_at(Some(revision)).await;
                     let view = serde_json::from_value(json!({"session_id":"s","revision":1,"active_window_id":"old","windows":[tab("old", &["shell"])]})).unwrap();
                     let (reply, _keep) = tokio::sync::oneshot::channel();
-                    let request = Request { pin: Pin::new(&view), connection: ctrl.clone(), edit: Edit::MoveToNewTab, transfer: Box::default(), options: None, remote: None, permit: None, reply };
+                    let request =
+                        Request { pin: Pin::new(&view), connection: ctrl.clone(), edit: Edit::MoveToNewTab, transfer: Box::default(), site: None, options: None, remote: None, permit: None, reply };
                     let mut moved = false;
                     let mut closed = false;
                     let mut focused = false;

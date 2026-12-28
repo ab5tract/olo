@@ -13,7 +13,7 @@ enum Part {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Site {
+pub(crate) struct Site {
     tab: String,
     layer: String,
     pane: String,
@@ -21,7 +21,7 @@ struct Site {
 }
 
 impl Site {
-    fn read(view: &SessionView, id: &str) -> Option<Self> {
+    pub(crate) fn read(view: &SessionView, id: &str) -> Option<Self> {
         fn visit(layer: &LayerView, node: &LayoutNode, parts: &mut Vec<Part>) -> Option<()> {
             match (&node.split, node.block_id.as_deref()) {
                 (Some(s), None) if !s.split_id.is_empty() && s.direction != SplitDirection::Other => {
@@ -57,7 +57,7 @@ impl Site {
         Some(Self { tab: tab.window_id.clone(), layer: layer.layer_id.clone(), pane: id.into(), structure })
     }
 
-    fn current(&self, view: &SessionView) -> bool {
+    pub(crate) fn current(&self, view: &SessionView) -> bool {
         Self::read(view, &self.pane).as_ref() == Some(self)
     }
 }

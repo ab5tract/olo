@@ -1446,6 +1446,11 @@ struct EndedTab {
 
 impl EndedTab {
     fn eligible(state: &HubState, key: &BlockKey) -> bool {
+        if let Some(origin) = state.retained_commands.get(key)
+            && state.hosts.get(&key.host_key).and_then(|h| h.control.as_ref()).is_some_and(|current| current.same_connection(origin))
+        {
+            return false;
+        }
         !state.is_pane_visible(key) && state.subagent_for_block(key).is_none_or(|entry| entry.tab) && state.blocks.get(key).is_some_and(|b| b.lock().unwrap_or_else(|e| e.into_inner()).has_ended())
     }
 
@@ -3010,6 +3015,9 @@ pub struct HubState {
     /// Active front pane per focused Rex workspace window (so held notices are
     /// discarded if the user views the pane during the ownership hold).
     visible_panes: HashMap<crate::ui::WinId, BlockKey>,
+    /// A command opened by an OTalk intent keeps its output until the
+    /// pane closes. Forget it with the other panes on disconnect.
+    retained_commands: HashMap<BlockKey, ControlClient>,
     /// Candidate notices for newly seen panes (or panes on a host awaiting its
     /// initial follower snapshot) whose subagent ownership is unresolved.
     /// Stored as a per-pane list so an inline APC or bridge notice never
@@ -3410,6 +3418,7 @@ impl HubState {
             host_screens: HashMap::new(),
             quick_look_cache: HashMap::new(),
             visible_panes: HashMap::new(),
+            retained_commands: HashMap::new(),
             held_pane_notices: HashMap::new(),
             held_notice_seq: 0,
             test_now: None,
@@ -3683,6 +3692,7 @@ impl HubState {
     }
 
     fn retain_blocks(&mut self, keep: impl Fn(&BlockKey) -> bool) {
+        self.retained_commands.retain(|key, _| keep(key));
         self.held_pane_notices.retain(|k, list| {
             if keep(k) {
                 true
@@ -5112,6 +5122,7 @@ impl RexHub {
             host_screens: HashMap::new(),
             quick_look_cache: HashMap::new(),
             visible_panes: HashMap::new(),
+            retained_commands: HashMap::new(),
             held_pane_notices: HashMap::new(),
             held_notice_seq: 0,
             #[cfg(test)]
@@ -16409,6 +16420,74 @@ mod tests {
             }
         }
         (hub, in_rx)
+    }
+
+    #[test]
+    fn a_command_that_exits_before_first_paint_survives_leaving_and_returning_to_its_tab() {
+        let (hub, _claims) = a_tab_held_by_another(None);
+        let key = |id: &str| BlockKey { host_key: "dev-box".into(), session_id: "s1".into(), block_id: id.into() };
+        let (tx, mut ops) = tokio::sync::mpsc::unbounded_channel();
+        hub.rt.block_on(async {
+            let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+            let endpoint = RexEndpoint::Unix(PathBuf::new());
+            let before = {
+                let mut state = hub.state.lock().unwrap();
+                let host = state.hosts.get_mut("dev-box").unwrap();
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                host.sessions["s1"].clone()
+            };
+            let answer = hub.automation_create("dev-box", &ctrl, Some(&before), None, None, Some("echo result".into()));
+            let HostWindowOp::Create(job) = ops.try_recv().unwrap() else { panic!() };
+            let server = async {
+                let (create, reply) = wire.recv().await.unwrap();
+                assert_eq!(create["method"], "session.new_window");
+                assert_eq!(create["payload"]["layout"]["block"]["options"]["exit"]["on_completion"], false);
+                reply.send(json!({"window_id":"result","block_ids":["b-3"]})).unwrap();
+                let (read, reply) = wire.recv().await.unwrap();
+                assert_eq!(read["method"], "session.view");
+                let mut live = before.clone();
+                live.revision += 1;
+                live.active_window_id = Some("result".into());
+                live.windows.push(
+                    serde_json::from_value(json!({"window_id":"result","focused_block_id":"b-3",
+                    "layers":[{"kind":"tiled","layer_id":"result","blocks":[{"block_id":"b-3"}]}]}))
+                    .unwrap(),
+                );
+                // A newer view and the exit both beat the RPC reply. The
+                // user went back to the shell before the first paint.
+                let mut latest = live.clone();
+                latest.revision += 1;
+                latest.active_window_id = before.active_window_id.clone();
+                {
+                    let mut state = hub.state.lock().unwrap();
+                    state.hosts.get_mut("dev-box").unwrap().sessions.insert("s1".into(), latest);
+                    state.blocks[&key("b-3")].lock().unwrap().ended = true;
+                }
+                hub.inner.close_tab_if_ended(&key("b-3"));
+                reply.send(json!(live)).unwrap();
+            };
+            tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(job.run(&hub.inner, "dev-box", &ctrl, &endpoint), server);
+            })
+            .await
+            .unwrap();
+            assert_eq!(answer.await.unwrap().active_window_id.as_deref(), Some("result"));
+            let HostWindowOp::CloseEnded(cleanup) = ops.try_recv().unwrap() else { panic!() };
+            tokio::select! {
+                request = wire.recv() => panic!("unexpected cleanup of the command tab: {}", request.unwrap().0["method"]),
+                _ = cleanup.run(&hub.inner, "dev-box", &ctrl, &endpoint) => {}
+            }
+            let win = crate::ui::WinId(1);
+            for id in ["b-3", "b-1", "b-3", "b-1"] {
+                hub.set_window_front_pane(win, Some(key(id)));
+            }
+            assert!(ops.try_recv().is_err(), "Leaving the tab should retain its output");
+            let (replacement, _peer) = hub.test_requests_at(Some(31)).await;
+            hub.state.lock().unwrap().hosts.get_mut("dev-box").unwrap().control = Some(replacement);
+            hub.inner.close_tab_if_ended(&key("b-3"));
+            assert!(matches!(ops.try_recv(), Ok(HostWindowOp::CloseEnded(_))), "A replacement connection cannot inherit the exception");
+        });
     }
 
     /// A move creates a temporary tab with an already exited anchor.

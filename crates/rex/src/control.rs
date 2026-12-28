@@ -882,6 +882,20 @@ impl ControlClient {
             .filter_map(|l| l.layout.as_ref())
             .find_map(|layout| layout.find_split(split_id))
             .ok_or_else(|| RexError::Protocol(format!("session.resize_pane: split {split_id} is no longer in the session")))?;
+        self.resize_split(session_id, split, ratio).await
+    }
+
+    /// Apply a ratio calculated from this numbered view to the same
+    /// divider in the pane’s layer, without resolving it a second time.
+    pub async fn session_resize_in_view(&self, view: &SessionView, pane: &str, split_id: &str, ratio: f64) -> Result<RpcResult<Value>, RexError> {
+        let split = view
+            .find_block(pane)
+            .and_then(|(_, layer, _)| layer.layout.as_ref()?.find_split(split_id))
+            .ok_or_else(|| RexError::Protocol("session.resize_pane: divider missing from this pane’s layer".into()))?;
+        self.resize_split(&view.session_id, split, ratio).await
+    }
+
+    async fn resize_split(&self, session_id: &str, split: &crate::SplitNode, ratio: f64) -> Result<RpcResult<Value>, RexError> {
         let before = split.before.first_block_id();
         let after = split.after.first_block_id();
         let (Some(before), Some(after)) = (before, after) else {

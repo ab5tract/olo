@@ -6,7 +6,7 @@ use olo_rex_client::{BlockInfo, LayerKind, LayerState, LayerView, LayoutNode, Wi
 pub(crate) static HOST_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 mod arrange;
-pub(crate) use arrange::Arrangement;
+pub(crate) use arrange::{Arrangement, Site};
 mod close;
 mod layout;
 pub(crate) use close::{Close, Closing};
