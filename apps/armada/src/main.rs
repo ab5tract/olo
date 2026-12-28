@@ -12292,6 +12292,7 @@ mod tree_rows {
     fn a_window_over_settings_it_cant_read_saves_nothing_until_started_fresh() {
         use crate::projects::test_host::{alert_buttons, alert_says, press_key};
         use std::os::unix::fs::PermissionsExt as _;
+        let Some(csd) = crate::projects::test_host::both_desktops("tree_rows::a_window_over_settings_it_cant_read_saves_nothing_until_started_fresh") else { return };
         let _lint = olo_kit::lint::Lint::new();
         let files = AppFiles::of_a_test();
         let hosts = files.hosts.clone();
@@ -12350,6 +12351,18 @@ mod tree_rows {
             buttons
         };
         let names = |buttons: Vec<olo_kit_base::commands::UiNode>| buttons.into_iter().filter_map(|n| n.name).collect::<Vec<_>>();
+        // The menu titles sit between the bar's two bevels. Their center
+        // locates the bar even when the window draws a title above it.
+        let bar = |nodes: &[olo_kit_base::commands::UiNode]| {
+            let titles = nodes.iter().filter(|n| n.role == "MenuBarItem" && !n.offscreen);
+            let first = titles.clone().next().expect("the menu bar has titles");
+            let top = first.y + (first.height - olo_kit::menu::BAR_HEIGHT) / 2.0;
+            let expected = if csd { CSD_BAR_HEIGHT } else { 0.0 };
+            assert!((top - expected).abs() <= 0.5, "menu top {top}, expected {expected}");
+            let end = titles.map(|n| n.x + n.width).fold(0.0f32, f32::max);
+            assert!(end > 0.0, "no menu bar's titles");
+            (top, top + olo_kit::menu::BAR_HEIGHT, end)
+        };
         // (Whole under the menu bar in a tall window, wide and a vertical third; in a short one,
         // in the menu bar's line right of its titles, the pages' room their own: a horizontal
         // half and a quarter; in one so narrow too that its bar folds its titles, the row
@@ -12370,20 +12383,19 @@ mod tree_rows {
                 let alert = said(&window).unwrap_or_else(|| panic!("no notice at {width}×{height}, {scale}×"));
                 let nodes = olo_kit::lint::nodes(&window);
                 let (in_line, kept) = form(&window, width, height);
+                let (top, bottom, titles_end) = bar(&nodes);
                 if height < crate::settings_notice::ROW_UNDER && width >= 560.0 {
                     // (In the bar's line, right of its last title: where the kit's bar puts its
                     // titles, as `settings_notice::titles_end` has them. Fault: a row under the
                     // bar left a horizontal third's pages less room than they fit in.)
-                    let titles_end = nodes.iter().filter(|n| n.role == "MenuBarItem").map(|n| n.x + n.width).fold(0.0f32, f32::max);
-                    assert!(titles_end > 0.0, "no menu bar's titles");
-                    let placed = alert.y >= 0.0 && alert.y + alert.height <= olo_kit::menu::BAR_HEIGHT + 0.5 && alert.x > titles_end && alert.x + alert.width <= width + 0.5;
+                    let placed = alert.y >= top && alert.y + alert.height <= bottom + 0.5 && alert.x > titles_end && alert.x + alert.width <= width + 0.5;
                     assert!(placed, "{width}×{height}, {scale}×: at {},{} {}×{}, not in the bar's line right of its titles (to {titles_end})", alert.x, alert.y, alert.width, alert.height);
                     assert!(in_line, "{width}×{height}: room taken from the pages");
                 } else {
                     // (Under the bar, its card filling the room kept for it, to the device pixel:
                     // what is under it is laid out in the window less that room, neither
                     // overlapped nor apart.)
-                    assert!(!in_line && alert.y >= olo_kit::menu::BAR_HEIGHT - 0.5, "{width}×{height}, {scale}×: not under the bar");
+                    assert!(!in_line && alert.y >= bottom - 0.5, "{width}×{height}, {scale}×: not under the bar");
                     let pad = if height < crate::settings_notice::ROW_UNDER { m::TIGHT } else { m::SPACING };
                     assert!((alert.height + pad - kept).abs() * scale < 1.0, "{width}×{height}, {scale}×: its card is {} tall in {kept} kept", alert.height + pad);
                 }
@@ -12397,9 +12409,11 @@ mod tree_rows {
         // whole below the bar, Start Fresh… there; its Close puts it away.)
         at(560.0, 400.0, 1.0);
         assert!(buttons_of(&window, title, 0.0).is_empty(), "a button in a line without room for it");
-        let show = olo_kit::lint::nodes(&window).into_iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(title)).expect("the title shows the whole");
+        let nodes = olo_kit::lint::nodes(&window);
+        let (_, bottom, _) = bar(&nodes);
+        let show = nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(title)).expect("the title shows the whole");
         click(show.x + show.width / 2.0, show.y + show.height / 2.0);
-        let below = olo_kit::menu::BAR_HEIGHT - 0.5;
+        let below = bottom - 0.5;
         assert_eq!(names(buttons_of(&window, title, below)), ["Close", "Start Fresh…"]);
         let close = buttons_of(&window, title, below).into_iter().next().unwrap();
         click(close.x + close.width / 2.0, close.y + close.height / 2.0);

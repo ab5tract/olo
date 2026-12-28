@@ -353,6 +353,34 @@ pub(crate) mod test_host {
         false
     }
 
+    /// Run the case once with compositor decorations and once where Armada
+    /// draws its own title bar. Each child has its own desktop name.
+    pub(crate) fn both_desktops(test: &str) -> Option<bool> {
+        for desktop in ["KDE", "GNOME"] {
+            if alone_with("en", test, |child| {
+                child.env_remove("OLO_SOCKET").env_remove("OLO_ARMADA_CSD").env("XDG_CURRENT_DESKTOP", desktop);
+            }) {
+                let csd = cfg!(target_os = "linux") && std::env::var("XDG_CURRENT_DESKTOP").as_deref() == Ok("GNOME");
+                assert_eq!(crate::is_standalone_csd_env(), csd);
+                return Some(csd);
+            }
+        }
+        None
+    }
+
+    /// Check the title bar's close button separately from the dialog's actions.
+    #[track_caller]
+    pub(crate) fn dialog_buttons<V: View>(window: &WindowHandle<V>, csd: bool) -> Vec<String> {
+        let nodes = olo_kit::lint::drawn(window, |cx| olo_kit::agent::tree(cx).nodes);
+        let mut buttons = nodes.into_iter().filter(|n| n.role == "Button");
+        if csd {
+            let close = buttons.next().expect("the title bar has a close button");
+            assert_eq!(close.name.as_deref(), Some("×"));
+            assert!(close.enabled && !close.offscreen && close.y >= 0.0 && close.y + close.height <= crate::CSD_BAR_HEIGHT + 0.5);
+        }
+        buttons.map(|n| n.name.expect("a named button")).collect()
+    }
+
     /// Each column's title and width in what is drawn, left to right, in whole points.
     pub(crate) fn columns(nodes: &[olo_kit_base::commands::UiNode]) -> Vec<(String, i32)> {
         nodes.iter().filter(|n| n.role == "ColumnHeader").map(|n| (n.name.clone().unwrap_or_default(), n.width.round() as i32)).collect()
