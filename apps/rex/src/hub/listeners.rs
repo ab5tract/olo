@@ -8,6 +8,9 @@ use olo_rex_client::{
 };
 use std::{collections::HashMap, sync::Arc};
 
+#[cfg(test)]
+mod stop_tests;
+
 pub(super) struct Owned {
     handle: Handle,
     instance: u64,
@@ -231,10 +234,12 @@ impl RexHub {
                     };
                     begin()?;
                     let owned = entry.remove();
-                    owned.handle.stopped()
+                    owned.handle.stop_confirmed()
                 };
                 (self.notify)(HubNotice::StateChanged);
-                tokio::time::timeout(wait, done).await.map_err(|_| pending)?;
+                if !tokio::time::timeout(wait, done).await.map_err(|_| pending)? {
+                    return Err(pending.into());
+                }
             }
         }
         Ok(())

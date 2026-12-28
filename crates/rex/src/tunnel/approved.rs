@@ -9,6 +9,7 @@ use super::*;
 use std::{
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
     time::{Duration, Instant, SystemTime},
 };
 use tokio::net::{UnixListener, UnixStream};
@@ -309,6 +310,12 @@ impl Saved {
     }
 }
 
+#[derive(Default)]
+struct Shutdown {
+    released: AtomicBool,
+    confirmed: AtomicBool,
+}
+
 #[derive(Clone)]
 pub struct Handle {
     session: String,
@@ -317,14 +324,14 @@ pub struct Handle {
     link: tokio::sync::watch::Sender<Link>,
     refs: mpsc::Sender<(ControlClient, String)>,
     active: Arc<AtomicU64>,
-    released: Arc<std::sync::atomic::AtomicBool>,
+    shutdown: Arc<Shutdown>,
     socket: Option<(u32, u64, u64)>,
     timer: Option<Arc<Timer>>,
 }
 
 impl Handle {
     pub fn save(&self) -> Option<Saved> {
-        if self.released.load(Ordering::Acquire) || self.refs.is_closed() {
+        if self.is_released() || self.refs.is_closed() {
             return None;
         }
         let link = self.link.borrow();
@@ -354,6 +361,18 @@ impl Handle {
         let sender = self.refs.clone();
         async move { sender.closed().await }
     }
+
+    /// Waiting must not keep the listener alive. Ending the local relay
+    /// alone does not confirm that Rex closed a remote listening socket.
+    pub fn stop_confirmed(&self) -> impl Future<Output = bool> + Send + 'static {
+        let done = self.stopped();
+        let shutdown = self.shutdown.clone();
+        async move {
+            done.await;
+            shutdown.confirmed.load(Ordering::Acquire)
+        }
+    }
+
     pub fn block(&self) -> &str {
         &self.block
     }
@@ -365,7 +384,7 @@ impl Handle {
     }
 
     pub fn is_released(&self) -> bool {
-        self.released.load(Ordering::Acquire)
+        self.shutdown.released.load(Ordering::Acquire)
     }
 
     /// A later server event revoked ownership. Stop local traffic without
@@ -375,7 +394,7 @@ impl Handle {
         if !link.control.same_connection(control) || seq != 0 && seq <= link.owned_at {
             return false;
         }
-        self.released.store(true, Ordering::Release);
+        self.shutdown.released.store(true, Ordering::Release);
         drop(link);
         self.link.send_modify(|_| {});
         true
@@ -401,7 +420,7 @@ impl Handle {
             }
             return Err(error);
         }
-        if self.released.load(Ordering::Acquire) || self.refs.is_closed() || self.timer.as_ref().is_some_and(|t| t.elapsed(Instant::now())) {
+        if self.is_released() || self.refs.is_closed() || self.timer.as_ref().is_some_and(|t| t.elapsed(Instant::now())) {
             return Err(RexError::Closed("The forward has stopped.".into()));
         }
         let owned_at = control.session_own_block(&self.session, &self.block).await?.seq;
@@ -510,8 +529,8 @@ fn run(request: Request, listener: Option<Listener>, current: Link, session: Str
     let (link, mut links) = tokio::sync::watch::channel(current);
     let (refs, mut incoming) = mpsc::channel::<(ControlClient, String)>(LIMIT);
     let active = Arc::new(AtomicU64::new(0));
-    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let handle = Handle { session: session.clone(), block: block.clone(), request: request.clone(), link, refs, active: active.clone(), released: released.clone(), socket, timer: timer.clone() };
+    let shutdown = Arc::new(Shutdown::default());
+    let handle = Handle { session: session.clone(), block: block.clone(), request: request.clone(), link, refs, active: active.clone(), shutdown: shutdown.clone(), socket, timer: timer.clone() };
     tokio::spawn(async move {
         let mut relays = tokio::task::JoinSet::new();
         let mut current = links.borrow_and_update().clone();
@@ -519,7 +538,7 @@ fn run(request: Request, listener: Option<Listener>, current: Link, session: Str
         let mut expired = false;
         loop {
             // A release before this task first ran is already marked seen by borrow_and_update.
-            if released.load(Ordering::Acquire) {
+            if shutdown.released.load(Ordering::Acquire) {
                 break;
             }
             let deadline = timer.as_ref().and_then(|timer| timer.deadline(!relays.is_empty(), Instant::now()));
@@ -530,7 +549,7 @@ fn run(request: Request, listener: Option<Listener>, current: Link, session: Str
                     break;
                 }
                 result = links.changed() => {
-                    if result.is_err() || released.load(Ordering::Acquire) { break; }
+                    if result.is_err() || shutdown.released.load(Ordering::Acquire) { break; }
                     relays.shutdown().await;
                     active.store(0, Ordering::Relaxed);
                     current = links.borrow_and_update().clone();
@@ -587,14 +606,11 @@ fn run(request: Request, listener: Option<Listener>, current: Link, session: Str
         relays.shutdown().await;
         active.store(0, Ordering::Relaxed);
         let mut confirmed = false;
-        if connected && !released.load(Ordering::Acquire) {
+        if connected && !shutdown.released.load(Ordering::Acquire) {
             let close = current.control.block_close(&session, &block);
-            if expired {
-                confirmed = matches!(tokio::time::timeout(Duration::from_secs(10), close).await, Ok(Ok(_)));
-            } else {
-                let _ = close.await;
-            }
+            confirmed = matches!(tokio::time::timeout(Duration::from_secs(10), close).await, Ok(Ok(_)));
         }
+        shutdown.confirmed.store(confirmed, Ordering::Release);
         if expired && let Some(timer) = timer {
             timer.finish(confirmed);
         }
