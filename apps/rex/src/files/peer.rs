@@ -10,6 +10,9 @@ mod scratch;
 #[path = "relay_test.rs"]
 mod relay;
 
+#[path = "upload_test.rs"]
+mod interrupted;
+
 #[test]
 fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Result {
     let Some(binary) = std::env::var_os("OLO_REX_TEST_BIN").map(PathBuf::from) else {
@@ -40,6 +43,9 @@ fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Re
         }
         if log.contains("Checked interrupted data streams and a fresh drop") {
             println!("Checked interrupted data streams and a fresh drop between private Rex browsers");
+        }
+        if log.contains("Interrupted second uploads before insertion") {
+            println!("Interrupted second uploads before insertion with Stop and connection loss");
         }
         if log.contains("Verified browser drag bytes") {
             println!("Verified browser drag bytes with the private server");
@@ -99,12 +105,13 @@ async fn transfers(hub: &RexHub, root: &Path, binary: PathBuf) -> scratch::Resul
     let b = root.join("second.bin");
     let payload: Vec<_> = (0..131_073).map(|i| (i % 251) as u8).collect();
     fs::write(&a, b"First note\n")?;
-    assert!(pane.insert_files(vec![a.clone(), b.clone()]).await.is_err());
+    assert!(Box::pin(pane.insert_files(vec![a.clone(), b.clone()])).await.is_err());
     assert!(uploaded(&server.dir, "first.txt")?.is_none());
     assert!(!ctrl.terminal_format(&sid, &bid, "text").await?.payload.contains("first.txt"));
 
+    Box::pin(interrupted::exercise(hub, &pane, root)).await?;
     fs::write(&b, &payload)?;
-    pane.insert_files(vec![a.clone(), b.clone()]).await?;
+    Box::pin(pane.insert_files(vec![a.clone(), b.clone()])).await?;
     for source in [a, b] {
         let saved = uploaded(&server.dir, source.file_name().unwrap().to_str().unwrap())?.ok_or("Missing uploaded file")?;
         assert_eq!(fs::read(saved)?, fs::read(source)?);
@@ -113,6 +120,7 @@ async fn transfers(hub: &RexHub, root: &Path, binary: PathBuf) -> scratch::Resul
         let screen = ctrl.terminal_format(&sid, &bid, "text").await?.payload;
         if let (Some(first), Some(second)) = (screen.find("first.txt"), screen.find("second.bin")) {
             assert!(first < second);
+            assert!(!screen.contains("unfinished-"), "the retry inserted part of an earlier batch");
             assert_eq!((screen.matches("first.txt").count(), screen.matches("second.bin").count()), (1, 1));
             break;
         }

@@ -160,6 +160,71 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_account_cannot_record_or_read_paths_in_a_private_profile() {
+        use crate::hub::RexHub;
+        use crate::settings::otalk;
+        use serde_json::json;
+
+        let home = crate::test_dir::new("rex-history-");
+        let name = "hub::files::paths::history::tests::a_missing_account_cannot_record_or_read_paths_in_a_private_profile";
+        if olo_kit::lint::own_program_with(name, |cmd| {
+            cmd.env_clear().env("OLO_HEADLESS", "1");
+            if let Some(path) = std::env::var_os("LD_LIBRARY_PATH") {
+                cmd.env("LD_LIBRARY_PATH", path);
+            }
+            for key in ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME"] {
+                cmd.env(key, home.path());
+            }
+        })
+        .is_some()
+        {
+            return;
+        }
+        let root = home.path().join("profile");
+        let _profile = crate::HostedRex::prepare(&root).unwrap();
+        otalk::update(|model| model.apply("client.setting.terminal.path_browser.recent_paths", &json!({"value":true}))).unwrap();
+        let file = root.join("recent-directories.json");
+        let hub = RexHub::test_offline(|_| {});
+        hub.rt.block_on(async {
+            for account in [None, Some("ann"), Some("bob"), Some(""), Some("ann"), None] {
+                let (ctrl, mut peer) = hub.test_requests().await;
+                let key = super::super::super::tests::install(&hub, ctrl.clone());
+                let reply = async {
+                    let (req, send) = peer.recv().await.unwrap();
+                    assert_eq!(req["method"], "server.whoami");
+                    send.send(json!({"principal":{"kind":"local","transport":"unix","display":"Private"},"account":account})).unwrap();
+                };
+                let (result, _) = tokio::time::timeout(std::time::Duration::from_secs(3), async { tokio::join!(ctrl.call_raw("server.whoami", None), reply) }).await.unwrap();
+                result.unwrap();
+                assert_eq!(ctrl.capabilities().account().as_deref(), account);
+                {
+                    let mut state = hub.state.lock().unwrap();
+                    let host = state.hosts.get_mut("work").unwrap();
+                    host.sessions.get_mut("S").unwrap().windows[0].layers[0].blocks[0].host_id = "same-machine".into();
+                }
+                let pane = hub.file_pane(&key).unwrap();
+                let before = std::fs::read(&file).ok();
+                let prior = pane.recent(Edit::List).await.unwrap();
+                if let Some(id) = account.filter(|id| !id.is_empty()) {
+                    let path = format!("/home/{id}/Reports");
+                    if id == "ann" && before.is_some() {
+                        assert_eq!(prior, [(path.clone(), false)]);
+                    } else {
+                        assert!(prior.is_empty());
+                    }
+                    assert_eq!(pane.recent(Edit::Remember(path.clone(), false)).await.unwrap(), [(path, false)]);
+                } else {
+                    assert!(prior.is_empty());
+                    assert!(pane.recent(Edit::Remember("/private".into(), false)).await.unwrap().is_empty());
+                    assert_eq!(std::fs::read(&file).ok(), before);
+                }
+            }
+        });
+        let visits: Vec<Visit> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(visits.iter().map(|v| v.scope.account.as_str()).collect::<Vec<_>>(), ["ann", "bob"]);
+    }
+
+    #[test]
     fn old_folders_age_from_their_last_write_and_hidden_characters_do_not_reach_the_picker() {
         let saved: Saved = serde_json::from_str(r#"["team","host:ann","/work"]"#).unwrap();
         let mut rows = vec![saved.visit(12).unwrap()];
