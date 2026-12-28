@@ -1675,9 +1675,12 @@ input or give the Jato maintainer a small reproduction and the two
 commands. Leave shared cache entries in place. Confirm the repair on
 the same selection and check that an edit still runs the affected tests.
 
-* Keep the compiler environment stable. Pass a temporary helper path
-  or a language override to the test executable through Cargo’s
-  runner. See [panel-lint](../tools/dev/panel-lint) for the German pass.
+* Keep the compiler environment stable. For a test mode such as a
+  language, use `jato dev test --test-env OLO_LANGUAGE=de` when
+  `jato --help` lists the option. Jato remembers the language with the
+  test result and keeps the compiler inputs unchanged. On older
+  versions use Cargo’s runner to pass the setting to the test.
+  See [panel-lint](../tools/dev/panel-lint) for the German pass.
   Use the same `-j` for builds and tests. Cargo passes that count to
   native build scripts as `NUM_JOBS`.
 * Recent Jato builds ignore inherited shell variables when checking
@@ -11909,9 +11912,9 @@ The lead runs `tools/dev/panel-lint` explicitly when a change affects
 these layouts. It runs `jato dev test` on the libraries, application
 binaries and the kit’s `lint` integration tests. Keep the alias in
 `.cargo/config.toml` in sync when adding another integration test
-target with `ui_lint` cases. The script adds `--nocapture` when you
-choose a language, check catalog entries, collect words or write the
-settings index. Each of those checks needs a live run.
+target with `ui_lint` cases. The script uses `--test-env` for catalog
+and language choices where available. Collecting words or writing
+the settings index always runs live with `--nocapture`.
 The `cargo ui-lint` alias ends with `-- --include-ignored` because
 the default package run skips Preferences' live rendering tests.
 From 2026-11-30 to 2026-12-02 the alias ran them

@@ -87,6 +87,10 @@ esac
             (self.root / name).symlink_to(shutil.which(name))
         tool = self.tools / "panel-lint"
         driver = """#!/bin/sh
+if [ "$1" = --help ]; then
+    echo "${FLAGS:-}"
+    exit 0
+fi
 printf '%s %s %s\\n' "${OLO_LANGUAGE:-en}" "${OLO_LINT_WORDS:-0}" "$*"
 exit "${STATUS:-0}"
 """
@@ -125,6 +129,20 @@ exit "${STATUS:-0}"
             self.assertEqual(commands("--", "--exact", "labels", OLO_LINT_WORDS="1"), [
                 full.replace("en 0 ", "en 1 ") + " --exact labels" + live,
             ])
+            if runner == "jato":
+                german_keyed = german.replace(f"--config {config}", "--test-env OLO_LANGUAGE=de --test-env OLO_LINT_WORDS=1")
+                self.assertEqual(commands(FLAGS="--test-env NAME=VALUE"), [full, german_keyed])
+                self.assertEqual(commands("-j", "3", FLAGS="--test-env NAME=VALUE"), [
+                    main + " -j 3 -- --include-ignored", german_keyed.replace(" -p olo-kit", " -j 3 -p olo-kit"),
+                ])
+                self.assertEqual(commands(OLO_LANGUAGE="fr", FLAGS="--test-env"), [
+                    full.replace("dev test", "dev test --test-env OLO_LANGUAGE=fr"),
+                ])
+                for selection in ("--target=example", "--no-run", "--config=key=true"):
+                    self.assertEqual(commands(selection, OLO_LANGUAGE="fr", FLAGS="--test-env"), [
+                        main.replace("en 0 ", "fr 0 ") + f" {selection} -- --include-ignored" + live,
+                    ])
+                self.assertEqual(commands(OLO_WRITE_SETTINGS="1", FLAGS="--test-env"), [full + live, german_keyed + live])
             self.assertEqual(commands(OLO_WRITE_SETTINGS="1"), [full + live, german + live])
             self.assertEqual(commands(OLO_WORDS_SEEN="list"), [full + live])
             self.assertEqual(commands("--", "--nocapture", OLO_WRITE_SETTINGS=""), [full + " --nocapture"])
