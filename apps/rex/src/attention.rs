@@ -26,6 +26,20 @@ impl Target {
         }
     }
 
+    fn live(&self, state: &crate::hub::HubState, otalk: bool, waiting: bool) -> bool {
+        match self {
+            Self::Host(host) => state.hosts.contains_key(host),
+            Self::Pane(key) => state.blocks.get(key).is_some_and(|pane| {
+                if !otalk {
+                    return true;
+                }
+                let pane = pane.lock().unwrap_or_else(|e| e.into_inner());
+                !pane.muted && (!waiting || pane.agent_activity == crate::agent::AgentActivity::Blocked)
+            }),
+            Self::Session { host_key, session_id } => state.hosts.get(host_key).is_some_and(|h| h.session_summaries.iter().any(|row| &row.session_id == session_id)),
+        }
+    }
+
     fn follow(&mut self, moved: &crate::workspace::Transfer) -> bool {
         if let Self::Pane(key) = self
             && key.host_key == moved.host
@@ -47,9 +61,49 @@ impl Target {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Posted {
+    id: NoteId,
+    waiting: bool,
+}
+
+// The source view may retire the pane before the destination arrives.
+// Keep a click until the worker verifies both sides of the move.
+#[derive(Default)]
+struct Moving {
+    clicks: HashMap<Target, Option<Click>>,
+}
+
+struct Click {
+    token: Option<String>,
+    waiting: bool,
+}
+
+impl Moving {
+    fn activate(&mut self, target: &Target, token: Option<String>, waiting: bool) -> Option<(Target, Option<String>)> {
+        if let Some(click) = self.clicks.get_mut(target) {
+            *click = Some(Click { token, waiting });
+            None
+        } else {
+            Some((target.clone(), token))
+        }
+    }
+
+    fn in_transit(&self, target: &Target, state: &crate::hub::HubState) -> bool {
+        self.clicks.contains_key(target) && matches!(target, Target::Pane(key) if !state.blocks.contains_key(key))
+    }
+
+    fn finish(&mut self, source: &Target, moved: Option<&crate::workspace::Transfer>, current: bool) -> Option<(Target, Option<String>)> {
+        let click = self.clicks.remove(source)??;
+        let mut target = source.clone();
+        (current && target.follow(moved?)).then_some((target, click.token))
+    }
+}
+
 pub struct Attention {
     notifier: Notifier,
-    notes: HashMap<Target, NoteId>,
+    notes: HashMap<Target, Posted>,
+    moving: Moving,
     showing: HashMap<WinId, Target>,
     weak_crypto_seen: HashSet<String>,
     unread_count: u32,
@@ -60,7 +114,14 @@ impl Attention {
         // Each OTalk profile has its own desktop identity. Its unread
         // count must follow the same row as its windows.
         let (name, entry) = if crate::alternate::profile().is_some() { ("Olo Rex Client (otalk)", olo_kit::app_id()) } else { ("Olo Rex Client", "olo-rex") };
-        Self { notifier: Notifier::with_events(name, entry, crate::ui::notification_event), notes: HashMap::new(), showing: HashMap::new(), weak_crypto_seen: HashSet::new(), unread_count: 0 }
+        Self {
+            notifier: Notifier::with_events(name, entry, crate::ui::notification_event),
+            notes: HashMap::new(),
+            moving: Moving::default(),
+            showing: HashMap::new(),
+            weak_crypto_seen: HashSet::new(),
+            unread_count: 0,
+        }
     }
 
     pub(crate) fn preview_sound(&self, name: &str, volume: f32) {
@@ -94,8 +155,8 @@ impl Attention {
                 note.silent = true;
             }
         }
-        let id = self.notifier.show(self.notes.get(&target).copied(), note);
-        self.notes.insert(target, id);
+        let id = self.notifier.show(self.notes.get(&target).map(|posted| posted.id), note);
+        self.notes.insert(target, Posted { id, waiting: activity == Some(crate::agent::AgentActivity::Blocked) });
     }
 
     /// A quiet notification that makes no sound and always shows (e.g. a host
@@ -117,10 +178,19 @@ impl Attention {
         self.notifier.show(None, note);
     }
 
+    pub(crate) fn withdraw(&mut self, pane: BlockKey) {
+        let target = Target::Pane(pane);
+        self.moving.clicks.remove(&target);
+        if let Some(posted) = self.notes.remove(&target) {
+            self.notifier.close(posted.id);
+        }
+    }
+
     pub fn showing(&mut self, window: WinId, front: Target) {
-        self.notes.retain(|target, id| {
+        self.notes.retain(|target, posted| {
             if target.visible_in(&front) {
-                self.notifier.close(*id);
+                self.moving.clicks.remove(target);
+                self.notifier.close(posted.id);
                 false
             } else {
                 true
@@ -133,24 +203,66 @@ impl Attention {
         self.showing.remove(&window);
     }
 
+    pub(crate) fn hold(&mut self, owns: impl Fn(&BlockKey) -> bool) -> Vec<Target> {
+        let mut held = Vec::new();
+        for target in self.notes.keys() {
+            if matches!(target, Target::Pane(key) if owns(key)) && !self.moving.clicks.contains_key(target) {
+                self.moving.clicks.insert(target.clone(), None);
+                held.push(target.clone());
+            }
+        }
+        held
+    }
+
+    pub(crate) fn resolve(
+        &mut self,
+        held: &mut Vec<Target>,
+        control: &olo_rex_client::ControlClient,
+        state: &crate::hub::HubState,
+        moved: Option<&crate::workspace::Transfer>,
+    ) -> Option<(Target, Option<String>)> {
+        let mut activate = None;
+        for source in held.drain(..) {
+            let Target::Pane(key) = &source else { continue };
+            let current = state.hosts.get(&key.host_key).and_then(|h| h.control.as_ref()).is_some_and(|c| c.same_connection(control));
+            let mut target = source.clone();
+            if let Some(moved) = moved {
+                target.follow(moved);
+            }
+            let Some(click) = self.moving.clicks.get(&source) else { continue };
+            let waiting = click.as_ref().map_or_else(|| self.notes.get(&source).is_some_and(|n| n.waiting), |c| c.waiting);
+            let live = current && target.live(state, true, waiting);
+            if let Some(click) = self.moving.finish(&source, moved, live) {
+                activate = Some(click);
+            }
+            if !live && let Some(posted) = self.notes.remove(&source) {
+                self.notifier.close(posted.id);
+            }
+        }
+        activate
+    }
+
     /// A click on a notification that predates a move still opens that pane.
     pub(crate) fn transferred(&mut self, moved: &crate::workspace::Transfer) {
         for target in self.showing.values_mut() {
             target.follow(moved);
         }
         let mut changed = Vec::new();
-        self.notes.retain(|target, id| {
+        self.notes.retain(|target, posted| {
             let mut next = target.clone();
             if next.follow(moved) {
-                changed.push((next, *id));
+                changed.push((next, *posted));
                 false
             } else {
                 true
             }
         });
-        for (target, id) in changed {
-            if let Some(old) = self.notes.insert(target, id) {
-                self.notifier.close(old);
+        for (target, posted) in changed {
+            if crate::alternate::profile().is_some() && (self.notes.contains_key(&target) || self.showing.values().any(|front| target.visible_in(front))) {
+                // A newer report or a visit at the destination wins.
+                self.notifier.close(posted.id);
+            } else if let Some(old) = self.notes.insert(target, posted) {
+                self.notifier.close(old.id);
             }
         }
     }
@@ -166,12 +278,14 @@ impl Attention {
         !self.notes.is_empty()
     }
 
-    pub fn prune(&mut self, live: impl Fn(&Target) -> bool) {
-        self.notes.retain(|target, id| {
-            if live(target) {
+    pub(crate) fn prune(&mut self, state: &crate::hub::HubState) {
+        let otalk = crate::alternate::profile().is_some();
+        self.notes.retain(|target, posted| {
+            if target.live(state, otalk, posted.waiting) || self.moving.in_transit(target, state) {
                 true
             } else {
-                self.notifier.close(*id);
+                self.moving.clicks.remove(target);
+                self.notifier.close(posted.id);
                 false
             }
         });
@@ -183,9 +297,12 @@ impl Attention {
                 let _ = olo_xdg::open::spawn_app(&["olo-doctor".into(), "--pqc-wizard".into()], "olo.doctor");
                 None
             }
-            NoteEvent::Action { id, key, token } if key == "default" => self.notes.iter().find(|(_, v)| **v == id).map(|(target, _)| (target.clone(), token)),
+            NoteEvent::Action { id, key, token } if key == "default" => {
+                let (target, posted) = self.notes.iter().find(|(_, posted)| posted.id == id)?;
+                self.moving.activate(target, token, posted.waiting)
+            }
             NoteEvent::Closed { id } => {
-                self.notes.retain(|_, v| *v != id);
+                self.notes.retain(|_, posted| posted.id != id);
                 None
             }
             _ => None,
@@ -196,6 +313,57 @@ impl Attention {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_approval_expires_on_answer_but_a_terminal_notice_does_not() {
+        use crate::{
+            agent::AgentActivity,
+            hub::{BlockRuntime, HubState},
+            workspace::{Tab, Transfer},
+        };
+        use olo_rex_vt::TerminalTheme;
+        use olo_sync::Mutex;
+        use std::sync::Arc;
+
+        let key = BlockKey { host_key: "local".into(), session_id: "after".into(), block_id: "task".into() };
+        let moved = Transfer { host: "local".into(), from: "before".into(), to: "after".into(), tabs: vec![Tab { id: "build".into(), blocks: HashSet::from(["task".into()]) }] };
+        let mut target = Target::Pane(BlockKey { session_id: "before".into(), ..key.clone() });
+        assert!(target.follow(&moved));
+        assert_eq!(target, Target::Pane(key.clone()));
+        assert!(!target.follow(&moved));
+        let mut state = HubState::test_empty();
+        let pane = Arc::new(Mutex::new(BlockRuntime::new(40, 12, &TerminalTheme::default())));
+        state.blocks.insert(key.clone(), pane.clone());
+        pane.lock().unwrap().agent_activity = AgentActivity::Blocked;
+        assert!(target.live(&state, true, true));
+        pane.lock().unwrap().agent_activity = AgentActivity::Working;
+        assert!(!target.live(&state, true, true));
+        assert!(target.live(&state, true, false));
+        pane.lock().unwrap().muted = true;
+        assert!(!target.live(&state, true, false));
+        assert!(target.live(&state, false, true));
+        state.blocks.remove(&key);
+        assert!(!target.live(&state, false, false));
+    }
+
+    #[test]
+    fn only_a_confirmed_move_can_redirect_a_click_during_the_gap_between_views() {
+        use crate::workspace::{Tab, Transfer};
+        let pane = |session: &str| Target::Pane(BlockKey { host_key: "host".into(), session_id: session.into(), block_id: "build".into() });
+        let moved = Transfer { host: "host".into(), from: "old".into(), to: "new".into(), tabs: vec![Tab { id: "job".into(), blocks: HashSet::from(["build".into()]) }] };
+        let source = pane("old");
+        let mut pending = Moving::default();
+        let state = crate::hub::HubState::test_empty();
+        for (confirmed, current) in [(true, true), (false, true), (true, false)] {
+            pending.clicks.insert(source.clone(), None);
+            assert!(pending.in_transit(&source, &state));
+            assert_eq!(pending.activate(&pane("other"), None, false), Some((pane("other"), None)));
+            assert!(pending.activate(&source, Some("focus".into()), false).is_none());
+            assert_eq!(pending.finish(&source, confirmed.then_some(&moved), current), (confirmed && current).then(|| (pane("new"), Some("focus".into()))));
+            assert!(!pending.in_transit(&source, &state));
+            assert!(pending.finish(&source, Some(&moved), true).is_none());
+        }
+    }
 
     #[test]
     fn visibility_uses_the_notifications_own_scope() {

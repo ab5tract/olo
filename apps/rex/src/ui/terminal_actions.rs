@@ -78,7 +78,7 @@ impl RexWindow {
         let Some(control) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(&key.host_key).and_then(|h| h.control.clone()) else {
             return ProviderRun::refused("The Rex server disconnected.");
         };
-        let Some((block, local)) = self.paste_target(&key, &control) else { return ProviderRun::refused("Select a terminal first.") };
+        let Some((block, local, route)) = self.paste_target(&key, &control) else { return ProviderRun::refused("Select a terminal first.") };
         let pane = hub.file_pane(&key).and_then(|pane| pane.for_command(false));
         let (terminal, mode) = {
             let g = block.lock().unwrap_or_else(|e| e.into_inner());
@@ -97,7 +97,7 @@ impl RexWindow {
             }
             None => (None, ProviderRun::done(Value::Null)),
         };
-        let target = PasteTarget { key, control, block: Arc::downgrade(&block), mode, pending };
+        let target = PasteTarget { key, control, block: Arc::downgrade(&block), route, mode, pending };
         let send = cx.messenger();
         let image = send.clone();
         let send_text = move |target: PasteTarget, text: String| {
@@ -111,44 +111,38 @@ impl RexWindow {
                 });
             }
         };
-        olo_kit::clipboard::paste_item(move |item| {
-            if let Some(text) = item.and_then(|i| i.text()).filter(|s| !s.is_empty()) {
-                send_text(target, text);
-                return;
-            }
-            olo_kit::clipboard::paste_as(vec!["x-special/gnome-copied-files".into(), "text/uri-list".into(), "image/png".into(), "image/".into()], move |got| {
-                if let Some((mime, bytes)) = got {
-                    if let Some((paths, _)) = olo_kit_base::clipboard::copied_files(&mime, &bytes) {
-                        let joined = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
-                        if !joined.is_empty() {
-                            send_text(target, joined);
-                            return;
-                        }
-                    }
-                    if mime.starts_with("image/") {
-                        match pane {
-                            Ok(pane) => {
-                                image.send(WinMsg::PasteImage(target, pane, mime, bytes));
-                            }
-                            Err(reason) => target.refuse(reason),
-                        }
-                        return;
-                    }
+        read_paste(move |content| match content {
+            Some(Paste::Text(text)) => send_text(target, text),
+            Some(Paste::Picture(mime, bytes)) => match pane {
+                Ok(pane) => {
+                    image.send(WinMsg::PasteImage(target, pane, mime, bytes));
                 }
-                target.refuse("The clipboard has no text, file paths or picture.");
-            });
+                Err(reason) => target.refuse(reason),
+            },
+            Some(Paste::TooLarge) => {
+                let reason = olo_kit::words::tr("The clipboard item is too large to paste.");
+                if target.pending.is_some() {
+                    target.refuse(reason);
+                } else if target.route.shown(&target.key) {
+                    Feedback::start(target.route.window).say(reason);
+                }
+            }
+            None => target.refuse("The clipboard has no text, file paths or picture."),
         });
         result
     }
 
-    pub(super) fn paste_image(&mut self, target: PasteTarget, pane: crate::hub::files::Pane, mime: String, bytes: Vec<u8>) {
+    pub(super) fn paste_image(&mut self, mut target: PasteTarget, pane: crate::hub::files::Pane, mime: String, bytes: Vec<u8>) {
         if !target.current(self) || pane.check().is_err() {
             target.refuse("The terminal changed before the picture arrived.");
             return;
         }
-        if let Some(pending) = target.pending {
+        let pending = target.pending.take();
+        let pane = if crate::alternate::profile().is_some() { pane.for_picture(target) } else { pane };
+        if let Some(pending) = pending {
             pending.complete(ProviderRun::pending(async move {
                 pane.permit.waiting()?;
+                pane.check()?;
                 let path = tokio::task::spawn_blocking(move || pasted_image_file(&mime, &bytes)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
                 pane.permit.waiting()?;
                 pane.check()?;
@@ -165,6 +159,10 @@ impl RexWindow {
     }
 
     pub(super) fn review_paste(&mut self, target: PasteTarget, text: String, cx: &mut olo_kit::Cx<Self>) {
+        #[cfg(test)]
+        if let Some(reply) = cx.window_state::<PasteReview>().0.take() {
+            let _ = reply.send(());
+        }
         if !target.current(self) {
             target.refuse("The terminal changed before the clipboard replied.");
             return;
@@ -201,14 +199,20 @@ impl RexWindow {
         }
     }
 
-    fn paste_target(&mut self, key: &BlockKey, control: &olo_rex_client::ControlClient) -> Option<(Arc<Mutex<crate::hub::BlockRuntime>>, bool)> {
-        if self.active_screen.is_some() || self.overlay.is_some() || self.find_open || crate::activity_watch::active_view_target().is_some() || self.focused_block_key().as_ref() != Some(key) {
+    fn paste_target(&mut self, key: &BlockKey, control: &olo_rex_client::ControlClient) -> Option<(Arc<Mutex<crate::hub::BlockRuntime>>, bool, PasteRoute)> {
+        if self.active_screen.is_some() || self.overlay.is_some() || self.find_open || crate::activity_watch::active_view_target().is_some() || !self.terminals_shown.get() {
             return None;
         }
+        let (host, session) = self.resolve_active_session()?;
+        if host != key.host_key || session.session_id != key.session_id || self.elsewhere(&session).is_some() || selected_block(&session) != Some(key.block_id.as_str()) {
+            return None;
+        }
+        let tab = session.active_window().or_else(|| session.windows.first())?.window_id.clone();
+        let route = PasteRoute { window: self.id, tab, pinned: self.presentation.pinned.is_some() };
         let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
         let host = state.hosts.get(&key.host_key)?;
         host.control.as_ref().filter(|c| c.same_connection(control))?;
-        Some((state.blocks.get(key)?.clone(), host.is_local))
+        Some((state.blocks.get(key)?.clone(), host.is_local, route))
     }
 
     pub(super) fn terminal_action(&mut self, command: &keymap::Command, cx: &mut olo_kit::Cx<Self>) -> Option<ProviderRun> {
@@ -315,9 +319,95 @@ impl RexWindow {
     }
 }
 
+#[cfg(test)]
+#[derive(Default)]
+struct PasteReview(Option<std::sync::mpsc::Sender<()>>);
+
+enum Paste {
+    Text(String),
+    Picture(String, Vec<u8>),
+    TooLarge,
+}
+
+fn paste_file_or_picture(mime: String, bytes: Vec<u8>) -> Option<Paste> {
+    if let Some((paths, _)) = olo_kit_base::clipboard::copied_files(&mime, &bytes) {
+        let joined = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
+        return (!joined.is_empty()).then_some(Paste::Text(joined));
+    }
+    mime.starts_with("image/").then_some(Paste::Picture(mime, bytes))
+}
+
+// Open at most one representation of each kind from the same clipboard
+// offer. A later copy must never supply a fallback for an earlier paste.
+fn paste_formats(offered: &[String]) -> Vec<(String, usize)> {
+    let first = |mime: &&str| offered.iter().any(|s| s.as_str() == *mime);
+    let text = olo_kit::clipboard::TEXT_TYPES.into_iter().find(first);
+    let files = olo_kit_base::clipboard::FILES.into_iter().find(first);
+    let image = offered.iter().find(|s| *s == "image/png").or_else(|| offered.iter().find(|s| s.starts_with("image/")));
+    [text, files, image.map(String::as_str)].into_iter().flatten().map(|mime| (mime.to_owned(), olo_kit::clipboard::OFFERED_MOST)).collect()
+}
+
+fn read_paste(then: impl FnOnce(Option<Paste>) + Send + 'static) {
+    use olo_kit::clipboard;
+    if crate::alternate::profile().is_some() {
+        clipboard::paste_bounded_first(
+            paste_formats,
+            |mime, reply| {
+                let bytes = match reply {
+                    Ok(bytes) if bytes.is_empty() => return None,
+                    Ok(bytes) => bytes,
+                    Err(clipboard::ReadError::TooLarge) => return Some(Paste::TooLarge),
+                    Err(clipboard::ReadError::Unavailable) => return None,
+                };
+                if clipboard::TEXT_TYPES.contains(&mime.as_str()) {
+                    let text = String::from_utf8(bytes).ok()?;
+                    return Some(Paste::Text(if text.contains("\r\n") { text.replace("\r\n", "\n") } else { text }));
+                }
+                paste_file_or_picture(mime, bytes)
+            },
+            then,
+        );
+        return;
+    }
+
+    clipboard::paste_item(move |item| {
+        if let Some(text) = item.and_then(|i| i.text()).filter(|s| !s.is_empty()) {
+            then(Some(Paste::Text(text)));
+            return;
+        }
+        clipboard::paste_as(vec!["x-special/gnome-copied-files".into(), "text/uri-list".into(), "image/png".into(), "image/".into()], move |got| {
+            then(got.and_then(|(mime, bytes)| paste_file_or_picture(mime, bytes)));
+        });
+    });
+}
+
+/// A previous tab can keep the same running shell after it loses focus.
+/// Check both the window and the live session when the writer reaches it.
+#[derive(Clone, PartialEq, Eq)]
+struct PasteRoute {
+    window: WinId,
+    tab: String,
+    pinned: bool,
+}
+
+impl PasteRoute {
+    fn shown(&self, key: &BlockKey) -> bool {
+        let windows = wins();
+        let Some(slot) = windows.map.get(&self.window) else { return false };
+        let selected = &slot.selection;
+        selected.terminal && selected.matches(&key.host_key, Some(&key.session_id), Some(&key.block_id)) && selected.tab.as_ref() == Some(&self.tab) && selected.pinned.is_some() == self.pinned
+    }
+
+    fn selected(&self, host: &crate::hub::HostRuntime, key: &BlockKey) -> bool {
+        let Some(session) = host.sessions.get(&key.session_id) else { return false };
+        let window = if self.pinned { session.windows.iter().find(|w| w.window_id == self.tab) } else { session.active_window().or_else(|| session.windows.first()) };
+        window.is_some_and(|w| w.window_id == self.tab && crate::workspace::focused(w) == Some(key.block_id.as_str()))
+    }
+}
+
 enum OrderedCommand {
     Key(olo_rex_client::KeyEvent),
-    Paste(PasteMode, String),
+    Paste(PasteMode, String, PasteRoute),
     Clear,
     Reset,
 }
@@ -341,12 +431,14 @@ impl OrderedCommand {
             if tx.is_closed() {
                 return;
             }
-            let current = {
+            let current = !matches!(&self, Self::Paste(_, _, route) if !route.shown(&target)) && {
                 let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.hosts.get(&target.host_key).and_then(|h| h.control.as_ref()).is_some_and(|live| live.same_connection(&ctrl))
+                st.hosts
+                    .get(&target.host_key)
+                    .is_some_and(|host| host.control.as_ref().is_some_and(|live| live.same_connection(&ctrl)) && !matches!(&self, Self::Paste(_, _, route) if !route.selected(host, &target)))
                     && st.blocks.get(&target).is_some_and(|block| {
                         let g = block.lock().unwrap_or_else(|e| e.into_inner());
-                        g.input_ready && g.frame.owner == owner && !matches!(&self, Self::Paste(mode, _) if PasteMode::read(&g).as_ref() != Some(mode))
+                        g.input_ready && g.frame.owner == owner && !matches!(&self, Self::Paste(mode, _, _) if PasteMode::read(&g).as_ref() != Some(mode))
                     })
             };
             if !current {
@@ -364,12 +456,12 @@ impl OrderedCommand {
             }
             let (sid, bid) = (&target.session_id, &target.block_id);
             let paste_bytes = match &self {
-                Self::Paste(_, text) => Some(text.len() as u64),
+                Self::Paste(_, text, _) => Some(text.len() as u64),
                 _ => None,
             };
             let result = match self {
                 Self::Key(key) => ctrl.block_event(sid, bid, olo_rex_client::BlockEvent::Key(key)).await,
-                Self::Paste(_, text) => ctrl.terminal_write(sid, bid, &text).await,
+                Self::Paste(_, text, _) => ctrl.terminal_write(sid, bid, &text).await,
                 Self::Reset => ctrl.terminal_reset(sid, bid).await,
                 Self::Clear => ctrl.terminal_clear(sid, bid).await,
             };
@@ -420,9 +512,20 @@ pub(crate) struct PasteTarget {
     key: BlockKey,
     control: olo_rex_client::ControlClient,
     block: std::sync::Weak<Mutex<crate::hub::BlockRuntime>>,
+    route: PasteRoute,
     /// A non-terminal block can accept a picture as a file.
     mode: Option<PasteMode>,
     pending: Option<WaitingPaste>,
+}
+
+impl crate::hub::files::PictureTarget for PasteTarget {
+    fn shown(&self, key: &BlockKey) -> bool {
+        self.key == *key && self.route.shown(key)
+    }
+
+    fn selected(&self, host: &crate::hub::HostRuntime, block: &crate::hub::BlockRuntime) -> bool {
+        self.route.selected(host, &self.key) && PasteMode::unchanged(self.mode.as_ref(), block)
+    }
 }
 
 impl PasteTarget {
@@ -436,20 +539,25 @@ impl PasteTarget {
         if self.pending.as_ref().is_some_and(|p| p.permit.waiting().is_err()) {
             return false;
         }
-        let Some((block, _)) = view.paste_target(&self.key, &self.control) else { return false };
-        std::sync::Weak::ptr_eq(&self.block, &Arc::downgrade(&block)) && PasteMode::unchanged(self.mode.as_ref(), &block.lock().unwrap_or_else(|e| e.into_inner()))
+        let Some((block, _, route)) = view.paste_target(&self.key, &self.control) else { return false };
+        route == self.route && std::sync::Weak::ptr_eq(&self.block, &Arc::downgrade(&block)) && PasteMode::unchanged(self.mode.as_ref(), &block.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     fn write(&self, id: WinId, text: &str) {
         let Some(mode) = &self.mode else { return self.refuse("Select a terminal to paste text.") };
         match encode_paste(text, mode.bracketed) {
             Ok(bytes) => {
-                if let Some(pending) = &self.pending {
-                    let Ok(text) = String::from_utf8(bytes) else { return self.refuse("The clipboard text isn’t valid UTF-8.") };
-                    let command = OrderedCommand::Paste(mode.clone(), text);
-                    pending.complete(command.queue(the_hub(), self.key.clone(), self.control.clone(), mode.owner, Some(pending.permit.clone())));
-                } else {
+                if self.pending.is_none() && crate::alternate::profile().is_none() {
                     the_hub().write_input(&self.key, bytes, Some(&self.control));
+                    return;
+                }
+                let Ok(text) = String::from_utf8(bytes) else { return self.refuse("The clipboard text isn’t valid UTF-8.") };
+                let command = OrderedCommand::Paste(mode.clone(), text, self.route.clone());
+                let run = command.queue(the_hub(), self.key.clone(), self.control.clone(), mode.owner, self.pending.as_ref().map(|p| p.permit.clone()));
+                if let Some(pending) = &self.pending {
+                    pending.complete(run);
+                } else {
+                    run.local(id);
                 }
             }
             Err(error) if self.pending.is_some() => self.refuse(error.to_string()),
@@ -600,27 +708,58 @@ mod tests {
 
     #[test]
     fn an_automated_paste_waits_for_one_write_and_checks_the_mode_at_dispatch() {
-        let hub = RexHub::test_offline(|_| {});
+        use olo_kit::{ClipboardItem, clipboard, lint::drawn};
+        let Some(desk) = client_tests::Desk::open("ui::terminal_actions::tests::an_automated_paste_waits_for_one_write_and_checks_the_mode_at_dispatch") else { return };
+        let profile = crate::test_dir::new("rex-queued-paste-");
+        let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+        let hub = &desk.hub;
         let (control, mut requests) = hub.rt.block_on(hub.test_requests_at(Some(31)));
         let key = BlockKey { host_key: "local".into(), session_id: "test".into(), block_id: "paste".into() };
         let mut block = crate::hub::BlockRuntime::new(16, 4, &TerminalTheme::default());
         block.data_connected = true;
         block.input_ready = true;
+        block.other_size_owner = true;
         block.terminal.vt_write(b"\x1b[?2004h");
-        let mode = PasteMode::read(&block).unwrap();
-        let owner = block.frame.owner;
         let block = Arc::new(Mutex::new(block));
-        hub.state.lock().unwrap().hosts.insert("local".into(), crate::hub::HostRuntime::test_connected("local", HashMap::new()));
-        hub.state.lock().unwrap().blocks.insert(key.clone(), block.clone());
+        {
+            let mut state = hub.state.lock().unwrap();
+            let host = state.hosts.get_mut("local").unwrap();
+            host.session_summaries.push(olo_rex_client::SessionSummary { session_id: "test".into(), label: "Studio".into() });
+            // Present an owned block so the window needs no session.own_block request.
+            let owner = control.client_id().unwrap();
+            host.sessions.insert(
+                "test".into(),
+                serde_json::from_value(json!({
+                    "session_id":"test", "revision":1, "active_window_id":"a",
+                    "windows":[
+                        {"window_id":"a", "focused_block_id":"paste", "layers":[{"kind":"tiled","layer_id":"l","blocks":[{"block_id":"paste","owner":owner}]}]},
+                        {"window_id":"b", "focused_block_id":"other", "layers":[{"kind":"tiled","layer_id":"r","blocks":[{"block_id":"other"}]}]}
+                    ]
+                }))
+                .unwrap(),
+            );
+            state.blocks.insert(key, block.clone());
+        }
         hub.test_action_queue(&control);
-        let paste = || {
+        drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession("local".into(), "test".into()), cx)).unwrap();
+        });
+        drawn(&desk.window, |_| ());
+        // The fixture's current-thread runtime does not start the writer
+        // until block_on. Wait for the real clipboard reply and UI message.
+        let paste_text = |text: &str| {
             let (permit, submission) = automation::Permit::test(Instant::now() + Duration::from_secs(10));
-            let (waiting, run) = WaitingPaste::new(permit.clone());
-            let encoded = String::from_utf8(encode_paste("नमस्ते", mode.bracketed).unwrap()).unwrap();
-            let command = OrderedCommand::Paste(mode.clone(), encoded);
-            waiting.complete(command.queue(&hub, key.clone(), control.clone(), owner, Some(permit)));
+            clipboard::write(ClipboardItem::new_string(text.into()));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let run = drawn(&desk.window, move |cx| {
+                cx.window_state::<PasteReview>().0 = Some(tx);
+                cx.update_main_view(|v: &mut RexWindow, cx| permit.invoke(|| v.run_command("pane.paste", None, cx)).unwrap()).unwrap()
+            });
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            drawn(&desk.window, |_| ());
             (run, submission)
         };
+        let paste = || paste_text("नमस्ते");
         let (run, _submission) = paste();
         hub.rt.block_on(async {
             tokio::time::timeout(Duration::from_secs(2), async {
@@ -641,9 +780,190 @@ mod tests {
         let (run, _submission) = paste();
         block.lock().unwrap().terminal.vt_write(b"\x1b[?2004l");
         hub.rt.block_on(async {
+            let error = tokio::time::timeout(Duration::from_secs(2), run.finish()).await.unwrap().unwrap_err();
+            assert!(error.message.contains("terminal changed"), "{}", error.message);
+        });
+        if let Ok((request, _)) = requests.try_recv() {
+            panic!("unexpected request after a mode change: {}", request["method"]);
+        }
+        let (run, submission) = paste();
+        drop(submission);
+        hub.rt.block_on(async {
             assert!(tokio::time::timeout(Duration::from_secs(2), run.finish()).await.unwrap().is_err());
         });
+        if let Ok((request, _)) = requests.try_recv() {
+            panic!("unexpected request after cancellation: {}", request["method"]);
+        }
+        // A clipboard reply can arrive after the tab changed. Switch on the
+        // same looper turn so the window cannot process that reply first.
+        let (permit, _submission) = automation::Permit::test(Instant::now() + Duration::from_secs(10));
+        clipboard::write(ClipboardItem::new_string("delayed".into()));
+        let run = drawn(&desk.window, move |cx| {
+            let run = cx.update_main_view(|v: &mut RexWindow, cx| permit.invoke(|| v.run_command("pane.paste", None, cx)).unwrap()).unwrap();
+            the_hub().state.lock().unwrap().hosts.get_mut("local").unwrap().sessions.get_mut("test").unwrap().active_window_id = Some("b".into());
+            run
+        });
+        hub.rt.block_on(async {
+            let error = tokio::time::timeout(Duration::from_secs(5), run.finish()).await.unwrap().unwrap_err();
+            assert_eq!(error.message, "The terminal changed before the clipboard replied.");
+        });
         assert!(requests.try_recv().is_err());
+        hub.state.lock().unwrap().hosts.get_mut("local").unwrap().sessions.get_mut("test").unwrap().active_window_id = Some("a".into());
+        // The synthetic terminal has bracketed paste off. Click the actual
+        // alert in this test's headless display. Even Paste must refuse the
+        // text if the terminal changed modes while the question was open.
+        for (button, change_mode, refusal) in [("Cancel", false, Some("Paste cancelled.")), ("Paste", false, None), ("Paste", true, Some("The terminal or its input mode changed."))] {
+            let (run, _submission) = paste_text("first\nsecond");
+            if change_mode {
+                block.lock().unwrap().terminal.vt_write(b"\x1b[?2004h");
+            }
+            let clicked = olo_kit::ask_windows_with(Duration::from_secs(5), move |cx, reply| {
+                if cx.window_title() == olo_kit::words::tr("Paste Text") {
+                    cx.flush_then(move |cx| {
+                        if let Some(node) = cx.agent_nodes().into_iter().find(|n| n.name.as_ref().is_some_and(|name| name.as_ref() == olo_kit::words::tr(button))) {
+                            cx.headless_click(node.bounds.center());
+                            let _ = reply.send(());
+                        }
+                    });
+                }
+            });
+            assert_eq!(clicked.len(), 1, "no {button} in Paste Text");
+            hub.rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    if let Some(expected) = refusal {
+                        assert_eq!(run.finish().await.unwrap_err().message, expected);
+                    } else {
+                        let mut pending = Box::pin(run.finish());
+                        let (request, answer) = tokio::select! {
+                            _ = &mut pending => panic!("paste ended before writing the confirmed text"),
+                            pair = requests.recv() => pair.unwrap(),
+                        };
+                        assert_eq!(request["method"], "com.superlogical.terminal.write");
+                        let data = request["payload"]["args"]["data"].as_str().unwrap();
+                        assert_eq!(data, "first\rsecond");
+                        answer.send(json!({"bytes_written":data.len()})).unwrap();
+                        assert_eq!(pending.await.map_err(|e| e.message), Ok(Value::Null));
+                    }
+                })
+                .await
+                .unwrap();
+            });
+            assert!(requests.try_recv().is_err());
+            drawn(&desk.window, |_| ());
+        }
+        // Switching the active tab leaves the first shell live, with the
+        // same program, clipboard mode, data connection and frame owner.
+        let (run, _submission) = paste();
+        hub.state.lock().unwrap().hosts.get_mut("local").unwrap().sessions.get_mut("test").unwrap().active_window_id = Some("b".into());
+        hub.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                tokio::select! {
+                    result = run.finish() => assert!(result.is_err()),
+                    pair = requests.recv() => panic!("unexpected request after a tab change: {}", pair.unwrap().0["method"]),
+                }
+            })
+            .await
+            .unwrap();
+        });
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_picture_paste_checks_the_active_tab_after_waiting_for_the_program() {
+        use olo_kit::{ClipboardItem, clipboard, lint::drawn};
+        let Some(desk) = client_tests::Desk::open("ui::terminal_actions::tests::a_picture_paste_checks_the_active_tab_after_waiting_for_the_program") else { return };
+        let profile = crate::test_dir::new("rex-picture-paste-");
+        let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+        let hub = &desk.hub;
+        let (control, mut requests) = hub.rt.block_on(hub.test_requests_at(Some(31)));
+        let key = BlockKey { host_key: "local".into(), session_id: "studio".into(), block_id: "picture".into() };
+        let mut block = crate::hub::BlockRuntime::new(16, 4, &TerminalTheme::default());
+        block.data_connected = true;
+        block.input_ready = true;
+        block.other_size_owner = true;
+        {
+            let mut state = hub.state.lock().unwrap();
+            let host = state.hosts.get_mut("local").unwrap();
+            host.endpoint = Some(olo_rex_client::RexEndpoint::Unix(PathBuf::new()));
+            let owner = control.client_id().unwrap();
+            host.session_summaries.push(olo_rex_client::SessionSummary { session_id: "studio".into(), label: "Studio".into() });
+            host.sessions.insert(
+                "studio".into(),
+                serde_json::from_value(json!({
+                    "session_id":"studio", "revision":1, "active_window_id":"a",
+                    "windows":[
+                        {"window_id":"a", "focused_block_id":"picture", "layers":[{"kind":"tiled","layer_id":"l","blocks":[{"block_id":"picture","creator_name":"com.superlogical.terminal","owner":owner}]}]},
+                        {"window_id":"b", "focused_block_id":"other", "layers":[{"kind":"tiled","layer_id":"r","blocks":[{"block_id":"other"}]}]}
+                    ]
+                }))
+                .unwrap(),
+            );
+            state.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
+        }
+        hub.test_action_queue(&control);
+        drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession("local".into(), "studio".into()), cx)).unwrap();
+        });
+        drawn(&desk.window, |_| ());
+        let ordinary_files = hub.file_pane(&key).unwrap();
+        for switch in [false, true] {
+            let (permit, _submission) = automation::Permit::test(Instant::now() + Duration::from_secs(10));
+            clipboard::write(ClipboardItem::new_data("image/png", b"private picture".to_vec()));
+            let run = drawn(&desk.window, move |cx| cx.update_main_view(|v: &mut RexWindow, cx| permit.invoke(|| v.run_command("pane.paste", None, cx)).unwrap()).unwrap());
+            hub.rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    let mut pending = Box::pin(run.finish());
+                    let (request, reply) = tokio::select! {
+                        result = &mut pending => panic!("picture paste ended before the program check: {:?}", result.map_err(|e| e.message)),
+                        next = requests.recv() => next.unwrap(),
+                    };
+                    assert_eq!(request["method"], "com.superlogical.terminal.process");
+                    assert_eq!(request["payload"]["block_id"], "picture");
+                    if switch {
+                        hub.state.lock().unwrap().hosts.get_mut("local").unwrap().sessions.get_mut("studio").unwrap().active_window_id = Some("b".into());
+                    }
+                    reply.send(json!({})).unwrap();
+                    if switch {
+                        tokio::select! {
+                            result = &mut pending => assert!(result.is_err()),
+                            next = requests.recv() => panic!("unexpected request after switching tabs: {}", next.unwrap().0["method"]),
+                        }
+                        assert!(ordinary_files.check().is_ok());
+                    } else {
+                        let (request, reply) = requests.recv().await.unwrap();
+                        assert_eq!(request["method"], "com.superlogical.terminal.write");
+                        let path = request["payload"]["args"]["data"].as_str().unwrap();
+                        assert!(path.contains("/rex-pasted/pasted-") && path.contains(".png"));
+                        reply.send(json!({"bytes_written":path.len()})).unwrap();
+                        assert_eq!(pending.await.map_err(|e| e.message), Ok(Value::Null));
+                    }
+                })
+                .await
+                .unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn paste_prefers_text_then_files_then_png_from_the_original_offer() {
+        use olo_kit::{ClipboardItem, clipboard};
+        let Some(_desk) = client_tests::Desk::open("ui::terminal_actions::tests::paste_prefers_text_then_files_then_png_from_the_original_offer") else { return };
+        let profile = crate::test_dir::new("rex-offer-");
+        let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+        let sample = |item| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            clipboard::write(item);
+            read_paste(move |value| tx.send(value).unwrap());
+            clipboard::write(ClipboardItem::new_data("image/png", b"later".to_vec()));
+            rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap()
+        };
+        let files = b"file:///private%20folder/sample".to_vec();
+        let item = ClipboardItem::new_string("first".into()).and_data("text/uri-list", files.clone()).and_data("image/png", b"picture".to_vec());
+        assert!(matches!(sample(item), Paste::Text(text) if text == "first"));
+        let item = ClipboardItem::new_data("image/png", b"picture".to_vec()).and_data("text/uri-list", files);
+        assert!(matches!(sample(item), Paste::Text(text) if text == "/private folder/sample"));
+        let item = ClipboardItem::new_data("image/jpeg", b"other".to_vec()).and_data("image/png", b"original".to_vec());
+        assert!(matches!(sample(item), Paste::Picture(mime, bytes) if mime == "image/png" && bytes == b"original"));
     }
 
     #[test]

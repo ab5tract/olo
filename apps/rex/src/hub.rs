@@ -48,9 +48,11 @@ pub(crate) mod files;
 
 pub(crate) mod client;
 pub(crate) mod listeners;
+mod placement;
 pub(crate) mod routes;
 mod stream_routes;
 mod terminal_metadata;
+pub(crate) use terminal_metadata::ClipboardWrite;
 
 /// Unique key identifying a Rex block across multiple connected hosts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -86,8 +88,8 @@ pub enum HubNotice {
         body: String,
         kind: olo_kit::notify::NoteKind,
     },
-    /// Clipboard text requested by `olo.clipboard.set`.
-    SetClipboard(String),
+    /// The window checks the source again before replacing the clipboard.
+    SetClipboard(ClipboardWrite),
     /// A host's file to copy here and open in its app (`olo open PATH`
     /// on a host, its `xdg-open`): Quick Look's way, in the window that
     /// shows the asking pane.
@@ -872,6 +874,12 @@ impl BlockRuntime {
         }
     }
 
+    // File browsers and viewers report the grid their provider draws.
+    // Reflowing their replicas locally would move the cells used for drops.
+    pub(crate) fn can_resize_for_view(&self) -> bool {
+        self.shell_provider() && !self.other_size_owner
+    }
+
     fn resize_for_view(&mut self, size: TermSize, smooth: bool, now: Instant) -> bool {
         let (cols, rows, cw, ch) = size;
         let grid = (cols, rows);
@@ -1003,7 +1011,7 @@ impl BlockRuntime {
     /// try; nothing once the size is another client's (whose answer `{}`
     /// says nothing of the host's size: it kept the size as a wish).
     fn size_answered(&mut self, asked: TermSize, answer: SizeAnswer) -> SizeStep {
-        if self.other_size_owner {
+        if !self.can_resize_for_view() {
             self.size.asking = None;
             self.size.said_meanwhile = false;
             self.size.asker = false;
@@ -2840,6 +2848,7 @@ pub struct HostRuntime {
     pub sessions: HashMap<String, SessionView>,
     pending_focus: HashMap<String, Arc<FocusTarget>>,
     pending_placements: HashMap<String, Vec<PendingWindowPlacement>>,
+    placement: placement::Placement,
     pending_creates: HashMap<String, usize>,
     creating_defer: HashMap<String, (u64, Instant, Arc<tokio::sync::Notify>)>,
     pub(crate) desktop_keys: keymap::Desktop,
@@ -3037,6 +3046,7 @@ impl HostRuntime {
     }
 
     fn clear_protocol(&mut self) {
+        self.placement = Default::default();
         self.audio = Default::default();
         self.capabilities = None;
         self.keymap_actions.clear();
@@ -3099,6 +3109,7 @@ impl HostRuntime {
             sessions: sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect(),
             pending_focus: HashMap::new(),
             pending_placements: HashMap::new(),
+            placement: Default::default(),
             pending_creates: HashMap::new(),
             creating_defer: HashMap::new(),
             desktop_keys: Default::default(),
@@ -3163,6 +3174,7 @@ impl HostRuntime {
             sessions,
             pending_focus: HashMap::new(),
             pending_placements: HashMap::new(),
+            placement: Default::default(),
             pending_creates: HashMap::new(),
             creating_defer: HashMap::new(),
             desktop_keys: Default::default(),
@@ -3201,6 +3213,10 @@ impl HubState {
     /// row and on the tab's icon: its state, which is not news. Whether
     /// anything was unread.
     pub fn tab_seen(&self, host_key: &str, sess: &SessionView) -> bool {
+        self.mark_seen(host_key, sess, |_| {})
+    }
+
+    fn mark_seen(&self, host_key: &str, sess: &SessionView, mut read: impl FnMut(BlockKey)) -> bool {
         let live: HashSet<String> = sess.windows.iter().map(|w| w.window_id.clone()).collect();
         let Some(active) = sess.active_window_id.as_deref().or_else(|| sess.windows.first().map(|w| w.window_id.as_str())) else { return false };
         let root = self.subagents.root_ancestor(host_key, &sess.session_id, active, &live);
@@ -3210,14 +3226,43 @@ impl HubState {
             crate::alternate::profile().is_some() && self.visible_panes.values().any(|key| key.host_key == host_key && key.session_id == sess.session_id && panes.contains(&key.block_id));
         let mut any = false;
         for block_id in panes {
-            let Some(block) = self.blocks.get(&BlockKey { host_key: host_key.to_owned(), session_id: sess.session_id.clone(), block_id }) else { continue };
+            let key = BlockKey { host_key: host_key.to_owned(), session_id: sess.session_id.clone(), block_id };
+            let Some(block) = self.blocks.get(&key) else { continue };
             let mut b = block.lock().unwrap_or_else(|e| e.into_inner());
             if b.unread && !(b.explicit_unread && still_showing) {
                 b.set_user_unread(false);
+                read(key);
                 any = true;
             }
         }
         any
+    }
+
+    pub(crate) fn seen_in_tab(&mut self, host: &str, session: &SessionView) -> Vec<BlockKey> {
+        let mut seen = Vec::new();
+        self.mark_seen(host, session, |key| seen.push(key));
+        for key in &seen {
+            self.acknowledge_pane(key);
+        }
+        seen
+    }
+
+    /// A read or muted pane must not send a delayed alert when its owner
+    /// appears or when a helper stops watching it.
+    pub(crate) fn acknowledge_pane(&mut self, key: &BlockKey) {
+        if let Some(held) = self.held_pane_notices.remove(key) {
+            for item in held {
+                if let Some(timer) = item.timer {
+                    timer.abort();
+                }
+            }
+        }
+        if let Some(block) = self.blocks.get(key) {
+            let mut pane = block.lock().unwrap_or_else(|e| e.into_inner());
+            if pane.agent_activity == AgentActivity::Blocked {
+                pane.delivered_blocked_gen = Some(pane.blocked_gen);
+            }
+        }
     }
 
     pub(crate) fn child_tab_close_pin(&self, host_key: &str) -> Option<Arc<ChildTabClosePin>> {
@@ -4946,6 +4991,7 @@ impl RexHub {
                 sessions: HashMap::new(),
                 pending_focus: HashMap::new(),
                 pending_placements: HashMap::new(),
+                placement: Default::default(),
                 pending_creates: HashMap::new(),
                 creating_defer: HashMap::new(),
                 desktop_keys: Default::default(),
@@ -5013,6 +5059,7 @@ impl RexHub {
                         sessions: HashMap::new(),
                         pending_focus: HashMap::new(),
                         pending_placements: HashMap::new(),
+                        placement: Default::default(),
                         pending_creates: HashMap::new(),
                         creating_defer: HashMap::new(),
                         desktop_keys: Default::default(),
@@ -5848,6 +5895,7 @@ impl RexHub {
             sessions: sessions.into_iter().map(|s| (s.session_id.clone(), s)).collect(),
             pending_focus: HashMap::new(),
             pending_placements: HashMap::new(),
+            placement: Default::default(),
             pending_creates: HashMap::new(),
             creating_defer: HashMap::new(),
             desktop_keys: Default::default(),
@@ -6124,9 +6172,7 @@ impl RexHub {
             let changes = crate::shared::apply(&rex, &mut st.settings);
             let HubState { hosts, settings, .. } = &mut *st;
             for (id, host) in hosts {
-                if !settings.policy_for_host(id, host.is_local).allow_ui_remote_control {
-                    host.client_calls.revoke();
-                }
+                host.client_calls.follow_policy(settings.policy_for_host(id, host.is_local));
             }
             if changes.any || pending {
                 st.settings.save();
@@ -6258,6 +6304,7 @@ impl RexHub {
                     sessions: HashMap::new(),
                     pending_focus: HashMap::new(),
                     pending_placements: HashMap::new(),
+                    placement: Default::default(),
                     pending_creates: HashMap::new(),
                     creating_defer: HashMap::new(),
                     desktop_keys: Default::default(),
@@ -7777,7 +7824,7 @@ impl RexHub {
         };
         let (changed, ask) = {
             let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
-            if g.other_size_owner {
+            if !g.can_resize_for_view() {
                 return false;
             }
             let changed = g.resize_for_view((cols, rows, cell_w, cell_h), smooth, Instant::now());
@@ -12047,7 +12094,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                                 h.keymap_config = Some(km.config);
                             }
                             h.session_summaries = summaries;
-                            h.control = Some(ctrl.clone());
+                            h.publish_control(&ctrl, crate::alternate::profile().is_some());
                             h.input_tx = Some(in_tx);
                             h.window_tx = Some(win_tx);
                             let res = if !is_local_host && let RexEndpoint::Ssh { target, pool, askpass } = &endpoint {
@@ -12619,6 +12666,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     target.apply(view);
                 }
             }
+            st.update_links(host_key, Some(&session_id));
             let theme = st.active_theme();
             let live_ids: HashSet<String> = blocks.iter().map(|b| b.block_id.clone()).collect();
             st.retain_blocks(|bk| !(bk.host_key == host_key && bk.session_id == session_id && !live_ids.contains(&bk.block_id)));
@@ -12699,12 +12747,15 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
 
     /// Send the initial colours before asking for the stream. While Rex
     /// answers, keep reading the pane and retain only the latest change.
-    async fn tell_colours(ctrl: &ControlClient, key: &BlockKey, mut colours: tokio::sync::watch::Receiver<Arc<TerminalTheme>>) {
+    async fn tell_colours(ctrl: &ControlClient, key: &BlockKey, block: &Mutex<BlockRuntime>, mut colours: tokio::sync::watch::Receiver<Arc<TerminalTheme>>) {
         loop {
             let theme = colours.borrow_and_update().clone();
-            let (fg, bg, cursor, palette, scheme) = themes::to_rex_theme_args(&theme);
-            if let Err(error) = ctrl.terminal_set_theme(&key.session_id, &key.block_id, &fg, &bg, cursor.as_deref(), &palette, scheme).await {
-                tracing::debug!("Rex: could not set pane colours: {error}");
+            let shell = block.lock().unwrap_or_else(|e| e.into_inner()).shell_provider();
+            if shell {
+                let (fg, bg, cursor, palette, scheme) = themes::to_rex_theme_args(&theme);
+                if let Err(error) = ctrl.terminal_set_theme(&key.session_id, &key.block_id, &fg, &bg, cursor.as_deref(), &palette, scheme).await {
+                    tracing::debug!("Rex: could not set pane colours: {error}");
+                }
             }
             if colours.changed().await.is_err() {
                 return;
@@ -12773,7 +12824,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     route = Some(selected);
                 }
                 let ep = &route.as_ref().unwrap().endpoint;
-                let tell = Self::tell_colours(&ctrl, &bk, colours.clone());
+                let tell = Self::tell_colours(&ctrl, &bk, &br, colours.clone());
                 tokio::pin!(tell);
                 let got = tokio::select! {
                     biased;
@@ -12804,29 +12855,26 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 // pane long enough is a new failure's first when it ends.)
                 let mut shown_since = None::<Instant>;
 
-                let c_meta = ctrl.clone();
-                let bk_meta = bk.clone();
-                let br_meta = br.clone();
-                let notify_meta = inner.notify.clone();
-                let (asked, had_resume) = {
+                let shell = {
                     let mut block = br.lock().unwrap_or_else(|e| e.into_inner());
-                    let asked = block.shell_provider().then(|| block.begin_status());
-                    (asked, block.had_resume())
+                    block.shell_provider().then(|| (block.begin_status(), block.had_resume()))
                 };
-                tokio::spawn(async move {
-                    let (sid, bid) = (&bk_meta.session_id, &bk_meta.block_id);
-                    let (shell, metadata, input) = tokio::join!(
-                        async {
-                            let asked = asked?;
-                            let (status, ports, process) = tokio::join!(c_meta.terminal_program_status(sid, bid), c_meta.terminal_ports(sid, bid), c_meta.terminal_process(sid, bid));
-                            Some((asked, status, ports, process))
-                        },
-                        terminal_metadata::Snapshot::read(&c_meta, sid, bid, None, had_resume),
-                        async { if crate::alternate::profile().is_some() { c_meta.terminal_input_mode(sid, bid).await.ok() } else { None } },
-                    );
-                    {
-                        let mut block = br_meta.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some((asked, status, ports, process)) = shell {
+                if let Some((asked, had_resume)) = shell {
+                    let (c_meta, bk_meta, br_meta, notify_meta) = (ctrl.clone(), bk.clone(), br.clone(), inner.notify.clone());
+                    tokio::spawn(async move {
+                        let (sid, bid) = (&bk_meta.session_id, &bk_meta.block_id);
+                        let (status, ports, process, metadata, input) = tokio::join!(
+                            c_meta.terminal_program_status(sid, bid),
+                            c_meta.terminal_ports(sid, bid),
+                            c_meta.terminal_process(sid, bid),
+                            terminal_metadata::Snapshot::read(&c_meta, sid, bid, None, had_resume),
+                            async { if crate::alternate::profile().is_some() { c_meta.terminal_input_mode(sid, bid).await.ok() } else { None } },
+                        );
+                        {
+                            let mut block = br_meta.lock().unwrap_or_else(|e| e.into_inner());
+                            if !block.shell_provider() {
+                                return;
+                            }
                             block.status_answered(asked, status.ok());
                             if let Ok(r) = ports {
                                 block.set_ports(r.seq, r.payload);
@@ -12834,14 +12882,14 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             if let Ok(r) = process {
                                 block.process_snapshot(r);
                             }
+                            block.metadata_snapshot(metadata);
+                            if let Some(input) = input {
+                                block.input_mode_at(input.seq, input.payload.echo, input.payload.canonical);
+                            }
                         }
-                        block.metadata_snapshot(metadata);
-                        if let Some(input) = input {
-                            block.input_mode_at(input.seq, input.payload.echo, input.payload.canonical);
-                        }
-                    }
-                    notify_meta(HubNotice::StateChanged);
-                });
+                        notify_meta(HubNotice::StateChanged);
+                    });
+                }
 
                 let resume_in_place = crate::alternate::profile().is_some();
                 let fresh_attachment = || if resume_in_place { crate::attach::Attachment::snapshot() } else { crate::attach::Attachment::default() };
@@ -13486,7 +13534,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     _ = tokio::time::sleep(wait) => inner.attach_still_wanted(&ctrl, &key, &br),
                 };
                 let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
-                match (still && !g.other_size_owner).then(|| g.size.next()).flatten() {
+                match (still && g.can_resize_for_view()).then(|| g.size.next()).flatten() {
                     Some(next) => asked = next,
                     None => {
                         g.size.asker = false;
@@ -13508,19 +13556,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match pane {
             Some(bk) => {
-                if let Some(held_list) = st.held_pane_notices.remove(&bk) {
-                    for mut h in held_list {
-                        if let Some(t) = h.timer.take() {
-                            t.abort();
-                        }
-                    }
-                }
-                if let Some(br) = st.blocks.get(&bk) {
-                    let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
-                    if g.agent_activity == AgentActivity::Blocked {
-                        g.delivered_blocked_gen = Some(g.blocked_gen);
-                    }
-                }
+                st.acknowledge_pane(&bk);
                 st.visible_panes.insert(window, bk);
             }
             None => {
@@ -14035,6 +14071,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                         }
                         h.session_summaries.retain(|s| s.session_id != session_id);
                     }
+                    st.update_links(host_key, Some(&session_id));
                     st.retain_blocks(|bk| !(bk.host_key == host_key && bk.session_id == session_id));
                     st.bump_topology();
                     st.forwards.retain(|f| {
@@ -14320,9 +14357,13 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 // (Not on the events' own thread of work: a bridge's
                 // command may take as long as the person takes to answer
                 // Passwords, and the host's events go on meanwhile.)
+                let clipboard = match req.action.as_str() {
+                    "olo.clipboard.get" | "olo.clipboard.set" => terminal_metadata::ClipboardGrant::capture(&self.state, host_key, ctrl, true, None),
+                    _ => None,
+                };
                 let (inner, ctrl, host_key) = (self.clone(), ctrl.clone(), host_key.to_owned());
                 tokio::spawn(async move {
-                    match inner.handle_client_perform(&host_key, req.action.clone(), req.args.clone(), req.session_id.clone(), req.block_id.clone(), req.requester.principal.pid).await {
+                    match inner.handle_client_perform(&host_key, req.action, req.args, req.session_id, req.block_id, req.requester.principal.pid, clipboard).await {
                         Some(answer) => {
                             let _ = ctrl.client_reply_ok(&req.call_id, answer).await;
                         }
@@ -14338,6 +14379,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn handle_client_perform(
         self: &Arc<Self>,
         host_key: &str,
@@ -14346,6 +14388,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         session_id: Option<String>,
         block_id: Option<String>,
         requester_pid: Option<u32>,
+        clipboard: Option<terminal_metadata::ClipboardGrant>,
     ) -> Option<Value> {
         // What a tab's child may ask of this computer (`olo agent start
         // --desktop none|screens=NAME,…|inherit`) is said before anything
@@ -14607,23 +14650,19 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                         return None;
                     }
                     const TEXT: [&str; 5] = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "TEXT", "STRING"];
-                    let read = tokio::task::spawn_blocking(|| olo_kit_base::clipboard::read(&TEXT)).await;
-                    return Some(match read {
-                        Ok(Ok(bytes)) => json!({ "ok": true, "stdout": String::from_utf8_lossy(&bytes.unwrap_or_default()) }),
-                        Ok(Err(e)) => json!({ "ok": false, "stderr": format!("olo: the clipboard couldn't be read: {e}\n") }),
-                        Err(e) => json!({ "ok": false, "stderr": format!("olo: the clipboard couldn't be read: {e}\n") }),
-                    });
+                    return clipboard?.read(&self.state, || olo_kit_base::clipboard::read(&TEXT)).await;
                 }
                 "olo.agent.start" | "olo.agent.list" | "olo.agent.status" | "olo.agent.read" | "olo.agent.watch" | "olo.agent.send" | "olo.agent.approve" | "olo.agent.stop" | "olo.agent.prune"
                 | "olo.agent.focus" => {
                     return Some(self.handle_agent_action(host_key, &action, args, session_id, block_id).await);
                 }
                 "olo.clipboard.set" => {
-                    if !policy.allow_remote_control {
+                    let grant = clipboard?;
+                    if !policy.allow_remote_control || !grant.current(&self.state) {
                         return None;
                     }
                     if let Some(text) = args.as_ref().and_then(|a| a.get("text")).and_then(Value::as_str) {
-                        (self.notify)(HubNotice::SetClipboard(text.to_owned()));
+                        (self.notify)(HubNotice::SetClipboard(ClipboardWrite::new(grant, text.to_owned())));
                     }
                     return done;
                 }
@@ -14946,6 +14985,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     st.agent_states.remove(&(host_key.to_owned(), id));
                 }
             }
+            st.update_links(host_key, None);
             st.bump_topology();
             Self::reconcile_locked(&mut st, host_key, &was_minded, false, snapshot_arrived)
         };
@@ -18386,6 +18426,36 @@ mod tests {
     /// pane beside the one with the keyboard (a bell there kept the
     /// tab's dot lit for good), nor its child tabs' panes, whose news
     /// the dot is lit for too. Another tab's stays unread.
+    #[test]
+    fn seeing_a_split_tab_cancels_held_notices_only_for_its_panes() {
+        use olo_rex_client::{BlockInfo, LayerView, WindowView};
+        let mut state = HubState::test_empty();
+        let key = |id: &str| BlockKey { host_key: "local".into(), session_id: "studio".into(), block_id: id.into() };
+        let tab = |id: &str, ids: &[&str]| WindowView {
+            window_id: id.into(),
+            layers: vec![LayerView { blocks: ids.iter().map(|id| BlockInfo { block_id: (*id).into(), ..Default::default() }).collect(), ..Default::default() }],
+            ..Default::default()
+        };
+        let session = SessionView { session_id: "studio".into(), active_window_id: Some("work".into()), windows: vec![tab("work", &["a", "b"]), tab("other", &["c"])], ..Default::default() };
+        for id in ["a", "b", "c"] {
+            let mut pane = BlockRuntime::new(40, 12, &TerminalTheme::default());
+            pane.agent_activity = AgentActivity::Blocked;
+            pane.marked_unread(Some(AgentActivity::Blocked));
+            let notice = PendingPaneNotice { title: "Waiting".into(), body: String::new(), kind: olo_kit::notify::NoteKind::Important };
+            let held = HeldPaneNotice { notice, activity: Some(AgentActivity::Blocked), blocked_gen: Some(pane.blocked_gen), seq: 1, timer: None };
+            state.held_pane_notices.insert(key(id), vec![held]);
+            state.blocks.insert(key(id), Arc::new(Mutex::new(pane)));
+        }
+        assert_eq!(state.seen_in_tab("local", &session), [key("a"), key("b")]);
+        assert!(state.seen_in_tab("local", &session).is_empty());
+        for id in ["a", "b", "c"] {
+            let pane = state.blocks[&key(id)].lock().unwrap();
+            assert_eq!(pane.unread, id == "c");
+            assert_eq!(state.held_pane_notices.contains_key(&key(id)), id == "c");
+            assert_eq!(pane.delivered_blocked_gen == Some(pane.blocked_gen), id != "c");
+        }
+    }
+
     #[test]
     fn the_tab_in_front_is_seen_whole() {
         let bk = |block_id: &str| BlockKey { host_key: "local".into(), session_id: "s1".into(), block_id: block_id.into() };

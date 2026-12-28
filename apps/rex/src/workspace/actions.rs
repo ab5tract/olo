@@ -173,9 +173,10 @@ impl RexWindow {
             "client.tab.goto" | "client.tab.next" | "client.tab.previous" | "window.next" | "window.previous" | "client.tab.move" | "window.move_left" | "window.move_right" => {
                 let Some((host, view)) = self.resolve_active_session() else { return Some(ProviderRun::refused("Choose a session.")) };
                 let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                let (live, top) = top_level_window_indices(&st.subagents, &host, &view);
+                let tree = st.tab_tree(&host, &view.session_id);
+                let (live, top) = top_level_window_indices(tree, &host, &view);
                 let Some(active) = view.active_window() else { return Some(ProviderRun::refused("Choose a tab.")) };
-                let root = st.subagents.root_ancestor(&host, &view.session_id, &active.window_id, &live);
+                let root = tree.root_ancestor(&host, &view.session_id, &active.window_id, &live);
                 let Some(i) = top.iter().position(|&n| view.windows[n].window_id == root) else { return Some(ProviderRun::refused("The tab closed.")) };
                 let count = top.len();
                 let edit = if matches!(provider, "client.tab.move" | "window.move_left" | "window.move_right") {
@@ -229,12 +230,42 @@ pub(super) fn rename_target(window: WinId, host: &str, session: &str, target: wo
     .local(window);
 }
 
-pub(crate) fn transferred(moved: workspace::Transfer) {
-    {
+pub(crate) struct MovingNotes {
+    held: Vec<Target>,
+    control: olo_rex_client::ControlClient,
+}
+
+pub(crate) fn hold_notes(control: &olo_rex_client::ControlClient, owns: impl Fn(&BlockKey) -> bool) -> Option<MovingNotes> {
+    crate::alternate::profile()?;
+    HUB.get()?;
+    let held = APP.get()?.lock().unwrap_or_else(|e| e.into_inner()).attention.hold(owns);
+    (!held.is_empty()).then(|| MovingNotes { held, control: control.clone() })
+}
+
+impl MovingNotes {
+    fn resolve(&mut self, attention: &mut Attention, moved: Option<&workspace::Transfer>) -> Option<(Target, Option<String>)> {
+        let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+        attention.resolve(&mut self.held, &self.control, &state, moved)
+    }
+}
+
+impl Drop for MovingNotes {
+    // On cancellation or an unverified reply, retire any orphaned alerts.
+    fn drop(&mut self) {
+        if !self.held.is_empty() {
+            let _ = self.resolve(&mut app().attention, None);
+        }
+    }
+}
+
+pub(crate) fn transferred(moved: workspace::Transfer, mut held: Option<MovingNotes>) {
+    let click = {
         let mut state = app();
+        let click = held.as_mut().and_then(|n| n.resolve(&mut state.attention, Some(&moved)));
         moved.move_broadcast(&mut state.broadcast_windows);
         state.attention.transferred(&moved);
-    }
+        click
+    };
     crate::ui::preferences::transferred(&moved);
     quick_terminal::transferred(&moved);
     let windows: Vec<_> = wins().map.values().filter(|s| s.role == WinRole::Workspace).map(|s| s.handle.clone()).collect();
@@ -245,6 +276,9 @@ pub(crate) fn transferred(moved: workspace::Transfer) {
             window.moved_presentation(&moved);
             cx.invalidate();
         });
+    }
+    if let Some((target, token)) = click {
+        show_target(target, token);
     }
 }
 

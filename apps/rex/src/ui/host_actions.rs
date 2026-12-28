@@ -98,7 +98,7 @@ impl Choice {
         if !host.is_local && crate::hub::routes::validate(address).is_err() {
             return None;
         }
-        Some(Self { key: key.to_owned(), label: host.label.clone(), address: address.clone(), original, instance: host.host_instance_id, connection: host.screens_conn_id, waiting, preferred })
+        Some(Self { key: key.to_owned(), label: host.label.clone(), address: address.clone(), original, instance: host.host_instance_id, connection: host.control_generation(), waiting, preferred })
     }
 
     fn check(&self, state: &HubState, operation: Operation) -> Result<(), String> {

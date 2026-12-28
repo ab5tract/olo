@@ -85,8 +85,12 @@ view palettePages() for line rex.commands {
         CommandPage("Appearance", id: "looks", groups: ["View", "Interface", "Themes"],
             keywords: ["color", "size", "font", "theme", "style"])
         CommandPage("Activity", id: "activity", groups: ["Activity", "Notifications"],
-            keywords: ["bell", "alerts", "sounds"]) {
+            keywords: ["bell", "alerts", "sounds", "unread", "mute", "priority"]) {
             CommandItem("Show activity", command: "client.sidebar.activity.toggle")
+            CommandItem("Group activity by priority", command: "client.sidebar.activity.by_priority")
+            CommandItem("Group activity by session", command: "client.sidebar.activity.by_session")
+            CommandItem("Mute or unmute this tab", command: "client.tab.mute")
+            CommandItem("Mark this pane read or unread", command: "client.tab.unread")
         }
         CommandPage("All Settings", id: "settings", groups: ["settings"], hint: "Find a setting…")
         CommandItem("Open Preferences", command: "client.settings")

@@ -424,27 +424,29 @@ impl RexWindow {
         let tab_icons = icons.filter(|_| draw_icons);
         let mut extra_icons = Vec::new();
         let mut top_ids: Vec<String> = Vec::new();
-        // Selecting a parent returns to the last child shown under it.
-        let mut shown_ids: Vec<String> = Vec::new();
+        // Clicks on the active group go to the parent. Moving its
+        // presentation must keep the child currently on screen.
+        let mut shown_ids = Vec::new();
         let mut active_tab_idx = 0usize;
         {
             let marks = quick_terminal::markers(hk, &sess.session_id);
             let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
             let names = crate::hub::session_tab_names(&st, hk, sess);
-            let (live, top_indices) = top_level_window_indices(&st.subagents, hk, sess);
+            let tree = st.tab_tree(hk, &sess.session_id);
+            let (live, top_indices) = top_level_window_indices(tree, hk, sess);
             let active_raw_id = sess.active_window_id.as_deref().or_else(|| sess.windows.first().map(|w| w.window_id.as_str()));
-            let active_root_id = active_raw_id.map(|id| st.subagents.root_ancestor(hk, &sess.session_id, id, &live));
+            let active_root_id = active_raw_id.map(|id| tree.root_ancestor(hk, &sess.session_id, id, &live));
             let active_is_child = active_raw_id.is_some_and(|raw| active_root_id.as_deref() != Some(raw));
 
             for (strip_idx, &w_idx) in top_indices.iter().enumerate() {
                 let w = &sess.windows[w_idx];
                 top_ids.push(w.window_id.clone());
-                shown_ids.push(self.tab_to_show(&st, hk, sess, &w.window_id, &live));
                 let is_active_root = active_root_id.as_deref() == Some(w.window_id.as_str());
+                let shown = active_raw_id.filter(|_| is_active_root).map(str::to_owned).unwrap_or_else(|| self.tab_to_show(&st, hk, sess, &w.window_id, &live));
                 if is_active_root {
                     active_tab_idx = strip_idx;
                 }
-                let descendants = st.subagents.descendants_tree(hk, &sess.session_id, &w.window_id, &live);
+                let descendants = tree.descendants_tree(hk, &sess.session_id, &w.window_id, &live);
                 let children_count = if tabs.child_tabs { descendants.len() } else { 0 };
                 let child_active = tabs.child_tabs && is_active_root && active_is_child;
 
@@ -514,7 +516,7 @@ impl RexWindow {
                 let words: Vec<String> = [what, help_words(&tab_help)].into_iter().flatten().collect();
                 strip_tabs.push(StripTab {
                     label: label.into(),
-                    faded: marks.get(&w.window_id).map(|reason| (*reason).into()),
+                    faded: marks.get(&shown).map(|reason| (*reason).into()),
                     icon: icon_fn,
                     status: (!words.is_empty()).then(|| words.join("; ").into()),
                     unread: tab_unread,
@@ -522,6 +524,7 @@ impl RexWindow {
                     child_active,
                     ..Default::default()
                 });
+                shown_ids.push(shown);
             }
         }
         if strip_tabs.is_empty() {
@@ -537,7 +540,7 @@ impl RexWindow {
                     if let Some(id) = shown_ids.get(*i)
                         && !quick_terminal::reveal_tab(win_id, &hk, &sid, id)
                     {
-                        hub.select_window(&hk, &sid, id);
+                        hub.select_window(&hk, &sid, if *i == active_tab_idx { &ids[*i] } else { id });
                     }
                 }
                 StripAction::Close(i) => {
@@ -547,11 +550,15 @@ impl RexWindow {
                 }
                 StripAction::New => request_new_tab(&hub, win_id, &hk, &sid),
                 StripAction::TearOff { tab, .. } if crate::alternate::profile().is_some() => {
-                    if let Some(id) = ids.get(*tab) {
+                    if let Some(id) = shown_ids.get(*tab) {
                         quick_terminal::detach(win_id, &hk, &sid, id, true).local(win_id);
                     }
                 }
-                StripAction::Menu(i, at) => return WinMsg::TabMenu(*i, *at),
+                StripAction::Menu(i, at) => {
+                    if let (Some(top), Some(shown)) = (ids.get(*i), shown_ids.get(*i)) {
+                        return WinMsg::TabMenu { host: hk.clone(), session: sid.clone(), top: top.clone(), shown: shown.clone(), at: *at };
+                    }
+                }
                 StripAction::TreeMenu(i, bounds) => return WinMsg::TabTreeMenu(*i, *bounds),
                 StripAction::Move { from, to, .. } => {
                     if let Some(before) = crate::hub::moved_before(&ids, *from, *to) {
@@ -574,14 +581,15 @@ impl RexWindow {
         let info = {
             let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
             let live: HashSet<String> = sess.windows.iter().map(|w| w.window_id.clone()).collect();
-            st.subagents.by_window(hk, &sess.session_id, active_wid).filter(|_| st.subagents.is_child_window(hk, &sess.session_id, active_wid, &live)).map(|entry| {
+            let tree = st.tab_tree(hk, &sess.session_id);
+            tree.by_window(hk, &sess.session_id, active_wid).filter(|_| tree.is_child_window(hk, &sess.session_id, active_wid, &live)).map(|entry| {
                 let names = crate::hub::session_tab_names(&st, hk, sess);
                 let mut chain: Vec<(String, String)> = Vec::new();
                 let mut cur = entry.parent_window_id.clone();
                 let mut seen = HashSet::new();
                 seen.insert(entry.window_id.clone());
                 while seen.insert(cur.clone()) {
-                    if let Some(sub) = st.subagents.by_window(hk, &sess.session_id, &cur) {
+                    if let Some(sub) = tree.by_window(hk, &sess.session_id, &cur) {
                         let next = sub.parent_window_id.clone();
                         let t = sub.display_title();
                         chain.push((cur.clone(), t));

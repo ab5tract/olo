@@ -18,12 +18,14 @@ static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
 pub(super) struct Calls {
+    generation: Option<u64>,
     pending: HashMap<String, Pending>,
     recent: VecDeque<String>,
     tail: Option<oneshot::Receiver<()>>,
     scripts: HashMap<String, std::sync::Weak<scripts::Invocation>>,
     results: Option<oneshot::Receiver<()>>,
     revocations: u64,
+    pub(super) clipboard_revocations: u64,
 }
 
 struct Pending {
@@ -55,6 +57,15 @@ impl Calls {
         }
     }
 
+    pub(super) fn follow_policy(&mut self, policy: crate::settings::HostBridgePolicy) {
+        if !policy.allow_ui_remote_control {
+            self.revoke();
+        }
+        if !policy.allow_remote_control {
+            self.clipboard_revocations = self.clipboard_revocations.wrapping_add(1);
+        }
+    }
+
     pub(super) fn revoke(&mut self) {
         self.revocations = self.revocations.wrapping_add(1);
         self.scripts.clear();
@@ -68,6 +79,24 @@ impl Calls {
 impl Drop for Calls {
     fn drop(&mut self) {
         self.revoke();
+    }
+}
+
+impl HostRuntime {
+    // Every hosted control connection has its own lifetime. Agent Screens
+    // still receives a separate pin only after SSH verification.
+    pub(super) fn publish_control(&mut self, control: &ControlClient, hosted: bool) {
+        self.client_calls.generation = hosted.then(crate::screens_sock::next_conn_id);
+        self.control = Some(control.clone());
+    }
+
+    pub(crate) fn control_generation(&self) -> u64 {
+        self.client_calls.generation.unwrap_or(self.screens_conn_id)
+    }
+
+    fn control_pin(&self) -> Option<(u64, u64)> {
+        let generation = self.control_generation();
+        (self.host_instance_id != 0 && (self.is_local || generation != 0)).then_some((self.host_instance_id, generation))
     }
 }
 
@@ -85,13 +114,15 @@ impl Source {
         if h.conn_state != HostConnState::Connected {
             return None;
         }
-        Some(Self { host: host.into(), generation: host_live_pin_in(&state.hosts, host)?, revocations: h.client_calls.revocations, control: h.control.clone()? })
+        Some(Self { host: host.into(), generation: h.control_pin()?, revocations: h.client_calls.revocations, control: h.control.clone()? })
     }
 
     pub(crate) fn current(&self, state: &HubState) -> bool {
         !self.control.is_closed()
-            && host_live_pin_in(&state.hosts, &self.host) == Some(self.generation)
-            && state.hosts.get(&self.host).is_some_and(|h| h.conn_state == HostConnState::Connected && h.control.as_ref().is_some_and(|c| c.same_connection(&self.control)))
+            && state
+                .hosts
+                .get(&self.host)
+                .is_some_and(|h| h.conn_state == HostConnState::Connected && h.control_pin() == Some(self.generation) && h.control.as_ref().is_some_and(|c| c.same_connection(&self.control)))
     }
 
     pub(crate) fn allowed(&self, state: &HubState) -> bool {

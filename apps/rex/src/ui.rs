@@ -575,11 +575,7 @@ fn handle_hub_notice(notice: HubNotice) {
                     a.keymap.rebuild(&[], &[], &[]);
                 }
                 if a.attention.has_notes() {
-                    a.attention.prune(|target| match target {
-                        Target::Host(h) => st.hosts.contains_key(h),
-                        Target::Pane(p) => st.blocks.contains_key(p),
-                        Target::Session { host_key, session_id } => st.hosts.get(host_key).is_some_and(|h| h.session_summaries.iter().any(|row| &row.session_id == session_id)),
-                    });
+                    a.attention.prune(&st);
                 }
             }
             broadcast_msg(WinMsg::Redraw);
@@ -600,9 +596,9 @@ fn handle_hub_notice(notice: HubNotice) {
                 a.lock().unwrap_or_else(|e| e.into_inner()).attention.show(target, title, body, kind, activity);
             }
         }
-        HubNotice::SetClipboard(text) => {
+        HubNotice::SetClipboard(write) => {
             if let Some(w) = workspace() {
-                w.messenger().send(WinMsg::SetClipboard(text));
+                w.messenger().send(WinMsg::SetClipboard(write));
             }
         }
         // (In the window showing the asking pane, as its own Quick Look.)
@@ -1489,7 +1485,7 @@ pub enum WinMsg {
     RevealInTracker(BlockKey, String),
     /// Dismiss the current status-bar error banner (`×` button).
     DismissFeedback,
-    SetClipboard(String),
+    SetClipboard(crate::hub::ClipboardWrite),
     PasteText(terminal_actions::PasteTarget, String),
     CopyScanned(Box<copy_history::Scanned>),
     /// A picture pasted (its type and bytes): to the pane's host, its path typed.
@@ -1532,7 +1528,13 @@ pub enum WinMsg {
     /// A tab's menu's Rename (its host, its session, the tab).
     RenameTab(String, String, String),
     /// A tab's menu asked for (which top-level tab, where the pointer is).
-    TabMenu(usize, Point<Pixels>),
+    TabMenu {
+        host: String,
+        session: String,
+        top: String,
+        shown: String,
+        at: Point<Pixels>,
+    },
     /// A tab's child-tab tree popover asked for (which top-level tab, anchor bounds).
     TabTreeMenu(usize, Bounds<Pixels>),
     /// The child-tab tree popover closed.
@@ -3509,7 +3511,7 @@ impl RexWindow {
             let hub = the_hub().clone();
             let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
             let live: HashSet<String> = sess.windows.iter().map(|w| w.window_id.clone()).collect();
-            st.subagents.root_ancestor(hk, &sess.session_id, window, &live)
+            st.tab_tree(hk, &sess.session_id).root_ancestor(hk, &sess.session_id, window, &live)
         };
         let pane = crate::alternate::profile().and_then(|_| selected_block(sess)).map(str::to_owned);
         self.went.shows(Place::Tab { host: hk.clone(), session: sess.session_id.clone(), window: window.to_owned(), pane }, Some(&top));
@@ -3575,8 +3577,9 @@ impl RexWindow {
     /// one last shown under it, a child tab of its; `top` itself where
     /// that is gone, and where `top` is the tab in front already.
     fn tab_to_show(&self, st: &crate::hub::HubState, hk: &str, sess: &olo_rex_client::SessionView, top: &str, live: &HashSet<String>) -> String {
-        let in_front = sess.active_window_id.as_deref().is_some_and(|id| st.subagents.root_ancestor(hk, &sess.session_id, id, live) == top);
-        self.went.chosen(hk, &sess.session_id, top, in_front, |w| live.contains(w) && st.subagents.root_ancestor(hk, &sess.session_id, w, live) == top)
+        let tree = st.tab_tree(hk, &sess.session_id);
+        let in_front = sess.active_window_id.as_deref().is_some_and(|id| tree.root_ancestor(hk, &sess.session_id, id, live) == top);
+        self.went.chosen(hk, &sess.session_id, top, in_front, |w| live.contains(w) && tree.root_ancestor(hk, &sess.session_id, w, live) == top)
     }
 
     fn jump_to(&mut self, target: JumpTarget, cx: &mut olo_kit::Cx<Self>) {
@@ -5215,8 +5218,14 @@ impl RexWindow {
                 let pane = if content_visible { self.focused_block_key() } else { None };
                 // (The tab in front is looked at: all its dot stands
                 // for is seen, not the pane with the keyboard alone.)
+                let mut read = Vec::new();
                 if content_visible && let Some((host, session)) = &sess_info {
-                    hub.state.lock().unwrap_or_else(|e| e.into_inner()).tab_seen(host, session);
+                    let mut state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if crate::alternate::profile().is_some() {
+                        read = state.seen_in_tab(host, session);
+                    } else {
+                        state.tab_seen(host, session);
+                    }
                 }
                 hub.set_window_front_pane(self.id, pane.clone());
                 let front = match pane {
@@ -5224,7 +5233,11 @@ impl RexWindow {
                     None if content_visible && let Some((host, session)) = &sess_info => Target::Session { host_key: host.clone(), session_id: session.session_id.clone() },
                     None => Target::Host(self.active_host.clone()),
                 };
-                app().attention.showing(self.id, front);
+                let mut app = app();
+                for key in read {
+                    app.attention.withdraw(key);
+                }
+                app.attention.showing(self.id, front);
             }
         }
         // Sync Deskbar + window tab unread badge!
@@ -5233,13 +5246,7 @@ impl RexWindow {
         let has_unread = if let Some(model) = preferences.as_ref() {
             let count = {
                 let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.blocks
-                    .values()
-                    .filter(|b| {
-                        let pane = b.lock().unwrap_or_else(|e| e.into_inner());
-                        pane.unread && !pane.muted && model.signals(pane.unread_activity).badge
-                    })
-                    .count()
+                model.unread_tabs(&st)
             };
             app().attention.badge(count.try_into().unwrap_or(u32::MAX));
             count != 0
@@ -5919,7 +5926,7 @@ impl RexWindow {
                         }
                         let live: HashSet<String> = v.windows.iter().map(|w| w.window_id.clone()).collect();
                         for (tab, w) in v.windows.iter().enumerate() {
-                            let is_child = st.subagents.is_child_window(&h.key, &v.session_id, &w.window_id, &live);
+                            let is_child = st.tab_tree(&h.key, &v.session_id).is_child_window(&h.key, &v.session_id, &w.window_id, &live);
                             for b in w.all_blocks() {
                                 let bk = BlockKey { host_key: h.key.clone(), session_id: v.session_id.clone(), block_id: b.block_id.clone() };
                                 if let Some(br) = st.blocks.get(&bk) {
@@ -7078,8 +7085,10 @@ impl View for RexWindow {
                     cx.invalidate();
                 }
             }
-            WinMsg::SetClipboard(txt) => {
-                olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string(txt));
+            WinMsg::SetClipboard(write) => {
+                if let Some(text) = write.into_text(the_hub()) {
+                    olo_kit::clipboard::write(olo_kit::ClipboardItem::new_string(text));
+                }
             }
             WinMsg::PasteText(target, text) => self.review_paste(target, text, cx),
             WinMsg::CopyScanned(scanned) => self.copy_scanned(*scanned, cx),
@@ -7488,12 +7497,20 @@ impl View for RexWindow {
                 cx.request_close();
             }
             WinMsg::RenameSession(hk, sid) => self.rename_session(&hk, &sid),
-            WinMsg::TabMenu(i, at) => {
+            WinMsg::TabMenu { host, session, top, shown, at } => {
                 let Some((hk, sess)) = self.resolve_active_session() else { return };
+                if host != hk || session != sess.session_id {
+                    return;
+                }
                 let hub_ref = the_hub().clone();
-                let (live, top_indices, running_kids) = {
+                let (i, top_indices, running_kids) = {
                     let st = hub_ref.state.lock().unwrap_or_else(|e| e.into_inner());
-                    let (live, top_indices) = top_level_window_indices(&st.subagents, &hk, &sess);
+                    let tree = st.tab_tree(&hk, &session);
+                    let (live, top_indices) = top_level_window_indices(tree, &hk, &sess);
+                    let Some(i) = top_indices.iter().position(|&index| sess.windows[index].window_id == top) else { return };
+                    if !live.contains(&shown) || tree.root_ancestor(&hk, &session, &shown, &live) != top {
+                        return;
+                    }
                     let running_kids: Vec<RunningChild> = top_indices
                         .get(i)
                         .map(|&widx| {
@@ -7512,12 +7529,11 @@ impl View for RexWindow {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    (live, top_indices, running_kids)
+                    (i, top_indices, running_kids)
                 };
-                let _ = live;
                 let Some(&w_idx) = top_indices.get(i) else { return };
                 let tab = sess.windows[w_idx].window_id.clone();
-                let address = quick_terminal::Address::new(&hk, &sess.session_id, &tab);
+                let address = quick_terminal::Address::new(&hk, &sess.session_id, &shown);
                 let count = top_indices.len();
                 let top_ids: Vec<String> = top_indices.iter().map(|&idx| sess.windows[idx].window_id.clone()).collect();
                 let panes = sess.windows.get(w_idx).map(|w| tab_agent_panes(the_hub(), &hk, &sess.session_id, w)).unwrap_or_default();
@@ -7623,7 +7639,8 @@ impl View for RexWindow {
                 let hub_ref = the_hub().clone();
                 let (parent_wid, parent_label, parent_detail, rows, active_wid, is_side) = {
                     let st = hub_ref.state.lock().unwrap_or_else(|e| e.into_inner());
-                    let (live, top_indices) = top_level_window_indices(&st.subagents, &hk, &sess);
+                    let tree = st.tab_tree(&hk, &sess.session_id);
+                    let (live, top_indices) = top_level_window_indices(tree, &hk, &sess);
                     let Some(&w_idx) = top_indices.get(i) else { return };
                     let names = crate::hub::session_tab_names(&st, &hk, &sess);
                     let parent_win = &sess.windows[w_idx];
@@ -7646,13 +7663,14 @@ impl View for RexWindow {
                             }
                         }
                     }
-                    let descendants = st.subagents.descendants_tree(&hk, &sess.session_id, &parent_wid, &live);
+                    let descendants = tree.descendants_tree(&hk, &sess.session_id, &parent_wid, &live);
                     let mut rows = Vec::with_capacity(descendants.len());
                     for row in descendants {
                         let bk = BlockKey { host_key: hk.clone(), session_id: sess.session_id.clone(), block_id: row.entry.block_id.clone() };
                         let act = st.blocks.get(&bk).map(|br| br.lock().unwrap_or_else(|e| e.into_inner()).agent_activity).unwrap_or(AgentActivity::Idle);
                         let held = st.made_tab_holds(&bk, &row.entry);
-                        rows.push((row, act, held));
+                        let reported = st.subagents.by_window(&hk, &sess.session_id, &row.entry.window_id).is_some();
+                        rows.push((row, act, held, reported));
                     }
                     let active_wid = sess.active_window_id.clone().or_else(|| sess.windows.first().map(|w| w.window_id.clone()));
                     let is_side = st.settings.toolbar_layout == ToolbarLayout::Side;
@@ -7673,13 +7691,17 @@ impl View for RexWindow {
                     menu = apply_detail(menu, h, act);
                 }
                 let mut running_kids: Vec<RunningChild> = Vec::new();
-                for (row, act, (tab_agent, held)) in &rows {
+                for (row, act, (tab_agent, held), reported) in &rows {
                     let harness = held.as_deref().unwrap_or(row.entry.cli.chrome_name());
                     let command = !row.entry.cli.is_agent() && !tab_agent;
                     menu = menu
                         .item(row.entry.display_title(), format!("win:{}", row.entry.window_id))
                         .tree(row.depth, row.is_last, row.guides.clone())
                         .checked(active_wid.as_deref() == Some(row.entry.window_id.as_str()));
+                    // A remembered tab is a navigation target only.
+                    if !*reported {
+                        continue;
+                    }
                     if command || matches!(act, AgentActivity::Blocked | AgentActivity::Error | AgentActivity::Working) {
                         running_kids.push(RunningChild { window_id: row.entry.window_id.clone(), name: row.entry.display_title(), command, minder: row.entry.is_shared_minder() });
                     }
@@ -8809,7 +8831,7 @@ fn render_single_pane(
             // known to be: the size is handed on all the same.)
             let g = br_paint.lock().unwrap_or_else(|e| e.into_inner());
             let want = (want_cols, want_rows, cw_px, ch_px);
-            !g.other_size_owner && (g.geometry != Some(want) || g.size.needs_ask(want))
+            g.can_resize_for_view() && (g.geometry != Some(want) || g.size.needs_ask(want))
         };
         if resize && hub_paint.resize_block(&bk_paint, want_cols, want_rows, cw_px, ch_px) {
             if let Some(slot) = wins().map.get(&win_id) {

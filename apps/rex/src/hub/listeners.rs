@@ -73,9 +73,20 @@ pub(crate) struct Pin {
     pub sessions: Vec<(String, String)>,
     instance: u64,
     control: Option<ControlClient>,
+    pub(super) route: Option<super::routes::SavedRoute>,
 }
 
 impl Pin {
+    pub(super) fn same_host(&self, host: &super::HostRuntime) -> bool {
+        if self.key != host.key || self.label != host.label {
+            return false;
+        }
+        match (&self.control, &host.control) {
+            (None, None) => self.instance == host.host_instance_id,
+            _ => self.matches(host),
+        }
+    }
+
     fn matches(&self, host: &super::HostRuntime) -> bool {
         host.host_instance_id == self.instance && self.control.as_ref().zip(host.control.as_ref()).is_some_and(|(a, b)| !a.is_closed() && a.same_connection(b))
     }
@@ -111,6 +122,7 @@ impl RexHub {
             sessions: host.session_summaries.iter().map(|s| (s.session_id.clone(), s.label.clone())).collect(),
             instance: host.host_instance_id,
             control: host.control.clone(),
+            route: super::routes::SavedRoute::capture(&state, key),
         })
     }
 

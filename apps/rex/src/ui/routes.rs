@@ -80,7 +80,7 @@ pub(super) async fn request(key: &str, stop: bool, permit: Permit) -> Result<ser
 
 #[derive(Clone)]
 enum Action {
-    Route(String),
+    Route(Box<Pin>, String),
     Start(Box<Pin>, String, Request),
     Stop(ForwardId),
     Update(Box<local::Plan>),
@@ -224,7 +224,7 @@ impl Panel {
             return;
         }
         let text = olo_kit::tr!("Use {} the next time you connect to {}? The current connection will stay open.", route, self.host.label);
-        self.confirm("Preferred Route", &text, "Use Route", Action::Route(route), cx);
+        self.confirm("Preferred Route", &text, "Use Route", Action::Route(Box::new(self.host.clone()), route), cx);
     }
 
     fn start(&mut self, cx: &mut Cx<Self>) {
@@ -288,14 +288,13 @@ impl View for Panel {
                 }
                 self.busy = true;
                 self.notice = olo_kit::words::tr("Checking the connection…").to_string();
-                let host = self.host.clone();
                 let hub = the_hub();
                 let to = cx.messenger();
                 let worker = hub.clone();
                 let cancel = self.cancel.clone();
                 hub.spawn(async move {
                     let result = match action {
-                        Action::Route(url) => worker.prefer_route(&host.key, &url).map(|_| "The next connection will use this route.".to_owned()),
+                        Action::Route(host, url) => worker.prefer_route(&host, &url).map(|_| "The next connection will use this route.".to_owned()),
                         Action::Update(plan) => {
                             let progress = to.clone();
                             local::apply(*plan, cancel, move |line| {

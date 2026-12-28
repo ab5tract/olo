@@ -62,6 +62,31 @@ impl Signals {
 }
 
 impl SettingsModel {
+    /// Count each tab once, including its floating panes. The server may
+    /// reuse pane IDs in another session or on another host.
+    pub(crate) fn unread_tabs(&self, state: &crate::hub::HubState) -> usize {
+        if !self.flag("client.setting.notifications.activity.dock_badge") {
+            return 0;
+        }
+        let mut unread = std::collections::HashSet::new();
+        for (key, block) in &state.blocks {
+            let pane = block.lock().unwrap_or_else(|e| e.into_inner());
+            if pane.unread && !pane.muted && (pane.explicit_unread || self.signals(pane.unread_activity).badge) {
+                unread.insert((&key.host_key, &key.session_id, &key.block_id));
+            }
+        }
+        if unread.is_empty() {
+            return 0;
+        }
+        let mut count = 0;
+        for (host, state) in &state.hosts {
+            for (session, view) in &state.sessions {
+                count += view.windows.iter().filter(|tab| tab.all_blocks().any(|b| unread.contains(&(host, session, &b.block_id)))).count();
+            }
+        }
+        count
+    }
+
     fn activity_rule(&self, activity: Option<AgentActivity>) -> Option<&Value> {
         use AgentActivity::*;
         let status = match activity {
@@ -136,6 +161,49 @@ mod tests {
         MutedTab::set(&mut muted, "host", "one", "destination", "a", false).unwrap();
         assert_eq!(muted.len(), 1);
         assert!(!muted[0].matches("host", "one", "source", "a"));
+    }
+
+    #[test]
+    fn a_split_tab_has_one_badge_even_when_two_hosts_reuse_its_ids() {
+        use crate::hub::{BlockKey, BlockRuntime, HubState};
+        use olo_rex_client::{BlockInfo, LayerView, SessionView, WindowView};
+        use olo_rex_vt::TerminalTheme;
+        use olo_sync::Mutex;
+        use std::{collections::HashMap, sync::Arc};
+
+        let mut state = HubState::test_empty();
+        let mut model = SettingsModel::from_native(&Settings::default());
+        let key = |host: &str, id: &str| BlockKey { host_key: host.into(), session_id: "work".into(), block_id: id.into() };
+        let layer = |ids: &[&str]| LayerView { blocks: ids.iter().map(|id| BlockInfo { block_id: (*id).into(), ..Default::default() }).collect(), ..Default::default() };
+        for host in ["one", "two"] {
+            let tab = WindowView { window_id: "build".into(), layers: vec![layer(&["a", "b"]), layer(&["float"])], ..Default::default() };
+            let session = SessionView { session_id: "work".into(), windows: vec![tab], ..Default::default() };
+            state.hosts.insert(host.into(), HostRuntime::test_connected(host, HashMap::from([("work".into(), session)])));
+            for id in ["a", "b", "float"] {
+                state.blocks.insert(key(host, id), Arc::new(Mutex::new(BlockRuntime::new(40, 12, &TerminalTheme::default()))));
+            }
+        }
+        let mark = |host, pane, unread| state.blocks[&key(host, pane)].lock().unwrap().set_user_unread(unread);
+        mark("one", "a", true);
+        mark("one", "b", true);
+        assert_eq!(model.unread_tabs(&state), 1);
+        mark("one", "float", true);
+        mark("two", "a", true);
+        assert_eq!(model.unread_tabs(&state), 2);
+        mark("one", "a", false);
+        mark("one", "b", false);
+        assert_eq!(model.unread_tabs(&state), 2);
+        state.blocks[&key("one", "float")].lock().unwrap().muted = true;
+        assert_eq!(model.unread_tabs(&state), 1);
+        model.apply("client.setting.notifications.activity.dock_badge", &json!({"value":false})).unwrap();
+        assert_eq!(model.unread_tabs(&state), 0);
+        model.apply("client.setting.notifications.activity.dock_badge", &json!({"value":true})).unwrap();
+        model.apply("client.setting.notifications.activity.status_working", &json!({"dock_badge":false})).unwrap();
+        // A new report with no badge cannot hide a deliberate reminder.
+        state.blocks[&key("two", "a")].lock().unwrap().marked_unread(Some(AgentActivity::Working));
+        assert_eq!(model.unread_tabs(&state), 1);
+        mark("two", "a", false);
+        assert_eq!(model.unread_tabs(&state), 0);
     }
 
     #[test]

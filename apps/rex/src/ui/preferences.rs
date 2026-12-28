@@ -257,11 +257,11 @@ impl RexWindow {
         }
         let blocks = tab.all_blocks().filter(|b| block.is_none_or(|id| b.block_id == id)).map(|b| {
             let key = BlockKey { host_key: host.clone(), session_id: session.session_id.clone(), block_id: b.block_id.clone() };
-            st.blocks.get(&key).cloned()
+            st.blocks.get(&key).cloned().map(|block| (key, block))
         });
         let Some(panes) = blocks.collect::<Option<Vec<_>>>().filter(|v| !v.is_empty()) else { return ProviderRun::refused("The requested pane has closed.") };
         let next = explicit.unwrap_or_else(|| {
-            if unread { !panes.iter().any(|b| b.lock().unwrap_or_else(|e| e.into_inner()).unread) } else { !panes.iter().all(|b| b.lock().unwrap_or_else(|e| e.into_inner()).muted) }
+            if unread { !panes.iter().any(|(_, b)| b.lock().unwrap_or_else(|e| e.into_inner()).unread) } else { !panes.iter().all(|(_, b)| b.lock().unwrap_or_else(|e| e.into_inner()).muted) }
         });
         if !unread {
             let Some(instance) = st.hosts.get(&host).and_then(crate::attention::instance) else {
@@ -272,15 +272,26 @@ impl RexWindow {
             }
             st.settings.save();
         }
-        for block in panes {
+        let withdraw = if unread { !next } else { next };
+        for (key, block) in &panes {
             let mut pane = block.lock().unwrap_or_else(|e| e.into_inner());
             if unread {
                 pane.set_user_unread(next);
             } else {
                 pane.muted = next;
             }
+            drop(pane);
+            if withdraw {
+                st.acknowledge_pane(key);
+            }
         }
         drop(st);
+        if withdraw {
+            let mut app = app();
+            for (key, _) in panes {
+                app.attention.withdraw(key);
+            }
+        }
         broadcast_msg(WinMsg::Redraw);
         ProviderRun::done(json!(next))
     }

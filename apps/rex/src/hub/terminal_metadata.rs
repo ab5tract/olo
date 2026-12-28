@@ -167,6 +167,83 @@ impl BlockRuntime {
     }
 }
 
+// A host may reconnect under the same name. Revoking a permission and
+// granting it again also ends requests made under the previous grant.
+#[derive(Clone)]
+pub(super) struct ClipboardGrant {
+    host: String,
+    instance: u64,
+    control: ControlClient,
+    revocations: Option<u64>,
+    block: Option<(BlockKey, std::sync::Weak<Mutex<BlockRuntime>>)>,
+}
+
+impl ClipboardGrant {
+    pub(super) fn capture(state: &Mutex<HubState>, host_key: &str, control: &ControlClient, require_grant: bool, key: Option<&BlockKey>) -> Option<Self> {
+        let state = state.lock().unwrap_or_else(|e| e.into_inner());
+        let host = state.hosts.get(host_key)?;
+        let block = match key {
+            Some(key) => Some((key.clone(), Arc::downgrade(state.blocks.get(key)?))),
+            None => None,
+        };
+        let grant = Self { host: host_key.to_owned(), instance: host.host_instance_id, control: control.clone(), revocations: require_grant.then_some(host.client_calls.clipboard_revocations), block };
+        grant.allowed(&state).then_some(grant)
+    }
+
+    fn allowed(&self, state: &HubState) -> bool {
+        let Some(host) = state.hosts.get(&self.host) else { return false };
+        host.host_instance_id == self.instance
+            && !self.control.is_closed()
+            && host.control.as_ref().is_some_and(|live| live.same_connection(&self.control))
+            && self.revocations.is_none_or(|n| n == host.client_calls.clipboard_revocations && state.settings.policy_for_host(&self.host, host.is_local).allow_remote_control)
+            && self.block.as_ref().is_none_or(|(key, pane)| state.blocks.get(key).is_some_and(|live| pane.ptr_eq(&Arc::downgrade(live))))
+    }
+
+    pub(super) fn current(&self, state: &Mutex<HubState>) -> bool {
+        self.allowed(&state.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(super) async fn read(self, state: &Arc<Mutex<HubState>>, read: impl FnOnce() -> Result<Option<Vec<u8>>, String> + Send + 'static) -> Option<Value> {
+        let (grant, live) = (self.clone(), state.clone());
+        let result = tokio::task::spawn_blocking(move || grant.current(&live).then(read)).await;
+        let answer = match result {
+            Ok(None) => return None,
+            Ok(Some(Ok(bytes))) => json!({ "ok": true, "stdout": String::from_utf8_lossy(&bytes.unwrap_or_default()) }),
+            Ok(Some(Err(e))) => json!({ "ok": false, "stderr": format!("olo: the clipboard couldn't be read: {e}\n") }),
+            Err(e) => json!({ "ok": false, "stderr": format!("olo: the clipboard couldn't be read: {e}\n") }),
+        };
+        self.current(state).then_some(answer)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ClipboardWrite {
+    grant: ClipboardGrant,
+    stamp: u64,
+    text: String,
+}
+
+impl std::fmt::Debug for ClipboardWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipboardWrite").finish_non_exhaustive()
+    }
+}
+
+impl ClipboardWrite {
+    pub(super) fn new(grant: ClipboardGrant, text: String) -> Self {
+        let stamp = CLIPBOARD_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
+        Self { grant, stamp, text }
+    }
+
+    fn current(&self, state: &Mutex<HubState>) -> bool {
+        self.stamp == CLIPBOARD_WRITES.load(std::sync::atomic::Ordering::Relaxed) && self.grant.current(state)
+    }
+
+    pub(crate) fn into_text(self, hub: &RexHub) -> Option<String> {
+        self.current(&hub.state).then_some(self.text)
+    }
+}
+
 impl RexHubInner {
     pub(super) fn terminal_clipboard(self: &Arc<Self>, host: &str, ctrl: &ControlClient, session_id: String, block_id: String, selection: bool, payload: &Value) {
         let alternate = crate::alternate::profile().is_some();
@@ -174,38 +251,35 @@ impl RexHubInner {
             return;
         }
         let key = BlockKey { host_key: host.into(), session_id, block_id };
-        let allowed = move |state: &HubState, ctrl: &ControlClient, key: &BlockKey| {
-            let Some(host) = state.hosts.get(&key.host_key) else { return false };
-            // Legacy Rex accepts OSC 52 from a connected terminal. The alternate
-            // client uses the host's clipboard grant for both event sources.
-            host.control.as_ref().is_some_and(|live| live.same_connection(ctrl))
-                && (!alternate || state.blocks.contains_key(key) && state.settings.policy_for_host(&key.host_key, host.is_local).allow_remote_control)
-        };
-        if !allowed(&self.state.lock().unwrap_or_else(|e| e.into_inner()), ctrl, &key) {
-            return;
-        }
-        let stamp = CLIPBOARD_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        // Legacy Rex accepts OSC 52 from a connected terminal. The alternate
+        // client uses the host's clipboard grant for both event sources.
+        let Some(grant) = ClipboardGrant::capture(&self.state, host, ctrl, alternate, alternate.then_some(&key)) else { return };
         if let Some(text) = payload["text"].as_str().filter(|s| s.len() as u64 <= CLIPBOARD_MOST) {
-            (self.notify)(HubNotice::SetClipboard(text.to_owned()));
+            (self.notify)(HubNotice::SetClipboard(ClipboardWrite::new(grant, text.to_owned())));
             return;
         }
         let Some(id) = payload["id"].as_u64() else { return };
         let Some(bytes) = payload["bytes"].as_u64().filter(|&n| n <= CLIPBOARD_MOST) else { return };
         let (ctrl, state, notify) = (ctrl.clone(), self.state.clone(), self.notify.clone());
+        let mut write = ClipboardWrite::new(grant, String::new());
         tokio::spawn(async move {
-            let current = || CLIPBOARD_WRITES.load(std::sync::atomic::Ordering::Relaxed) == stamp && allowed(&state.lock().unwrap_or_else(|e| e.into_inner()), &ctrl, &key);
-            let mut text = String::new();
-            while current() {
+            while write.current(&state) {
                 let chunk = if selection {
-                    ctrl.terminal_blob_read(&key.session_id, &key.block_id, id, text.len()).await
+                    ctrl.terminal_blob_read(&key.session_id, &key.block_id, id, write.text.len()).await
                 } else {
-                    ctrl.terminal_clipboard_read(&key.session_id, &key.block_id, Some(id), text.len()).await
+                    ctrl.terminal_clipboard_read(&key.session_id, &key.block_id, Some(id), write.text.len()).await
                 };
-                let Ok(chunk) = chunk else { return };
-                let Some(eof) = append_clipboard(&mut text, id, bytes, &chunk.payload) else { return };
+                // The server retains copied text for a limited time. A stale
+                // request must not overwrite a newer copy or report its failure.
+                let Some(eof) = chunk.ok().and_then(|r| append_clipboard(&mut write.text, id, bytes, &r.payload)) else {
+                    if alternate && write.current(&state) {
+                        notify(HubNotice::Said(olo_kit::words::tr("The copied text is unavailable. Copy it again.").into()));
+                    }
+                    return;
+                };
                 if eof {
-                    if current() {
-                        notify(HubNotice::SetClipboard(text));
+                    if write.current(&state) {
+                        notify(HubNotice::SetClipboard(write));
                     }
                     return;
                 }
@@ -232,6 +306,59 @@ mod tests {
 
     fn block() -> BlockRuntime {
         BlockRuntime::new(24, 6, &TerminalTheme::default())
+    }
+
+    #[test]
+    fn revocation_during_a_clipboard_read_discards_the_reply_even_after_regrant() {
+        let hub = RexHub::test_offline(|_| {});
+        hub.rt.block_on(async {
+            let (ctrl, _requests) = hub.test_requests().await;
+            let mut host = HostRuntime::test_connected("work", HashMap::new());
+            host.control = Some(ctrl.clone());
+            hub.state.lock().unwrap().hosts.insert("work".into(), host);
+            let allow = |state: &mut HubState, value| {
+                let policy = crate::settings::HostBridgePolicy { allow_remote_control: value, ..Default::default() };
+                state.hosts.get_mut("work").unwrap().client_calls.follow_policy(policy.clone());
+                state.settings.host_policies.insert("work".into(), policy);
+            };
+            let capture = || ClipboardGrant::capture(&hub.state, "work", &ctrl, true, None);
+            allow(&mut hub.state.lock().unwrap(), true);
+            let first = capture().unwrap();
+            let answer = first.clone().read(&hub.state, || Ok(Some(b"first".to_vec()))).await.unwrap();
+            assert_eq!(answer["stdout"], "first");
+
+            let state = hub.state.clone();
+            let pending = first.clone().read(&hub.state, move || {
+                let mut state = state.lock().unwrap();
+                allow(&mut state, false);
+                allow(&mut state, true);
+                Ok(Some(b"old".to_vec()))
+            });
+            assert!(pending.await.is_none());
+            assert!(first.read(&hub.state, || panic!("the old grant reached the clipboard again")).await.is_none());
+            let fresh = capture().unwrap();
+            assert!(fresh.current(&hub.state));
+            let (next, _requests) = hub.test_requests().await;
+            hub.state.lock().unwrap().hosts.get_mut("work").unwrap().control = Some(next);
+            assert!(!fresh.current(&hub.state));
+            assert!(capture().is_none());
+        });
+    }
+
+    #[test]
+    fn a_replacement_pane_does_not_inherit_a_pending_clipboard_write() {
+        let hub = RexHub::test_offline(|_| {});
+        let (ctrl, _requests) = hub.rt.block_on(hub.test_requests());
+        let key = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "b".into() };
+        let mut host = HostRuntime::test_connected("local", HashMap::new());
+        host.is_local = true;
+        host.control = Some(ctrl.clone());
+        hub.state.lock().unwrap().hosts.insert("local".into(), host);
+        hub.state.lock().unwrap().blocks.insert(key.clone(), Arc::new(Mutex::new(block())));
+        let grant = ClipboardGrant::capture(&hub.state, "local", &ctrl, true, Some(&key)).unwrap();
+        assert!(grant.current(&hub.state));
+        hub.state.lock().unwrap().blocks.insert(key, Arc::new(Mutex::new(block())));
+        assert!(!grant.current(&hub.state));
     }
 
     #[test]

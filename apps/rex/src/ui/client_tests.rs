@@ -177,6 +177,103 @@ fn select_copy_test_pane(desk: &Desk) -> Arc<Mutex<crate::hub::BlockRuntime>> {
 }
 
 #[test]
+fn prompt_jumps_keep_an_unmarked_viewport_and_stop_at_the_first_mark() {
+    let Some(desk) = Desk::open("prompt_jumps_keep_an_unmarked_viewport_and_stop_at_the_first_mark") else { return };
+    let profile = crate::test_dir::new("rex-unmarked-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let block = select_copy_test_pane(&desk);
+    drawn(&desk.window, |_| ());
+    {
+        let mut b = block.lock().unwrap();
+        b.terminal.vt_write(&b"plain output\r\n".repeat(320));
+        b.terminal.scroll_to_row(12).unwrap();
+    }
+    let top = || block.lock().unwrap().terminal.scrollbar().offset;
+    assert_eq!(top(), 12);
+    for command in ["client.prompt.previous", "client.prompt.next"] {
+        desk.run(command);
+        assert_eq!(top(), 12);
+    }
+    {
+        let mut b = block.lock().unwrap();
+        b.terminal.scroll_to_bottom().unwrap();
+        b.terminal.vt_write(b"\x1b]133;A\x07first\x1b]133;B\x07\r\n\x1b]133;C\x07");
+        b.terminal.vt_write(&b"output\r\n".repeat(6));
+        b.terminal.vt_write(b"\x1b]133;D;0\x07\x1b]133;A\x07second\x1b]133;B\x07\r\n\x1b]133;C\x07");
+        b.terminal.vt_write(&b"output\r\n".repeat(320));
+    }
+    for (command, expected) in [("client.prompt.previous", "second"), ("client.prompt.previous", "first"), ("client.prompt.previous", "first"), ("client.prompt.next", "second")] {
+        desk.run(command);
+        assert_eq!(block.lock().unwrap().terminal.viewport_row_text(0).trim_end(), expected);
+    }
+    // Start in plain output beyond the last marked prompt.
+    let after = top() + 12;
+    block.lock().unwrap().terminal.scroll_delta(12).unwrap();
+    desk.run("client.prompt.next");
+    assert_eq!(top(), after);
+}
+
+#[test]
+fn literal_wide_search_and_keyboard_yank_follow_the_selected_cells_across_a_soft_wrap() {
+    let Some(desk) = Desk::open("literal_wide_search_and_keyboard_yank_follow_the_selected_cells_across_a_soft_wrap") else { return };
+    let profile = crate::test_dir::new("rex-wide-yank-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let block = select_copy_test_pane(&desk);
+    drawn(&desk.window, |_| ());
+    let cols = {
+        let mut b = block.lock().unwrap();
+        let cols = b.terminal.size().0;
+        assert!(cols >= 10);
+        b.terminal.vt_write("aa界b界c\r\n".as_bytes());
+        b.terminal.vt_write(&vec![b'x'; usize::from(cols - 2)]);
+        b.terminal.vt_write("界e\u{301}nd".as_bytes());
+        cols
+    };
+    let cursor = || {
+        let b = block.lock().unwrap();
+        let c = b.copy_mode.as_ref().unwrap();
+        (c.col, c.row)
+    };
+    let copied = || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        olo_kit::clipboard::paste_item(move |item| tx.send(item.and_then(|v| v.text())).unwrap());
+        rx.recv_timeout(WAIT).unwrap().unwrap()
+    };
+    desk.run("pane.copy_mode.enter");
+    desk.key("g->g");
+    desk.key("f->f");
+    drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert("界".into())));
+    assert_eq!(cursor(), (2, 0));
+    desk.key(";->;");
+    assert_eq!(cursor(), (5, 0));
+    desk.key(",->,");
+    assert_eq!(cursor(), (2, 0));
+    desk.key("v->v");
+    desk.key("l->l");
+    assert_eq!(cursor(), (4, 0));
+    desk.key("y->y");
+    assert_eq!(copied(), "界b");
+    desk.run("pane.copy_mode.enter");
+    desk.key("g->g");
+    desk.key("down");
+    desk.key("end");
+    assert_eq!(cursor(), (cols - 2, 1));
+    desk.key("v->v");
+    desk.key("down");
+    desk.key("home");
+    assert_eq!(cursor(), (0, 2));
+    desk.key("enter");
+    assert_eq!(copied(), "界e\u{301}");
+    assert!(block.lock().unwrap().copy_mode.is_none());
+    desk.run("pane.copy_mode.enter");
+    desk.key("g->g");
+    desk.key("down");
+    desk.key("end");
+    desk.key("shift-d->D");
+    assert_eq!(copied(), "界");
+}
+
+#[test]
 fn committed_words_are_literal_in_copy_mode() {
     let Some(desk) = Desk::open("committed_words_are_literal_in_copy_mode") else { return };
     let profile = crate::test_dir::new("rex-committed-");
@@ -846,6 +943,113 @@ fn expired_and_disconnected_prompts_cannot_submit_a_reused_call_id() {
     desk.key("enter");
     assert_eq!(desk.reply("same")["result"], json!({"text":"after"}));
     assert!(old.try_recv().is_err());
+}
+
+#[test]
+fn copied_selections_and_clipboard_ids_use_their_own_readers_and_report_unavailable_text() {
+    if !isolated("ui::client_tests::copied_selections_and_clipboard_ids_use_their_own_readers_and_report_unavailable_text", true) {
+        return;
+    }
+    let _lint = Lint::new();
+    let profile = crate::test_dir::new("rex-clipboard-ids-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let (send, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    let hub = RexHub::test_offline(move |n| {
+        if matches!(n, HubNotice::SetClipboard(_) | HubNotice::Said(_)) {
+            send.send(n).unwrap();
+        }
+    });
+    let (ctrl, mut requests) = hub.rt.block_on(hub.test_requests());
+    let mut host = crate::hub::HostRuntime::test_connected("local", HashMap::new());
+    host.is_local = true;
+    host.control = Some(ctrl.clone());
+    hub.state.lock().unwrap().hosts.insert("local".into(), host);
+    let key = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "b".into() };
+    let block = crate::hub::BlockRuntime::new(16, 4, &TerminalTheme::default());
+    hub.state.lock().unwrap().blocks.insert(key, Arc::new(Mutex::new(block)));
+    let event = |name: &str, id: u64| {
+        json!({
+            "session_id":"s", "event":{"type":"block_event","payload":{
+                "block_id":"b", "creator_name":"com.superlogical.terminal",
+                "event":name, "payload":{"id":id, "bytes":5}
+            }}
+        })
+    };
+    hub.rt.block_on(async {
+        tokio::time::timeout(WAIT, async {
+            for (name, id, method) in [("selection_copied", 51, "com.superlogical.terminal.blob_read"), ("clipboard_written", 52, "com.superlogical.terminal.clipboard_read")] {
+                hub.test_event(&ctrl, "session_event", event(name, id)).await;
+                for (offset, data, eof) in [(0, "é", false), (2, "界", true)] {
+                    let (request, reply) = requests.recv().await.unwrap();
+                    assert_eq!(request["method"], method);
+                    assert_eq!(request["payload"]["args"], json!({"id":id,"offset":offset}));
+                    reply.send(json!({"id":id,"data":data,"total":5,"eof":eof})).unwrap();
+                }
+                let HubNotice::SetClipboard(write) = notices.recv().await.unwrap() else { panic!("missing copy") };
+                assert_eq!(write.into_text(&hub).as_deref(), Some("é界"));
+            }
+            // A replacement payload is never a substitute for the requested ID.
+            hub.test_event(&ctrl, "session_event", event("selection_copied", 53)).await;
+            let (_, reply) = requests.recv().await.unwrap();
+            reply.send(json!({"id":54,"data":"other","total":5,"eof":true})).unwrap();
+            assert!(matches!(notices.recv().await.unwrap(), HubNotice::Said(text) if !text.is_empty() && !text.contains("other")));
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
+fn queued_host_copies_observe_clipboard_revocation_before_writing() {
+    let Some(mut desk) = Desk::open("queued_host_copies_observe_clipboard_revocation_before_writing") else { return };
+    let profile = crate::test_dir::new("rex-clipboard-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let key = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "b".into() };
+    let block = crate::hub::BlockRuntime::new(16, 4, &TerminalTheme::default());
+    desk.hub.state.lock().unwrap().blocks.insert(key, Arc::new(Mutex::new(block)));
+    let copied = || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        olo_kit::clipboard::paste_item(move |item| tx.send(item.and_then(|v| v.text())).unwrap());
+        rx.recv_timeout(WAIT).unwrap().unwrap()
+    };
+    let event = |text: &str| {
+        json!({
+            "session_id":"s", "event":{"type":"block_event","payload":{
+                "block_id":"b", "creator_name":"com.superlogical.terminal",
+                "event":"selection_copied", "payload":{"text":text}
+            }}
+        })
+    };
+    // Clipboard permission and the permission to run UI actions are independent.
+    desk.grant(false);
+    desk.request("first", "olo.clipboard.set", json!({"text":"first"}), 0);
+    assert_eq!(desk.reply("first")["result"]["ok"], true);
+    drawn(&desk.window, |_| ());
+    assert_eq!(copied(), "first");
+    desk.event("session_event", event("second"));
+    drawn(&desk.window, |_| ());
+    assert_eq!(copied(), "second");
+
+    for source in ["bridge", "selection"] {
+        desk.hub.state.lock().unwrap().settings.host_policies.get_mut("local").unwrap().allow_remote_control = true;
+        let (ready, paused) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        desk.window.update(move |_, _| {
+            ready.send(()).unwrap();
+            wait.recv_timeout(WAIT).unwrap();
+        });
+        paused.recv_timeout(WAIT).unwrap();
+        if source == "bridge" {
+            desk.request("held", "olo.clipboard.set", json!({"text":"old bridge text"}), 0);
+            assert_eq!(desk.reply("held")["result"]["ok"], true);
+        } else {
+            desk.event("session_event", event("old selection"));
+        }
+        desk.hub.state.lock().unwrap().settings.host_policies.get_mut("local").unwrap().allow_remote_control = false;
+        resume.send(()).unwrap();
+        drawn(&desk.window, |_| ());
+        assert_eq!(copied(), "second", "{source}");
+    }
 }
 
 #[test]

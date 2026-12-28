@@ -56,3 +56,48 @@ fn remote_requests_keep_sixteen_waiting_and_have_bounded_action_deadlines() {
         assert!(replies.try_recv().is_err());
     });
 }
+
+#[test]
+fn hosted_http_controls_have_distinct_generations_without_a_screens_pin() {
+    let hub = RexHub::test_offline(|_| {});
+    let (control, _replies) = hub.rt.block_on(hub.test_replies());
+    let key = "test-http-control";
+    let mut host = HostRuntime::test_connected(key, HashMap::new());
+    host.endpoint_raw = "http://127.0.0.1:8123".into();
+    host.screens_conn_id = 0;
+    host.publish_control(&control, false);
+    {
+        let mut state = hub.state.lock().unwrap();
+        state.hosts.insert(key.into(), host);
+        assert!(Source::capture(&state, key).is_none());
+        state.hosts.get_mut(key).unwrap().publish_control(&control, true);
+    }
+    let first = {
+        let state = hub.state.lock().unwrap();
+        let source = Source::capture(&state, key).unwrap();
+        assert!(source.current(&state));
+        assert!(!source.allowed(&state));
+        assert!(host_live_pin_in(&state.hosts, key).is_none());
+        assert!(!host_matches_pin_in(&state.hosts, key, source.generation.0, source.generation.1));
+        source
+    };
+    {
+        let mut state = hub.state.lock().unwrap();
+        // Reuse the mock socket so generation alone must reject the old source.
+        let host = state.hosts.get_mut(key).unwrap();
+        host.clear_protocol();
+        host.publish_control(&control, true);
+        assert!(!first.current(&state));
+        let second = Source::capture(&state, key).unwrap();
+        assert!(second.current(&state));
+        assert_ne!(first.generation, second.generation);
+    }
+    hub.rt.block_on(hub.disconnect_host_checked(key, |_| Ok(()))).unwrap();
+    LET_GO.lock().unwrap_or_else(|e| e.into_inner()).retain(|host| host != key);
+    let state = hub.state.lock().unwrap();
+    let host = &state.hosts[key];
+    assert_eq!(host.conn_state, HostConnState::Disconnected);
+    assert!(host.control.is_none() && host.client_calls.generation.is_none());
+    assert_eq!(host.screens_conn_id, 0);
+    assert!(Source::capture(&state, key).is_none());
+}

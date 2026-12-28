@@ -199,6 +199,36 @@ pub(super) async fn browser(hub: &RexHub, host: &str) -> (Pane, Requests) {
 }
 
 #[test]
+fn a_browser_keeps_the_grid_that_supplied_its_drag_cells() {
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (pane, mut requests) = browser(&hub, "browser").await;
+        {
+            let mut block = pane.block.lock().unwrap();
+            block.creator_name.clone_from(&pane.info.creator_name);
+            block.inline(InlineApc::Resize { cols: 85, rows: 27, cell_width_px: 9, cell_height_px: 16, owner: None }, None).unwrap();
+            assert!(!block.can_resize_for_view());
+        }
+        assert!(!hub.resize_block(&pane.key, 70, 19, 8, 14));
+        let (send, theme) = tokio::sync::watch::channel(Arc::new(TerminalTheme::default()));
+        drop(send);
+        let report = RexHubInner::tell_colours(&pane.ctrl, &pane.key, &pane.block, theme);
+        tokio::time::timeout(Duration::from_secs(1), report).await.unwrap();
+        assert!(requests.try_recv().is_err());
+        let mut block = pane.block.lock().unwrap();
+        assert_eq!(block.terminal.size(), (85, 27));
+        assert_eq!(block.geometry, Some((85, 27, 9, 16)));
+        assert!(block.size.wanted.is_none());
+        block.creator_name.clear();
+        assert!(block.can_resize_for_view(), "legacy shell without a creator name");
+        block.creator_name = TERMINAL.into();
+        assert!(block.can_resize_for_view());
+        block.other_size_owner = true;
+        assert!(!block.can_resize_for_view());
+    });
+}
+
+#[test]
 fn a_cross_host_drop_keeps_source_paths_private_and_stops_from_either_pane() {
     let hub = RexHub::test_offline(|_| {});
     hub.rt.block_on(async {

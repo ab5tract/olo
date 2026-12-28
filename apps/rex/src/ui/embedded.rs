@@ -33,14 +33,14 @@ pub(super) struct HostVisits(Vec<(String, u64, u64, String)>);
 
 impl HostVisits {
     pub(super) fn remember(&mut self, host: &crate::hub::HostRuntime, session: &str) {
-        if self.0.last().is_some_and(|(key, generation, connection, last)| key == &host.key && *generation == host.host_instance_id && *connection == host.screens_conn_id && last == session) {
+        if self.0.last().is_some_and(|(key, generation, connection, last)| key == &host.key && *generation == host.host_instance_id && *connection == host.control_generation() && last == session) {
             return;
         }
         self.0.retain(|(key, ..)| key != &host.key);
         if self.0.len() == 64 {
             self.0.remove(0);
         }
-        self.0.push((host.key.clone(), host.host_instance_id, host.screens_conn_id, session.to_owned()));
+        self.0.push((host.key.clone(), host.host_instance_id, host.control_generation(), session.to_owned()));
     }
 
     pub(super) fn returning(&self, host: &crate::hub::HostRuntime) -> Option<String> {
@@ -48,7 +48,7 @@ impl HostVisits {
             return None;
         }
         let selected =
-            self.0.iter().find_map(|(key, generation, connection, id)| (key == &host.key && *generation == host.host_instance_id && *connection == host.screens_conn_id).then_some(id.as_str()));
+            self.0.iter().find_map(|(key, generation, connection, id)| (key == &host.key && *generation == host.host_instance_id && *connection == host.control_generation()).then_some(id.as_str()));
         let index = selected_session_index(&host.session_summaries, selected, 0)?;
         Some(host.session_summaries[index].session_id.clone())
     }

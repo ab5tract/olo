@@ -53,3 +53,59 @@ fn route_and_forward_fields_are_distinct_and_cancel_with_the_caller() {
     let dismissed = desk.hub.rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), result).await }).unwrap();
     assert!(dismissed.is_err());
 }
+
+#[test]
+fn a_route_confirmation_cannot_follow_a_saved_host_to_a_new_connection() {
+    let Some(desk) = Desk::open("ui::routes::tests::a_route_confirmation_cannot_follow_a_saved_host_to_a_new_connection") else { return };
+    let profile = crate::test_dir::new("rex-preferred-route-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let key = "studio";
+    let address = "http://127.0.0.1:8123";
+    let alternative = "http://127.0.0.1:8124";
+    let (first, _one) = desk.hub.rt.block_on(desk.hub.test_replies());
+    let (second, _two) = desk.hub.rt.block_on(desk.hub.test_replies());
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let mut host = crate::hub::HostRuntime::test_connected(key, Default::default());
+        host.endpoint_raw = address.into();
+        host.control = Some(first);
+        host.server_status = Some(olo_rex_client::ServerStatus { host_id: Some("server-a".into()), ..Default::default() });
+        state.hosts.insert(key.into(), host);
+        let record = olo_protocol::RexHost { id: key.into(), label: key.into(), endpoint: address.into(), ..Default::default() };
+        crate::shared::apply(&olo_protocol::RexSettings { hosts: vec![record], ..Default::default() }, &mut state.settings);
+    }
+    let shown = desk.hub.listener_host(key).unwrap();
+    {
+        // Replace the connection without changing the displayed ID, label or address.
+        let mut state = desk.hub.state.lock().unwrap();
+        let host = state.hosts.get_mut(key).unwrap();
+        host.control = Some(second);
+        host.server_status.as_mut().unwrap().host_id = Some("server-b".into());
+    }
+    assert!(desk.hub.prefer_route(&shown, alternative).is_err());
+    assert!(desk.hub.state.lock().unwrap().settings.route_choices.is_empty());
+
+    let current = desk.hub.listener_host(key).unwrap();
+    assert!(desk.hub.prefer_route(&current, "http://other@127.0.0.1:8124").is_err());
+    desk.hub.prefer_route(&current, alternative).unwrap();
+    assert!(desk.hub.prefer_route(&current, address).is_err(), "an older question must not overwrite the newer choice");
+    let state = desk.hub.state.lock().unwrap();
+    let choice = &state.settings.route_choices[key];
+    assert_eq!(choice.host_id, "server-b");
+    assert_eq!(choice.endpoints[0], alternative);
+    assert_eq!(state.hosts[key].endpoint_raw, address);
+    drop(state);
+
+    // An offline user may still switch back to a previously verified route.
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let host = state.hosts.get_mut(key).unwrap();
+        host.control = None;
+        host.server_status = None;
+        host.conn_state = crate::hub::HostConnState::Disconnected;
+        host.screens_conn_id = 0;
+    }
+    let offline = desk.hub.listener_host(key).unwrap();
+    desk.hub.prefer_route(&offline, address).unwrap();
+    assert_eq!(desk.hub.state.lock().unwrap().settings.route_choices[key].endpoints[0], address);
+}

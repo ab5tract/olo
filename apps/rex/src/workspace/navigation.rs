@@ -60,12 +60,13 @@ impl RexWindow {
         if !self.presentation.groups.open(host, &session.session_id, selected) {
             return vec![];
         }
-        let (live, top) = top_level_window_indices(&state.subagents, host, session);
+        let tree = state.tab_tree(host, &session.session_id);
+        let (live, top) = top_level_window_indices(tree, host, session);
         top.into_iter()
             .map(|i| {
                 let top = &session.windows[i].window_id;
                 let id = self.tab_to_show(state, host, session, top, &live);
-                let active = session.active_window_id.as_deref().is_some_and(|id| state.subagents.root_ancestor(host, &session.session_id, id, &live) == *top);
+                let active = session.active_window_id.as_deref().is_some_and(|id| tree.root_ancestor(host, &session.session_id, id, &live) == *top);
                 SessionTab { id, title: labels.get(i).cloned().unwrap_or_else(|| top.clone()), selected: selected && active }
             })
             .collect()

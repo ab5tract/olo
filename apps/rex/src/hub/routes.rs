@@ -97,6 +97,30 @@ fn alternatives(state: &HubState, key: &str) -> Vec<String> {
     ordered
 }
 
+/// The saved address can differ from the one serving the current session.
+/// Keep both the verified identity and the previous choice until confirmation.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct SavedRoute {
+    original: String,
+    host_id: Option<String>,
+    previous: Option<(String, String)>,
+    generation: u64,
+}
+
+impl SavedRoute {
+    pub(super) fn capture(state: &HubState, key: &str) -> Option<Self> {
+        let host = state.hosts.get(key).filter(|h| !h.is_local)?;
+        let mut matches = state.settings.saved_hosts.iter().filter(|h| h.id == key);
+        let saved = matches.next()?;
+        if matches.next().is_some() || saved.label != host.label {
+            return None;
+        }
+        let previous = preferred(state, key);
+        let host_id = if host.control.is_some() { host.server_status.as_ref().and_then(|status| status.host_id.clone()) } else { previous.as_ref().map(|(_, id)| id.clone()) };
+        Some(Self { original: saved.endpoint.clone(), host_id, previous, generation: host.control_generation() })
+    }
+}
+
 impl super::HostRuntime {
     /// A manual retry is queued before its first Connecting notice.
     pub(crate) fn awaiting_connection(&self) -> bool {
@@ -139,28 +163,25 @@ impl RexHub {
 
     /// Called after the user confirms the displayed address. An open
     /// connection keeps its own route until the user reconnects it.
-    pub(crate) fn prefer_route(&self, key: &str, locator: &str) -> Result<(), String> {
+    pub(crate) fn prefer_route(&self, pin: &super::listeners::Pin, locator: &str) -> Result<(), String> {
+        let key = pin.key.as_str();
         if crate::alternate::profile().is_none() || key == "local" {
             return Err("Choose a saved OTalk host.".into());
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let saved = state.settings.saved_hosts.iter().find(|h| h.id == key).ok_or("This host is no longer saved.")?;
-        if account(locator).map_err(|e| e.to_string())? != account(&saved.endpoint).map_err(|e| e.to_string())? {
+        let saved = pin.route.as_ref().ok_or("This host is no longer saved.")?;
+        if !state.hosts.get(key).is_some_and(|host| pin.same_host(host)) || SavedRoute::capture(&state, key).as_ref() != Some(saved) {
+            return Err("The host or its connection changed. Choose the host again.".into());
+        }
+        if account(locator).map_err(|e| e.to_string())? != account(&saved.original).map_err(|e| e.to_string())? {
             return Err("Save a different account as a separate host.".into());
         }
-        let host_id = state
-            .hosts
-            .get(key)
-            .filter(|h| !h.is_local && h.control.is_some())
-            .and_then(|h| h.server_status.as_ref()?.host_id.clone())
-            .or_else(|| state.settings.route_choices.get(key).filter(|r| r.original == saved.endpoint).map(|r| r.host_id.clone()))
-            .filter(|id| !id.is_empty())
-            .ok_or("Connect to this host first to verify its identity.")?;
+        let host_id = saved.host_id.clone().filter(|id| !id.is_empty()).ok_or("Connect to this host first to verify its identity.")?;
         let mut endpoints = alternatives(&state, key);
         let normalized = canonical(locator).map_err(|e| e.to_string())?;
         endpoints.retain(|url| !canonical(url).is_ok_and(|u| u == normalized));
         endpoints.insert(0, locator.to_owned());
-        let choice = HostRoutes { original: saved.endpoint.clone(), host_id, endpoints };
+        let choice = HostRoutes { original: saved.original.clone(), host_id, endpoints };
         state.settings.route_choices.insert(key.to_owned(), choice);
         state.settings.save();
         drop(state);

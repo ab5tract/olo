@@ -112,6 +112,13 @@ pub(super) fn on_server(h: &HostRuntime, key: &BlockKey) -> bool {
     serves(server.or(fallback.as_deref()), &info.host_id)
 }
 
+/// A picture paste follows the tab selected when the user asked for it.
+/// Other file transfers can continue while their tab is in the background.
+pub(crate) trait PictureTarget: Send + Sync {
+    fn shown(&self, key: &BlockKey) -> bool;
+    fn selected(&self, host: &HostRuntime, block: &BlockRuntime) -> bool;
+}
+
 #[derive(Clone)]
 pub(crate) struct Pane {
     pub(crate) key: BlockKey,
@@ -126,6 +133,7 @@ pub(crate) struct Pane {
     on_server: bool,
     local: bool,
     caller: Option<crate::hub::client::Source>,
+    picture: Option<Arc<dyn PictureTarget>>,
     pub(crate) permit: crate::ui::automation::Permit,
     foreground: Option<olo_rex_client::ProcessInfo>,
 }
@@ -158,6 +166,7 @@ impl RexHub {
             on_server,
             local: h.is_local && on_server,
             caller: None,
+            picture: None,
             permit: Default::default(),
         })
     }
@@ -178,7 +187,26 @@ fn view_block<'a>(h: &'a HostRuntime, k: &BlockKey) -> Option<&'a BlockInfo> {
 }
 
 impl Pane {
+    pub(crate) fn for_picture(mut self, target: impl PictureTarget + 'static) -> Self {
+        self.picture = Some(Arc::new(target));
+        self
+    }
+
+    // The host accepted the upload. Switching tabs while its reply was
+    // in flight cannot undo the insertion. Still check the source pane.
+    fn check_upload_receipt(&self) -> Result<(), String> {
+        self.check_destination(None)
+    }
+
     pub(crate) fn check(&self) -> Result<(), String> {
+        self.check_destination(self.picture.as_deref())
+    }
+
+    fn check_destination(&self, picture: Option<&dyn PictureTarget>) -> Result<(), String> {
+        // Read the window registry before taking the hub lock.
+        if picture.is_some_and(|target| !target.shown(&self.key)) {
+            return Err(CHANGED.into());
+        }
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let host = st.hosts.get(&self.key.host_key).ok_or(CHANGED)?;
         if self.caller.as_ref().is_some_and(|c| !c.allowed(&st) || !st.settings.policy_for_host(&self.key.host_key, self.local).allow_open_url)
@@ -187,6 +215,7 @@ impl Pane {
             || host.host_instance_id != self.instance
             || !host.control.as_ref().is_some_and(|live| live.same_connection(&self.ctrl))
             || !st.blocks.get(&self.key).is_some_and(|b| Arc::ptr_eq(b, &self.block))
+            || picture.is_some_and(|target| !target.selected(host, &self.block.lock().unwrap_or_else(|e| e.into_inner())))
             || !view_block(host, &self.key).is_some_and(|b| {
                 ready(b)
                     && b.host_id == self.info.host_id
