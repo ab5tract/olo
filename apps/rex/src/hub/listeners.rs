@@ -269,6 +269,7 @@ impl RexHubInner {
             let _ = EXPIRED.send(());
             if !confirmed {
                 (inner.notify)(HubNotice::Attention {
+                    owner: None,
                     activity: None,
                     target: crate::attention::Target::Host(key.host_key),
                     title: olo_kit::words::tr("Forward expired").into(),
@@ -360,6 +361,7 @@ impl RexHubInner {
                 drop(state);
                 if let Some(why) = failure {
                     (inner.notify)(HubNotice::Attention {
+                        owner: None,
                         activity: None,
                         target: crate::attention::Target::Host(previous.key),
                         title: olo_kit::words::tr("Couldn’t restore the forward").to_string(),

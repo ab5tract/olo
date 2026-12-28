@@ -1,6 +1,8 @@
 //! Olo notifications for work outside the focused workspace. A pane owns one
 //! notification until it is seen, dismissed, or its session goes away.
+mod owner;
 mod policy;
+pub(crate) use owner::Owner;
 #[cfg(test)]
 pub(crate) mod record;
 
@@ -63,9 +65,10 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Posted {
     id: NoteId,
+    owner: Option<Owner>,
     waiting: bool,
 }
 
@@ -79,12 +82,21 @@ struct Moving {
 struct Click {
     token: Option<String>,
     waiting: bool,
+    owner: Option<Owner>,
+}
+
+pub(crate) struct MovedClick {
+    pub key: BlockKey,
+    pub token: Option<String>,
+    pub owner: Owner,
 }
 
 impl Moving {
-    fn activate(&mut self, target: &Target, token: Option<String>, waiting: bool) -> Option<(Target, Option<String>)> {
+    fn activate(&mut self, target: &Target, token: Option<String>, waiting: bool, owner: Option<&Owner>) -> Option<(Target, Option<String>)> {
         if let Some(click) = self.clicks.get_mut(target) {
-            *click = Some(Click { token, waiting });
+            // NotificationClosed can remove the posted note before Rex
+            // confirms the move. Keep the original sender with the click.
+            *click = Some(Click { token, waiting, owner: owner.cloned() });
             None
         } else {
             Some((target.clone(), token))
@@ -140,7 +152,7 @@ impl Attention {
         self.notifier.play_cue(name, volume);
     }
 
-    pub fn show(&mut self, target: Target, title: String, body: String, kind: NoteKind, activity: Option<crate::agent::AgentActivity>) {
+    pub fn show(&mut self, target: Target, title: String, body: String, kind: NoteKind, activity: Option<crate::agent::AgentActivity>, owner: Option<Owner>) {
         if self.showing.values().any(|front| target.visible_in(front)) {
             return;
         }
@@ -169,8 +181,14 @@ impl Attention {
                 note.silent = true;
             }
         }
+        if let Some((now, before)) = owner.as_ref().zip(self.owner(&target))
+            && !now.same(before)
+            && let Target::Pane(key) = &target
+        {
+            self.withdraw(key.clone());
+        }
         let id = self.notifier.show(self.notes.get(&target).map(|posted| posted.id), note);
-        self.notes.insert(target, Posted { id, waiting: activity == Some(crate::agent::AgentActivity::Blocked) });
+        self.notes.insert(target, Posted { id, owner, waiting: activity == Some(crate::agent::AgentActivity::Blocked) });
     }
 
     /// A quiet notification that makes no sound and always shows (e.g. a host
@@ -228,13 +246,7 @@ impl Attention {
         held
     }
 
-    pub(crate) fn resolve(
-        &mut self,
-        held: &mut Vec<Target>,
-        control: &olo_rex_client::ControlClient,
-        state: &crate::hub::HubState,
-        moved: Option<&crate::workspace::Transfer>,
-    ) -> Option<(Target, Option<String>)> {
+    pub(crate) fn resolve(&mut self, held: &mut Vec<Target>, control: &olo_rex_client::ControlClient, state: &crate::hub::HubState, moved: Option<&crate::workspace::Transfer>) -> Option<MovedClick> {
         let mut activate = None;
         for source in held.drain(..) {
             let Target::Pane(key) = &source else { continue };
@@ -243,11 +255,23 @@ impl Attention {
             if let Some(moved) = moved {
                 target.follow(moved);
             }
-            let Some(click) = self.moving.clicks.get(&source) else { continue };
+            let Some(click) = self.moving.clicks.get_mut(&source) else { continue };
             let waiting = click.as_ref().map_or_else(|| self.notes.get(&source).is_some_and(|n| n.waiting), |c| c.waiting);
-            let live = current && target.live(state, true, waiting);
-            if let Some(click) = self.moving.finish(&source, moved, live) {
-                activate = Some(click);
+            let mut sender = click.as_mut().and_then(|c| c.owner.take());
+            let mut live = current && target.live(state, true, waiting);
+            if live && let Target::Pane(key) = &target {
+                let valid = |owner: &mut Owner| if source == target { owner.current(state, key) } else { owner.transfer(state, key) };
+                live = self.notes.get_mut(&source).and_then(|posted| posted.owner.as_mut()).is_none_or(valid);
+                if let Some(owner) = &mut sender
+                    && !valid(owner)
+                {
+                    sender = None;
+                }
+            }
+            if let Some((Target::Pane(key), token)) = self.moving.finish(&source, moved, live)
+                && let Some(owner) = sender
+            {
+                activate = Some(MovedClick { key, token, owner });
             }
             if !live && let Some(posted) = self.notes.remove(&source) {
                 self.notifier.close(posted.id);
@@ -265,7 +289,7 @@ impl Attention {
         self.notes.retain(|target, posted| {
             let mut next = target.clone();
             if next.follow(moved) {
-                changed.push((next, *posted));
+                changed.push((next, posted.clone()));
                 false
             } else {
                 true
@@ -288,6 +312,10 @@ impl Attention {
         }
     }
 
+    pub(crate) fn owner(&self, target: &Target) -> Option<&Owner> {
+        self.notes.get(target)?.owner.as_ref()
+    }
+
     pub fn has_notes(&self) -> bool {
         !self.notes.is_empty()
     }
@@ -295,7 +323,11 @@ impl Attention {
     pub(crate) fn prune(&mut self, state: &crate::hub::HubState) {
         let otalk = crate::alternate::profile().is_some();
         self.notes.retain(|target, posted| {
-            if target.live(state, otalk, posted.waiting) || self.moving.in_transit(target, state) {
+            let same = match (target, &posted.owner) {
+                (Target::Pane(key), Some(owner)) => owner.current(state, key),
+                _ => true,
+            };
+            if (same && target.live(state, otalk, posted.waiting)) || self.moving.in_transit(target, state) {
                 true
             } else {
                 self.moving.clicks.remove(target);
@@ -313,7 +345,7 @@ impl Attention {
             }
             NoteEvent::Action { id, key, token } if key == "default" => {
                 let (target, posted) = self.notes.iter().find(|(_, posted)| posted.id == id)?;
-                self.moving.activate(target, token, posted.waiting)
+                self.moving.activate(target, token, posted.waiting, posted.owner.as_ref())
             }
             NoteEvent::Closed { id } => {
                 self.notes.retain(|_, posted| posted.id != id);
@@ -371,8 +403,8 @@ mod tests {
         for (confirmed, current) in [(true, true), (false, true), (true, false)] {
             pending.clicks.insert(source.clone(), None);
             assert!(pending.in_transit(&source, &state));
-            assert_eq!(pending.activate(&pane("other"), None, false), Some((pane("other"), None)));
-            assert!(pending.activate(&source, Some("focus".into()), false).is_none());
+            assert_eq!(pending.activate(&pane("other"), None, false, None), Some((pane("other"), None)));
+            assert!(pending.activate(&source, Some("focus".into()), false, None).is_none());
             assert_eq!(pending.finish(&source, confirmed.then_some(&moved), current), (confirmed && current).then(|| (pane("new"), Some("focus".into()))));
             assert!(!pending.in_transit(&source, &state));
             assert!(pending.finish(&source, Some(&moved), true).is_none());

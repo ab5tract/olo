@@ -112,6 +112,7 @@ struct Waiting {
 
 #[derive(Default)]
 pub(super) struct Placement {
+    pub(super) incoming: std::sync::Weak<super::move_reports::Incoming>,
     waiting: VecDeque<Waiting>,
     live: Vec<Link>,
     trees: HashMap<String, SubagentRegistry>,

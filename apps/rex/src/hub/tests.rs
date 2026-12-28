@@ -119,6 +119,8 @@ fn what_a_host_is_offered_of_the_keys_is_said() {
 
 use super::*;
 
+mod alert_focus;
+
 #[test]
 fn companion_streams_follow_the_socket_chosen_for_this_control_connection() {
     let mut host = HostRuntime::test_connected("local", HashMap::new());
@@ -132,6 +134,14 @@ fn companion_streams_follow_the_socket_chosen_for_this_control_connection() {
     }
     host.endpoint = Some(RexEndpoint::Unix("chosen.sock".into()));
     assert!(matches!(host.stream_endpoint(), Some(RexEndpoint::Unix(path)) if path == PathBuf::from("chosen.sock")));
+}
+
+impl BlockRuntime {
+    pub(crate) fn test_failed_stream(&mut self, control: ControlClient) {
+        self.input_ready = false;
+        self.data_connected = false;
+        self.stream_retry = Some(Arc::new(StreamRetry { attempt: 1, control }));
+    }
 }
 
 #[test]
@@ -4008,7 +4018,7 @@ fn seeing_a_split_tab_cancels_held_notices_only_for_its_panes() {
         pane.agent_activity = AgentActivity::Blocked;
         pane.marked_unread(Some(AgentActivity::Blocked));
         let notice = PendingPaneNotice { title: "Waiting".into(), body: String::new(), kind: olo_kit::notify::NoteKind::Important };
-        let held = HeldPaneNotice { notice, activity: Some(AgentActivity::Blocked), blocked_gen: Some(pane.blocked_gen), seq: 1, timer: None };
+        let held = HeldPaneNotice { owner: None, notice, activity: Some(AgentActivity::Blocked), blocked_gen: Some(pane.blocked_gen), seq: 1, timer: None };
         state.held_pane_notices.insert(key(id), vec![held]);
         state.blocks.insert(key(id), Arc::new(Mutex::new(pane)));
     }

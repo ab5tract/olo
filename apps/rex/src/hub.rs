@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 use crate::{
     agent::{AgentActivity, Do, Going, Help, Watch, detect_agent_from_screen, which_agent},
-    attention::Target,
+    attention::{Owner as AlertOwner, Target},
     bridge,
     copy_mode::CopyMode,
     git::{GitCache, GitInfo},
@@ -49,6 +49,7 @@ pub(crate) mod files;
 pub(crate) mod client;
 pub(crate) mod listeners;
 mod manual_marks;
+mod move_reports;
 mod placement;
 pub(crate) mod routes;
 mod stream_routes;
@@ -83,6 +84,7 @@ pub enum HubNotice {
         token: u64,
     },
     Attention {
+        owner: Option<crate::attention::Owner>,
         activity: Option<AgentActivity>,
         target: Target,
         title: String,
@@ -310,6 +312,7 @@ pub struct BlockRuntime {
     pub label: String,
     pub pwd: String,
     pub program_statuses: Vec<ProgramStatusRecord>,
+    moved_report: Option<move_reports::Previous>,
     // Events can arrive while the initial program_status request is in flight.
     pending_status: Option<Vec<(u64, StatusUpdate)>>,
     /// The number of the last status request ([`Self::begin_status`]).
@@ -718,6 +721,7 @@ impl BlockRuntime {
             label: String::new(),
             pwd: String::new(),
             program_statuses: Vec::new(),
+            moved_report: None,
             pending_status: None,
             status_asked: 0,
             snapshot_seq: 0,
@@ -1182,6 +1186,7 @@ impl BlockRuntime {
         }
         let prev_blocked = self.blocked_record().cloned();
         let pending = self.pending_status.take().unwrap_or_default();
+        self.moved_report = None;
         if let Some(snapshot) = snapshot {
             self.snapshot_seq = snapshot.seq;
             self.program_statuses = snapshot.payload;
@@ -1482,12 +1487,44 @@ struct FocusTarget {
     window: String,
     block: Option<String>,
     restore: Option<String>,
+    alert: Option<Box<(BlockKey, AlertOwner)>>,
 }
 
 #[path = "workspace/dispatch.rs"]
 mod workspace_dispatch;
 
 impl FocusTarget {
+    // The pane can disappear while an earlier workspace edit waits for
+    // its reply. Do not project or send that click onto a surviving tab.
+    fn live(&self, state: &HubState) -> bool {
+        let Some((key, owner)) = self.alert.as_deref() else { return true };
+        if !owner.current(state, key) {
+            return false;
+        }
+        let host = &state.hosts[&key.host_key];
+        host.pending_focus.get(&key.session_id).is_some_and(|pending| std::ptr::eq(pending.as_ref(), self))
+            && host.sessions.get(&key.session_id).and_then(|s| s.find_block(&key.block_id)).is_some_and(|(tab, layer, pane)| {
+                tab.window_id == self.window && self.restore.as_ref().is_none_or(|id| *id == layer.layer_id) && pane.availability.as_ref().is_none_or(|a| a.is_ready())
+            })
+    }
+
+    async fn send(&self, hub: &RexHubInner, ctrl: &ControlClient, session_id: &str, switch: bool) {
+        let current = || self.alert.is_none() || self.live(&hub.state.lock().unwrap_or_else(|e| e.into_inner()));
+        if (switch || self.block.is_none()) && current() {
+            let _ = ctrl.session_focus_window(session_id, &self.window).await;
+        }
+        if let Some(layer) = &self.restore
+            && current()
+        {
+            let _ = ctrl.session_set_layer_state(session_id, layer, "normal", true).await;
+        }
+        if let Some(block) = &self.block
+            && current()
+        {
+            let _ = ctrl.session_focus_block(session_id, block).await;
+        }
+    }
+
     fn apply(&self, view: &mut SessionView) {
         let Some(w) = view.windows.iter_mut().find(|w| w.window_id == self.window) else { return };
         view.active_window_id = Some(w.window_id.clone());
@@ -3193,6 +3230,7 @@ struct PendingPaneNotice {
 }
 
 struct HeldPaneNotice {
+    owner: Option<crate::attention::Owner>,
     notice: PendingPaneNotice,
     activity: Option<AgentActivity>,
     blocked_gen: Option<u64>,
@@ -5047,6 +5085,7 @@ fn entry_is_tab_minder(e: &crate::subagents::NativeSubagent) -> bool {
 
 fn apply_program_status(g: &mut BlockRuntime, seq: u64, change: StatusUpdate, rules: crate::settings::Notices) -> Option<(AgentActivity, u64, &'static str, String, olo_kit::notify::NoteKind)> {
     let previous = AgentActivity::from_records(&g.program_statuses).map(|(_, r)| r.clone());
+    let moved = g.moved_report.take().and_then(move_reports::Previous::record);
     let prev_blocked = g.blocked_record().cloned();
     g.status_event(seq, change);
     let now = g.recompute_activity();
@@ -5067,6 +5106,7 @@ fn apply_program_status(g: &mut BlockRuntime, seq: u64, change: StatusUpdate, ru
     if let Some((tell, unread, title, kind)) = rule
         && let Some((_, record)) = AgentActivity::from_records(&g.program_statuses)
         && previous.as_ref() != Some(record)
+        && moved.as_deref() != Some(record)
     {
         if !g.muted {
             let signals = crate::alternate::profile().map(|_| crate::settings::otalk::current().signals(Some(now)));
@@ -7510,13 +7550,21 @@ impl RexHub {
         self.select_if_current(host_key, session_id, window_id, block, None);
     }
 
+    pub(crate) fn select_alert(&self, key: &BlockKey, tab: &str, reporter: &crate::attention::Owner) -> bool {
+        self.select_target(&key.host_key, &key.session_id, tab, Some(&key.block_id), Some(&reporter.source), Some((key, reporter)))
+    }
+
     /// A pane remembered by Back or Forward must still belong to the
     /// original tab and connection when its focus request enters the queue.
     pub(crate) fn select_if_current(&self, host_key: &str, session_id: &str, window_id: &str, block: Option<&str>, expected: Option<&client::Source>) -> bool {
+        self.select_target(host_key, session_id, window_id, block, expected, None)
+    }
+
+    fn select_target(&self, host_key: &str, session_id: &str, window_id: &str, block: Option<&str>, expected: Option<&client::Source>, alert: Option<(&BlockKey, &AlertOwner)>) -> bool {
         let mut to_attach = None;
         let told = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if expected.is_some_and(|source| source.host != host_key || !source.current(&st)) {
+            if expected.is_some_and(|source| source.host != host_key || !source.current(&st)) || alert.is_some_and(|(key, owner)| !owner.current(&st, key)) {
                 return false;
             }
             let st = &mut *st;
@@ -7576,7 +7624,8 @@ impl RexHub {
             if !switch && !has_pending_create && restore.is_none() && block.is_none_or(|b| focused.as_deref() == Some(b)) {
                 false
             } else {
-                let target = Arc::new(FocusTarget { window: window_id, block: block.map(str::to_owned), restore });
+                let alert = alert.map(|(key, owner)| Box::new((key.clone(), owner.clone())));
+                let target = Arc::new(FocusTarget { window: window_id, block: block.map(str::to_owned), restore, alert });
                 if let Some(view) = host.sessions.get_mut(session_id) {
                     target.apply(view);
                 }
@@ -11303,6 +11352,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                         olo_kit::files::format_size(report.bytes_sent + report.bytes_received)
                     ));
                     (self.notify)(HubNotice::Attention {
+                        owner: None,
                         activity: None,
                         target: Target::Host(host_key.to_owned()),
                         title: olo_kit::tr!("{} sent “{}”", label, leaf).to_string(),
@@ -11570,6 +11620,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                         format!("Kept {count} conflict copies in {}.", spec.there.rsplit('/').next().unwrap_or(&spec.there))
                     };
                     (self.notify)(HubNotice::Attention {
+                        owner: None,
                         activity: None,
                         target: Target::Host(host_key.to_owned()),
                         title: olo_kit::tr!("Sync conflict on {}", label).to_string(),
@@ -11850,6 +11901,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     tracing::warn!(port = f.local_port, "a forward of before the upgrade couldn't be made again: {why}");
                     let label = inner.state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(&f.host_key).map(|h| h.label.clone()).unwrap_or_default();
                     (inner.notify)(HubNotice::Attention {
+                        owner: None,
                         activity: None,
                         target: Target::Host(f.host_key.clone()),
                         title: olo_kit::tr!("Port {} isn’t forwarded from {} any more", f.local_port, label),
@@ -12322,15 +12374,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                                     }
                                     HostWindowOp::Focus { session_id, switch, target } => {
                                         chain.on_focus(&session_id);
-                                        if switch || target.block.is_none() {
-                                            let _ = ctrl_win.session_focus_window(&session_id, &target.window).await;
-                                        }
-                                        if let Some(l) = &target.restore {
-                                            let _ = ctrl_win.session_set_layer_state(&session_id, l, "normal", true).await;
-                                        }
-                                        if let Some(b) = &target.block {
-                                            let _ = ctrl_win.session_focus_block(&session_id, b).await;
-                                        }
+                                        target.send(&inner_win, &ctrl_win, &session_id, switch).await;
                                         let view = ctrl_win.session_view(&session_id).await;
                                         {
                                             let mut st = inner_win.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -12620,6 +12664,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                         );
                     }
                     (self.notify)(HubNotice::Attention {
+                        owner: None,
                         activity: None,
                         target: Target::Host(host_key.clone()),
                         title: format!("{} disconnected", dropped_host.0),
@@ -13002,12 +13047,17 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 {
                     apply_pending_placements(view, placements);
                 }
-                if let Some(target) = h.pending_focus.get(&session_id)
-                    && let Some(view) = h.sessions.get_mut(&session_id)
-                {
-                    target.apply(view);
+                let marks = h.take_marks(&session_id);
+                if let Some(target) = h.pending_focus.get(&session_id).cloned() {
+                    let live = target.live(st);
+                    let host = st.hosts.get_mut(host_key).unwrap();
+                    if !live {
+                        host.pending_focus.remove(&session_id);
+                    } else if let Some(view) = host.sessions.get_mut(&session_id) {
+                        target.apply(view);
+                    }
                 }
-                h.take_marks(&session_id)
+                marks
             };
             st.update_links(host_key, Some(&session_id));
             let theme = st.active_theme();
@@ -13030,6 +13080,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             } else {
                 None
             };
+            let arriving = move_reports::incoming(&st.hosts[host_key], ctrl, &session_id);
             for b in &blocks {
                 let bk = BlockKey { host_key: host_key.to_owned(), session_id: session_id.clone(), block_id: b.block_id.clone() };
                 let is_terminal = files::attaches(b, Some(ctrl));
@@ -13056,10 +13107,8 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     }
                 } else {
                     let mut br = BlockRuntime::new(120, 32, &theme);
+                    br.moved_report = arriving.as_ref().and_then(|reports| reports.previous(&b.block_id));
                     br.muted = muted.as_ref().is_some_and(|set| set.contains(&b.block_id));
-                    if manual.as_ref().is_some_and(|set| set.contains(&b.block_id)) {
-                        br.set_user_unread(true);
-                    }
                     br.predict.set_on(st.settings.type_ahead);
                     // (Whose size it is, as the session says, from the
                     // first: it was known only once its stream said so,
@@ -13068,6 +13117,12 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     br.owner_said(seq, b.owner.as_deref(), ctrl.client_id());
                     br.creator_name = b.creator_name.clone();
                     br.is_terminal = is_terminal;
+                    if let Some(mark) = manual.as_ref().and_then(|panes| panes.get(&b.block_id)) {
+                        if mark.unread {
+                            br.set_user_unread(true);
+                        }
+                        br.expect_resume(mark.reporter.clone());
+                    }
                     br.title = b.label.clone();
                     br.label = b.label.clone();
                     let arc = Arc::new(Mutex::new(br));
@@ -13260,7 +13315,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             terminal_metadata::Snapshot::read(&c_meta, sid, bid, None, had_resume),
                             async { if crate::alternate::profile().is_some() { c_meta.terminal_input_mode(sid, bid).await.ok() } else { None } },
                         );
-                        {
+                        let reporter = {
                             let mut block = br_meta.lock().unwrap_or_else(|e| e.into_inner());
                             if !block.shell_provider() {
                                 return;
@@ -13276,8 +13331,12 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             if let Some(input) = input {
                                 block.input_mode_at(input.seq, input.payload.echo, input.payload.canonical);
                             }
-                        }
+                            block.pending_reporter()
+                        };
                         notify_meta(HubNotice::StateChanged);
+                        if let Some(pid) = reporter {
+                            terminal_metadata::recover_resume(&c_meta, &bk_meta, &br_meta, pid).await;
+                        }
                     });
                 }
 
@@ -14017,8 +14076,27 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
     /// its initial follower snapshot, holds the candidate notice briefly until
     /// `agents_frame_for_gen` resolves it or `NEW_PANE_OWNERSHIP_GRACE` elapses.
     fn dispatch_pane_notice(self: &Arc<Self>, bk: &BlockKey, title: String, body: String, kind: olo_kit::notify::NoteKind, activity: Option<AgentActivity>, blocked_gen: Option<u64>) {
+        self.send_pane_notice(bk, PendingPaneNotice { title, body, kind }, activity, blocked_gen, None);
+    }
+
+    fn send_pane_notice(
+        self: &Arc<Self>,
+        bk: &BlockKey,
+        notice: PendingPaneNotice,
+        activity: Option<AgentActivity>,
+        blocked_gen: Option<u64>,
+        reporter: Option<(&ControlClient, &Arc<Mutex<BlockRuntime>>)>,
+    ) {
+        let PendingPaneNotice { title, body, kind } = notice;
         let to_emit = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let owner = crate::attention::Owner::capture(&st, bk);
+            if crate::alternate::profile().is_some()
+                && let Some((control, pane)) = reporter
+                && (owner.as_ref().is_none_or(|o| !o.source.control.same_connection(control)) || st.blocks.get(bk).is_none_or(|now| !Arc::ptr_eq(pane, now)))
+            {
+                return;
+            }
             if crate::alternate::profile().is_some() && st.blocks.get(bk).is_none_or(|br| br.lock().unwrap_or_else(|e| e.into_inner()).muted) {
                 return;
             }
@@ -14104,7 +14182,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             t.abort();
                         }
                     }
-                    list.push(HeldPaneNotice { notice: PendingPaneNotice { title, body, kind }, activity, blocked_gen, seq, timer: Some(timer) });
+                    list.push(HeldPaneNotice { owner, notice: PendingPaneNotice { title, body, kind }, activity, blocked_gen, seq, timer: Some(timer) });
                     return;
                 }
             }
@@ -14134,7 +14212,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 }
             }
             if emit_current && let Some(session) = st.hosts.get(&bk.host_key).and_then(|h| h.sessions.get(&bk.session_id)).map(|v| v.label.clone()) {
-                to_emit.push(HubNotice::Attention { activity, target: Target::Pane(bk.clone()), title: format!("{session} · {title}"), body, kind });
+                to_emit.push(HubNotice::Attention { owner, activity, target: Target::Pane(bk.clone()), title: format!("{session} · {title}"), body, kind });
             }
             to_emit
         };
@@ -14144,6 +14222,9 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
     }
 
     fn finish_held_notice(st: &mut HubState, bk: &BlockKey, held: HeldPaneNotice) -> Option<HubNotice> {
+        if held.owner.as_ref().is_some_and(|origin| !origin.current(st, bk)) {
+            return None;
+        }
         if crate::alternate::profile().is_some()
             && (!crate::settings::otalk::current().signals(held.activity).alert() || st.blocks.get(bk).is_none_or(|br| br.lock().unwrap_or_else(|e| e.into_inner()).muted))
         {
@@ -14199,7 +14280,14 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
             g.delivered_blocked_gen = Some(g.blocked_gen);
         }
-        Some(HubNotice::Attention { activity: held.activity, target: Target::Pane(bk.clone()), title: format!("{session} · {}", held.notice.title), body: held.notice.body, kind: held.notice.kind })
+        Some(HubNotice::Attention {
+            owner: held.owner,
+            activity: held.activity,
+            target: Target::Pane(bk.clone()),
+            title: format!("{session} · {}", held.notice.title),
+            body: held.notice.body,
+            kind: held.notice.kind,
+        })
     }
 
     fn flush_held_pane_notice(&self, bk: &BlockKey, expected_seq: Option<u64>) {
@@ -14299,6 +14387,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 g.delivered_blocked_gen = Some(bgen);
                 drop(g);
                 to_emit.push(HubNotice::Attention {
+                    owner: crate::attention::Owner::capture(&st, bk),
                     activity: Some(AgentActivity::Blocked),
                     target: Target::Pane(bk.clone()),
                     title: format!("{session} · {}", olo_kit::words::tr("Agent blocked")),
@@ -14332,6 +14421,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 (Some(sid), None) => {
                     let Some(s) = host.session_summaries.iter().find(|s| s.session_id == sid) else { return };
                     Ok(HubNotice::Attention {
+                        owner: None,
                         activity: None,
                         target: Target::Session { host_key: host_key.into(), session_id: sid.into() },
                         title: format!("{} · {title}", s.label),
@@ -14340,6 +14430,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     })
                 }
                 (None, None) => Ok(HubNotice::Attention {
+                    owner: None,
                     activity: None,
                     target: Target::Host(host_key.into()),
                     title: format!("{} · {title}", host.label),
@@ -14467,6 +14558,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
     }
 
     async fn handle_control_event(self: &Arc<Self>, host_key: &str, ctrl: &ControlClient, ep: &RexEndpoint, seq: u64, ev: ControlEvent) {
+        let current = |state: &HubState| state.hosts.get(host_key).and_then(|host| host.control.as_ref()).is_some_and(|active| active.same_connection(ctrl));
         if crate::alternate::profile().is_some() {
             self.lost_listener(host_key, ctrl, seq, &ev);
         }
@@ -14602,7 +14694,14 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 }
                 if let Some(bid) = block_id {
                     let bk = BlockKey { host_key: host_key.into(), session_id: sid.clone(), block_id: bid.clone() };
-                    let block = self.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned();
+                    let block = {
+                        // The connection can change while session_view is in flight.
+                        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        if crate::alternate::profile().is_some() && !current(&state) {
+                            return;
+                        }
+                        state.blocks.get(&bk).cloned()
+                    };
                     let Some(block) = block else { return };
                     let what = block_event_name.as_deref();
                     let had_resume = {
@@ -14655,8 +14754,16 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 }
                 let bk = BlockKey { host_key: host_key.to_owned(), session_id: session_id.clone(), block_id: block_id.clone() };
                 let is_status = matches!(name.as_str(), "program_status_changed" | "program_status_removed");
+                let is_resume = name == "program_resume_changed";
+                if is_resume && (creator_name != "com.superlogical.terminal" || ctrl.api_revision() < 24 || ctrl.is_closed()) {
+                    return;
+                }
+                let notice = crate::alternate::profile().is_some() && (is_status || matches!(name.as_str(), "bell" | "desktop_notification"));
                 let (br_opt, rules) = {
                     let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if (is_resume || notice) && !current(&st) {
+                        return;
+                    }
                     (st.blocks.get(&bk).cloned(), if is_status { st.settings.notices } else { crate::settings::Notices::default() })
                 };
                 if let Some(br) = br_opt {
@@ -14664,6 +14771,9 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     let mut terminal_note = None;
                     {
                         let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
+                        if is_resume && !g.shell_provider() {
+                            return;
+                        }
                         match name.as_str() {
                             "title_changed" | "pwd_changed" | "progress_report" | "program_resume_changed" | "child_exited" => g.metadata_event(seq, &name, &payload),
                             "size_changed" if payload.get("owner").is_some_and(|owner| owner.is_string() || owner.is_null()) => {
@@ -14717,10 +14827,12 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     if let Some((title, body)) = terminal_note
                         && crate::settings::otalk::current().signals(None).alert()
                     {
-                        self.dispatch_pane_notice(&bk, title, body, olo_kit::notify::NoteKind::Information, None, None);
+                        let notice = PendingPaneNotice { title, body, kind: olo_kit::notify::NoteKind::Information };
+                        self.send_pane_notice(&bk, notice, None, None, Some((ctrl, &br)));
                     }
                     if let Some((activity, blocked_gen, title, body, kind)) = activity_note {
-                        self.dispatch_pane_notice(&bk, title.to_owned(), body, kind, Some(activity), Some(blocked_gen));
+                        let notice = PendingPaneNotice { title: title.to_owned(), body, kind };
+                        self.send_pane_notice(&bk, notice, Some(activity), Some(blocked_gen), Some((ctrl, &br)));
                     }
                     // (What the agent is doing may have changed: Keep It
                     // Going's and Auto Approve's look; and whether an

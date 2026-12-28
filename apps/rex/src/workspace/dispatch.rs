@@ -862,6 +862,7 @@ async fn transfer(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: 
             reason = "The request ended or the host permissions changed.";
             break;
         }
+        let reports = move_reports::begin(hub, ctrl, host, to, tab, &old);
         let result = ctrl.session_transfer_window(from, &tab.id, to, before, Some(tab.id == selected.window_id)).await;
         // Even an incomplete reply can follow a committed move. Read
         // both sides before sending another request, never retry this
@@ -888,6 +889,9 @@ async fn transfer(hub: &Arc<RexHubInner>, host: &str, ctrl: &ControlClient, ep: 
         revisions = (src.revision, dst.revision);
         if !tab.absent(src) || !tab.present(dst) {
             break;
+        }
+        if let Some(reports) = reports {
+            reports.confirm(&state, host);
         }
         verified.insert(tab.id.clone());
         if verified.len() == total {

@@ -64,11 +64,17 @@ async fn run(hub: &Arc<RexHub>, case: &str) {
         }
         st.blocks[&key("d", "untouched")].clone()
     };
+    let report = matches!(case, "report" | "late" | "rejected report" | "cancelled report" | "reconnected report") || case.starts_with("first ");
+    if report {
+        let state = hub.state.lock().unwrap();
+        let mut task = state.blocks[&key("s", "job")].lock().unwrap();
+        assert!(announce(&mut task, 2, 10, 7, "During"));
+        task.set_user_unread(false);
+    }
     let answer = hub.workspace_edit("lab", &src, Edit::Transfer { to: "d".into() }, None);
     let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
     let mut sent = 0;
-    let worker = job.run(&hub.inner, "lab", &ctrl, &ep);
-    tokio::pin!(worker);
+    let mut worker = Box::pin(job.run(&hub.inner, "lab", &ctrl, &ep));
     loop {
         let (call, reply) = tokio::select! {
             _ = &mut worker => break,
@@ -112,6 +118,18 @@ async fn run(hub: &Arc<RexHub>, case: &str) {
                         hub.inner.ingest_session("lab", &ctrl, &ep, arriving, 2, &[]).await;
                     }
                     hub.inner.ingest_session("lab", &ctrl, &ep, src.clone(), 2, &[]).await;
+                    if case == "cancelled report" {
+                        drop(worker);
+                        let state = hub.state.lock().unwrap();
+                        assert!(state.hosts["lab"].placement.incoming.upgrade().is_none());
+                        assert!(announce(&mut state.blocks[&key("d", "job")].lock().unwrap(), 3, 10, 7, "During"));
+                        return;
+                    }
+                    if case == "report" {
+                        let state = hub.state.lock().unwrap();
+                        let mut task = state.blocks[&key("d", "job")].lock().unwrap();
+                        verify_reports(&mut task);
+                    }
                     match case {
                         "removed" => {
                             let mut st = hub.state.lock().unwrap();
@@ -120,14 +138,14 @@ async fn run(hub: &Arc<RexHub>, case: &str) {
                             h.sessions.remove("d");
                             st.retain_blocks(|key| key.session_id != "d");
                         }
-                        "reconnected" => {
+                        "reconnected" | "reconnected report" => {
                             let (other, _wire) = hub.test_requests_at(Some(31)).await;
                             hub.state.lock().unwrap().hosts.get_mut("lab").unwrap().control = Some(other);
                         }
                         "read" => hub.state.lock().unwrap().blocks[&key("d", "job")].lock().unwrap().set_user_unread(false),
                         _ => {}
                     }
-                    response
+                    if case == "rejected report" { json!({"$test_rpc_error":{"code":"not_found","status":404,"message":"Tab moved"}}) } else { response }
                 } else {
                     assert_eq!(sent, 2, "Retried a transfer in {case}");
                     assert!(!matches!(case, "replacement" | "another client" | "removed" | "reconnected" | "wrong view"), "Sent the selected tab after {case}");
@@ -144,7 +162,7 @@ async fn run(hub: &Arc<RexHub>, case: &str) {
                         // A different caller moved the same tab first.
                         // These views cannot override an explicit refusal.
                         json!({"$test_rpc_error":{"code":"not_found","status":404,"message":"Tab moved"}})
-                    } else if matches!(case, "complete" | "selection" | "read") {
+                    } else if report || matches!(case, "complete" | "selection" | "read") {
                         json!({"revision":12,"to_revision":22})
                     } else {
                         // A missing field cannot tell us if the server acted.
@@ -159,6 +177,34 @@ async fn run(hub: &Arc<RexHub>, case: &str) {
     let result = answer.await;
     let state = hub.state.lock().unwrap();
     let host = &state.hosts["lab"];
+    assert!(host.placement.incoming.upgrade().is_none(), "The transfer outlived the request in {case}");
+    if report {
+        let mut task = state.blocks[&key("d", "job")].lock().unwrap();
+        if matches!(case, "rejected report" | "reconnected report") {
+            assert!(result.is_err());
+            assert!(announce(&mut task, 3, 10, 7, "During"), "The refused transfer suppressed a different program’s notice.");
+        } else {
+            result.unwrap();
+            match case {
+                "late" => verify_reports(&mut task),
+                "first time" => assert!(announce(&mut task, 3, 11, 7, "During")),
+                "first owner" => assert!(announce(&mut task, 3, 10, 8, "During")),
+                "first message" => assert!(announce(&mut task, 3, 10, 7, "Updated")),
+                "first removal" => {
+                    let clear = StatusUpdate::Remove(vec!["build".into()]);
+                    assert!(apply_program_status(&mut task, 3, clear, crate::settings::Notices::default()).is_none());
+                    assert!(announce(&mut task, 4, 10, 7, "During"));
+                }
+                "first snapshot" => {
+                    task.status_snapshot(Some(olo_rex_client::RpcResult { seq: 3, payload: Vec::new() }));
+                    assert!(announce(&mut task, 4, 10, 7, "During"));
+                }
+                "report" => {}
+                _ => unreachable!(),
+            }
+        }
+        return;
+    }
     if matches!(case, "removed" | "reconnected" | "wrong view") {
         assert_eq!(sent, 1);
         assert!(result.is_err());
@@ -215,6 +261,43 @@ fn an_interrupted_group_move_rechecks_both_sessions_and_only_credits_sent_tabs()
         return;
     };
     for case in ["replacement", "another client", "partial", "missing field", "complete", "removed", "reconnected", "wrong view", "read", "selection", "refused"] {
+        hub.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(4), run(&hub, case)).await.unwrap();
+        });
+    }
+}
+
+fn announce(pane: &mut BlockRuntime, seq: u64, second: u32, pid: u32, message: &str) -> bool {
+    let change = StatusUpdate::parse(
+        "program_status_changed",
+        &json!({
+            "id":"build", "reason":"report", "record":{
+                "state":"error", "updated_at":format!("2026-12-28T07:00:{second:02}Z"),
+                "owner":{"pid":pid,"name":"test"}, "msg":message
+            }
+        }),
+    )
+    .unwrap();
+    apply_program_status(pane, seq, change, crate::settings::Notices::default()).is_some()
+}
+
+fn verify_reports(pane: &mut BlockRuntime) {
+    assert!(!announce(pane, 3, 10, 7, "During"), "Replaying the transferred report raised a second alert");
+    assert_eq!(pane.agent_activity, AgentActivity::Error);
+    assert_eq!(pane.program_statuses[0].msg.as_deref(), Some("During"));
+    assert!(!pane.unread);
+    assert!(announce(pane, 4, 11, 7, "During"), "A fresh timestamp must count");
+    assert!(announce(pane, 5, 11, 8, "During"), "A new owner must count");
+    assert!(announce(pane, 6, 11, 8, "Updated"), "New content must count");
+    assert!(announce(pane, 7, 10, 7, "During"), "The initial guard must expire");
+}
+
+#[test]
+fn a_transferred_report_arriving_before_its_first_snapshot_does_not_alert_twice() {
+    let Some(hub) = crate::ui::workspace_actions::transfer_fixture("hub::workspace_dispatch::transfer_checks::a_transferred_report_arriving_before_its_first_snapshot_does_not_alert_twice") else {
+        return;
+    };
+    for case in ["rejected report", "cancelled report", "reconnected report", "report", "late", "first time", "first owner", "first message", "first removal", "first snapshot"] {
         hub.rt.block_on(async {
             tokio::time::timeout(Duration::from_secs(4), run(&hub, case)).await.unwrap();
         });

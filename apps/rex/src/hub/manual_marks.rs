@@ -1,11 +1,17 @@
-//! Keep explicit marks with their host while the terminal streams are gone.
-//! The replacement streams report their own program status and bells.
+//! Keep explicit marks and the identity of a reporting program across a
+//! disconnect. The new connection supplies every record and trust decision.
 
 use super::{Arc, BlockKey, BlockRuntime, HashMap, HashSet, HostRuntime, Mutex};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PaneMark {
+    pub(super) unread: bool,
+    pub(super) reporter: Option<Arc<olo_rex_client::ProcessOwner>>,
+}
+
 pub(super) struct ManualMarks {
     server: String,
-    sessions: HashMap<String, HashSet<String>>,
+    sessions: HashMap<String, HashMap<String, PaneMark>>,
 }
 
 impl HostRuntime {
@@ -15,8 +21,9 @@ impl HostRuntime {
         let mut saved = self.pending_marks.take().filter(|m| m.server == server).map(|m| m.sessions).unwrap_or_default();
         for (key, pane) in blocks.iter().filter(|(key, _)| key.host_key == self.key) {
             let pane = pane.lock().unwrap_or_else(|e| e.into_inner());
-            if pane.unread && pane.explicit_unread {
-                saved.entry(key.session_id.clone()).or_default().insert(key.block_id.clone());
+            let mark = PaneMark { unread: pane.unread && pane.explicit_unread, reporter: pane.resume_reporter() };
+            if mark.unread || mark.reporter.is_some() {
+                saved.entry(key.session_id.clone()).or_default().insert(key.block_id.clone(), mark);
             }
         }
         if !saved.is_empty() {
@@ -41,7 +48,7 @@ impl HostRuntime {
 
     // An accepted session view consumes its whole set. A pane that has
     // closed cannot pass its mark to a later pane with the same ID.
-    pub(super) fn take_marks(&mut self, session: &str) -> Option<HashSet<String>> {
+    pub(super) fn take_marks(&mut self, session: &str) -> Option<HashMap<String, PaneMark>> {
         let marks = self.pending_marks.as_mut()?;
         let result = marks.sessions.remove(session);
         if marks.sessions.is_empty() {

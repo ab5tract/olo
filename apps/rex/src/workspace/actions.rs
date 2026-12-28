@@ -302,7 +302,7 @@ pub(crate) fn hold_notes(control: &olo_rex_client::ControlClient, owns: impl Fn(
 }
 
 impl MovingNotes {
-    fn resolve(&mut self, attention: &mut Attention, moved: Option<&workspace::Transfer>) -> Option<(Target, Option<String>)> {
+    fn resolve(&mut self, attention: &mut Attention, moved: Option<&workspace::Transfer>) -> Option<crate::attention::MovedClick> {
         let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
         attention.resolve(&mut self.held, &self.control, &state, moved)
     }
@@ -336,8 +336,8 @@ pub(crate) fn transferred(moved: workspace::Transfer, mut held: Option<MovingNot
             cx.invalidate();
         });
     }
-    if let Some((target, token)) = click {
-        show_target(target, token);
+    if let Some(click) = click {
+        notification::activate(click.key, click.token, Some(click.owner));
     }
 }
 

@@ -16,6 +16,7 @@ pub(super) struct Metadata {
     progress_seq: u64,
     progress: Option<(String, Option<u8>)>,
     resume: Option<RpcResult<Vec<ProgramResumeRecord>>>,
+    expected_reporter: Option<Arc<ProcessOwner>>,
 }
 
 #[derive(Default)]
@@ -39,9 +40,42 @@ impl Snapshot {
             async { if wants("title_changed") { ctrl.terminal_title(sid, bid).await.ok() } else { None } },
             async { if wants("pwd_changed") { ctrl.terminal_pwd(sid, bid).await.ok() } else { None } },
             async { if wants("modes_changed") { ctrl.terminal_modes(sid, bid).await.ok() } else { None } },
-            async { if resume { ctrl.terminal_program_resume_records(sid, bid).await.ok() } else { None } },
+            async { if resume { read_resume(ctrl, sid, bid).await } else { None } },
         );
         Self { title, pwd, modes, resume }
+    }
+}
+
+async fn read_resume(ctrl: &ControlClient, sid: &str, bid: &str) -> Option<RpcResult<Vec<ProgramResumeRecord>>> {
+    let mut records = ctrl.terminal_program_resume_records(sid, bid).await.ok()?;
+    // Drop private fields before waiting for any other pane replies.
+    strip_commands(&mut records.payload);
+    Some(records)
+}
+
+fn strip_commands(records: &mut [ProgramResumeRecord]) {
+    use zeroize::Zeroize;
+    for record in records {
+        record.command.zeroize();
+        record.reported_command.zeroize();
+        record.env.zeroize();
+    }
+}
+
+// A reconnect discards the old terminal object. Only refresh a known
+// registration after the replacement terminal reports the same process.
+pub(super) async fn recover_resume(ctrl: &ControlClient, key: &BlockKey, block: &Mutex<BlockRuntime>, owner: u32) {
+    if ctrl.is_closed() || !ctrl.supports("com.superlogical.terminal.program_resume_records") {
+        return;
+    }
+    let Some(records) = read_resume(ctrl, &key.session_id, &key.block_id).await else { return };
+    let mut block = block.lock().unwrap_or_else(|e| e.into_inner());
+    if ctrl.is_closed() || block.pending_reporter() != Some(owner) {
+        return;
+    }
+    let Some(expected) = block.metadata.expected_reporter.take() else { return };
+    if records.payload.is_empty() || records.payload.iter().any(|entry| &entry.owner == expected.as_ref()) {
+        block.metadata_snapshot(Snapshot { resume: Some(records), ..Default::default() });
     }
 }
 
@@ -123,7 +157,38 @@ impl BlockRuntime {
     }
 
     pub(super) fn had_resume(&self) -> bool {
-        self.metadata.resume.is_some()
+        self.metadata.resume.as_ref().is_some_and(|list| !list.payload.is_empty())
+    }
+
+    pub(super) fn resume_reporter(&self) -> Option<Arc<ProcessOwner>> {
+        if !self.shell_provider() || self.has_ended() {
+            return None;
+        }
+        // A PID can be reused. Only the server knows the current command
+        // and whether it is eligible for restore.
+        let Some(list) = &self.metadata.resume else { return self.metadata.expected_reporter.clone() };
+        let owner = &list.payload.iter().find(|row| row.chosen)?.owner;
+        (owner.pid != 0 && !owner.name.is_empty()).then(|| Arc::new(owner.clone()))
+    }
+
+    pub(super) fn expect_resume(&mut self, reporter: Option<Arc<ProcessOwner>>) {
+        if self.shell_provider() {
+            self.metadata.expected_reporter = reporter;
+        }
+    }
+
+    pub(super) fn pending_reporter(&mut self) -> Option<u32> {
+        let owner = self.metadata.expected_reporter.as_ref()?;
+        if self.shell_provider()
+            && !self.has_ended()
+            && self.process.as_ref().is_some_and(|process| {
+                process.last_exit.is_none() && process.child.iter().chain(process.foreground.iter()).chain(process.ancestors.iter().flatten()).any(|p| p.pid == owner.pid && p.name == owner.name)
+            })
+        {
+            return Some(owner.pid);
+        }
+        self.metadata.expected_reporter = None;
+        None
     }
 
     pub fn progress(&self) -> Option<(&str, Option<u8>)> {
@@ -154,11 +219,8 @@ impl BlockRuntime {
         if let Some(mut resume) = update.resume
             && self.metadata.resume.as_ref().is_none_or(|old| old.seq <= resume.seq)
         {
-            for record in &mut resume.payload {
-                record.command = Vec::new();
-                record.reported_command = Vec::new();
-                record.env = Vec::new();
-            }
+            self.metadata.expected_reporter = None;
+            strip_commands(&mut resume.payload);
             self.metadata.resume = Some(resume);
         }
     }
@@ -205,14 +267,14 @@ impl BlockRuntime {
             "title_changed" => update.title = serde_json::from_value(payload.clone()).ok().map(|payload| RpcResult { seq, payload }),
             "pwd_changed" => update.pwd = serde_json::from_value(payload.clone()).ok().map(|payload| RpcResult { seq, payload }),
             "program_resume_changed" => {
-                update.resume = match payload.get("records") {
-                    Some(Value::Null) => Some(RpcResult { seq, payload: Vec::new() }),
-                    Some(records) => serde_json::from_value(records.clone()).ok().map(|payload| RpcResult { seq, payload }),
-                    None => None,
-                };
+                // A replacement supersedes the previous decision even
+                // when a malformed list cannot supply usable records.
+                let records = payload.get("records").and_then(|items| serde_json::from_value(items.clone()).ok()).unwrap_or_default();
+                update.resume = Some(RpcResult { seq, payload: records });
             }
             "child_exited" if seq >= self.process_seq => {
                 let Ok(exit) = serde_json::from_value::<olo_rex_client::LastExit>(payload.clone()) else { return };
+                self.metadata.expected_reporter = None;
                 self.process_seq = seq;
                 let process = self.process.get_or_insert_with(Default::default);
                 process.child = None;
@@ -378,145 +440,4 @@ fn append_clipboard(text: &mut String, id: u64, expected: u64, reply: &BlobReadR
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn block() -> BlockRuntime {
-        BlockRuntime::new(24, 6, &TerminalTheme::default())
-    }
-
-    #[test]
-    fn revocation_during_a_clipboard_read_discards_the_reply_even_after_regrant() {
-        let hub = RexHub::test_offline(|_| {});
-        hub.rt.block_on(async {
-            let (ctrl, _requests) = hub.test_requests().await;
-            let mut host = HostRuntime::test_connected("work", HashMap::new());
-            host.control = Some(ctrl.clone());
-            hub.state.lock().unwrap().hosts.insert("work".into(), host);
-            let allow = |state: &mut HubState, value| {
-                let policy = crate::settings::HostBridgePolicy { allow_remote_control: value, ..Default::default() };
-                state.hosts.get_mut("work").unwrap().client_calls.follow_policy(policy.clone());
-                state.settings.host_policies.insert("work".into(), policy);
-            };
-            let capture = || ClipboardGrant::capture(&hub.state, "work", &ctrl, true, None);
-            allow(&mut hub.state.lock().unwrap(), true);
-            let first = capture().unwrap();
-            let answer = first.clone().read(&hub.state, || Ok(Some(b"first".to_vec()))).await.unwrap();
-            assert_eq!(answer["stdout"], "first");
-
-            let state = hub.state.clone();
-            let pending = first.clone().read(&hub.state, move || {
-                let mut state = state.lock().unwrap();
-                allow(&mut state, false);
-                allow(&mut state, true);
-                Ok(Some(b"old".to_vec()))
-            });
-            assert!(pending.await.is_none());
-            assert!(first.read(&hub.state, || panic!("the old grant reached the clipboard again")).await.is_none());
-            let fresh = capture().unwrap();
-            assert!(fresh.current(&hub.state));
-            let (next, _requests) = hub.test_requests().await;
-            hub.state.lock().unwrap().hosts.get_mut("work").unwrap().control = Some(next);
-            assert!(!fresh.current(&hub.state));
-            assert!(capture().is_none());
-        });
-    }
-
-    #[test]
-    fn a_replacement_pane_does_not_inherit_a_pending_clipboard_write() {
-        let hub = RexHub::test_offline(|_| {});
-        let (ctrl, _requests) = hub.rt.block_on(hub.test_requests());
-        let key = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "b".into() };
-        let mut host = HostRuntime::test_connected("local", HashMap::new());
-        host.is_local = true;
-        host.control = Some(ctrl.clone());
-        hub.state.lock().unwrap().hosts.insert("local".into(), host);
-        hub.state.lock().unwrap().blocks.insert(key.clone(), Arc::new(Mutex::new(block())));
-        let grant = ClipboardGrant::capture(&hub.state, "local", &ctrl, true, Some(&key)).unwrap();
-        assert!(grant.current(&hub.state));
-        hub.state.lock().unwrap().blocks.insert(key, Arc::new(Mutex::new(block())));
-        assert!(!grant.current(&hub.state));
-    }
-
-    #[test]
-    fn browser_location_displays_the_path_and_keeps_the_original_file_uri() {
-        let mut block = block();
-        block.creator_name = "com.superlogical.fs".into();
-        let uri = "file://fedora/work/Term%20Project/Caf%C3%A9%20%2520";
-        block.metadata_event(11, "pwd_changed", &json!({"pwd":uri}));
-        block.metadata_event(10, "pwd_changed", &json!({"pwd":"file:///old"}));
-        assert_eq!(block.folder_label(), "/work/Term Project/Café %20");
-        assert_eq!(block.pwd, uri);
-        block.process_folder(12, "/plain/%20".into());
-        assert_eq!(block.folder_label(), "/plain/%20");
-        for uri in ["file:///tmp/a%0Aline", "file://host/a%2Fb", "file:///tmp/a?x", "file:///tmp/%ff", "https://example.org/"] {
-            assert_eq!(browser_folder_label(uri), None, "{uri}");
-        }
-    }
-
-    #[test]
-    fn a_late_reply_leaves_the_current_title_directory_and_password_prompt_alone() {
-        let mut block = block();
-        block.metadata_event(7, "title_changed", &json!({"title":"Shell","owner":{"name":"test","pid":123}}));
-        block.metadata_event(8, "pwd_changed", &json!({"pwd":"/new"}));
-        block.metadata_snapshot(Snapshot {
-            title: Some(RpcResult { seq: 6, payload: serde_json::from_value(json!({"title":"Old"})).unwrap() }),
-            pwd: Some(RpcResult { seq: 6, payload: serde_json::from_value(json!({"pwd":"/old"})).unwrap() }),
-            ..Default::default()
-        });
-        block.process_folder(7, "/stale".into());
-        assert_eq!(block.title, "Shell");
-        assert_eq!(block.metadata.title_owner.as_ref().unwrap().pid, 123);
-        assert_eq!(block.pwd, "/new");
-        block.input_mode_at(12, false, true);
-        assert_eq!(block.input_mode_at(11, true, true), None);
-        assert!(block.password_prompt);
-    }
-
-    #[test]
-    fn removal_clears_progress_and_replacing_resume_records_drops_the_old_list() {
-        let mut block = block();
-        block.metadata_event(3, "progress_report", &json!({"state":"set","progress":70}));
-        assert_eq!(block.progress(), Some(("set", Some(70))));
-        block.metadata_event(6, "progress_report", &json!({"state":"remove"}));
-        block.metadata_event(5, "progress_report", &json!({"state":"error"}));
-        assert_eq!(block.progress(), None);
-        let record = json!({"owner":{"pid":1,"name":"sample"},"program":"sample","reported_at":"2026-01-02","env":["X=value"],"command":["sample"]});
-        block.metadata_event(7, "program_resume_changed", &json!({"records":[record]}));
-        let kept = &block.metadata.resume.as_ref().unwrap().payload[0];
-        assert!(kept.env.is_empty() && kept.command.is_empty());
-        block.metadata_event(8, "program_resume_changed", &json!({"records":[]}));
-        assert!(block.metadata.resume.as_ref().unwrap().payload.is_empty());
-    }
-
-    #[test]
-    fn an_older_foreground_or_snapshot_cannot_revive_an_exited_process() {
-        let mut block = block();
-        block.input_ready = true;
-        block.foreground_changed(4, &json!({"generation":7,"foreground":{"pid":3,"name":"editor","cwd":"/new"}}));
-        block.foreground_changed(5, &json!({"generation":6,"foreground":{"pid":3,"name":"old","cwd":"/old"}}));
-        assert_eq!(block.pwd, "/new");
-        block.metadata_event(6, "child_exited", &json!({"exit_code":1,"error":"stopped"}));
-        block.process_snapshot(RpcResult { seq: 5, payload: serde_json::from_value(json!({"child":{"pid":3,"name":"editor"}})).unwrap() });
-        assert!(!block.input_ready);
-        assert!(block.has_ended());
-        let exit = block.process.as_ref().unwrap().last_exit.as_ref().unwrap();
-        assert_eq!(exit.error.as_deref(), Some("stopped"));
-    }
-
-    #[test]
-    fn clipboard_offsets_count_utf8_bytes_and_preserve_the_original_id() {
-        let mut text = String::new();
-        let mut piece = BlobReadResponse { id: 42, data: "Ω".into(), total: 3, eof: false };
-        assert_eq!(append_clipboard(&mut text, 42, 3, &piece), Some(false));
-        assert_eq!(text.len(), 2);
-        piece.data.clear();
-        assert_eq!(append_clipboard(&mut text, 42, 3, &piece), None);
-        piece.data = "a".into();
-        piece.eof = true;
-        assert_eq!(append_clipboard(&mut text, 12, 3, &piece), None);
-        assert_eq!(append_clipboard(&mut text, 42, 4, &piece), None);
-        assert_eq!(append_clipboard(&mut text, 42, 3, &piece), Some(true));
-        assert_eq!(text, "Ωa");
-    }
-}
+mod tests;

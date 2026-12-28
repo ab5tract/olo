@@ -78,6 +78,7 @@ pub(crate) mod migration_review;
 pub(crate) use migration::SOURCES as MIGRATION_SOURCES;
 pub mod navigation_rail;
 mod notice;
+mod notification;
 pub(crate) mod preferences;
 mod providers;
 pub(crate) mod routes;
@@ -615,9 +616,19 @@ fn handle_hub_notice(notice: HubNotice) {
         HubNotice::PromptEnded { token } => {
             broadcast_to_role(WinRole::Workspace, move || WinMsg::EndPrompt(token));
         }
-        HubNotice::Attention { target, title, body, kind, activity } => {
+        HubNotice::Attention { target, title, body, kind, activity, owner } => {
             if let Some(a) = APP.get() {
-                a.lock().unwrap_or_else(|e| e.into_inner()).attention.show(target, title, body, kind, activity);
+                let mut a = a.lock().unwrap_or_else(|e| e.into_inner());
+                if crate::alternate::profile().is_some()
+                    && let Target::Pane(key) = &target
+                {
+                    let Some(hub) = app_hub() else { return };
+                    let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if owner.as_ref().is_none_or(|origin| !origin.current(&state, key)) {
+                        return;
+                    }
+                }
+                a.attention.show(target, title, body, kind, activity, owner);
             }
         }
         HubNotice::SetClipboard(write) => {
@@ -1272,8 +1283,15 @@ pub(crate) fn placed_otalk(key: &BlockKey) {
 }
 
 pub fn notification_event(event: olo_kit::notify::NoteEvent) {
-    let target = app().attention.event(event);
-    if let Some((target, token)) = target {
+    let (target, token, owner) = {
+        let mut app = app();
+        let Some((target, token)) = app.attention.event(event) else { return };
+        let owner = app.attention.owner(&target).cloned();
+        (target, token, owner)
+    };
+    if let (Target::Pane(key), Some(owner)) = (&target, owner) {
+        notification::activate(key.clone(), token, Some(owner));
+    } else {
         show_target(target, token);
     }
 }
@@ -1327,7 +1345,17 @@ fn open_host_screen_live_in_rex(hub: &Arc<RexHub>, host_key: &str, host_instance
 }
 
 pub fn show_target(target: Target, token: Option<String>) {
+    if crate::alternate::profile().is_some()
+        && let Target::Pane(key) = target
+    {
+        notification::activate(key, token, None);
+        return;
+    }
     if workspace().is_none() {
+        if crate::alternate::profile().is_some() {
+            notification::open_missing(target, token);
+            return;
+        }
         open_workspace_window(None);
     }
     if let Some(w) = workspace() {

@@ -236,7 +236,7 @@ fn each_program_status_routes_to_the_selected_channels() {
                 assert_eq!(note.summary, format!("Studio · {}", olo_kit::words::tr(title)));
                 assert_eq!(note.body, "Sample task");
                 assert_eq!(note.kind, kind);
-                assert_eq!(note.shows, ["--focus-block", "local", "s", "task"]);
+                assert!(note.look.live_target && note.shows.is_empty() && note.runs.is_empty());
                 assert_eq!(note.silent, !enabled("sound"));
                 assert_eq!(note.cue, enabled("sound").then(|| (cue.to_owned(), 25)));
                 Some(*id)
@@ -465,7 +465,7 @@ fn terminal_notices_replace_and_withdraw_only_their_own_pane() {
         assert_eq!(note.summary, format!("Studio · {caption}"));
         assert_eq!(note.body, body);
         assert!(note.silent && note.cue.is_none());
-        assert_eq!(note.shows, ["--focus-block", "local", "s", pane]);
+        assert!(note.look.live_target && note.shows.is_empty() && note.runs.is_empty(), "{pane}");
         *id
     };
     let click = |id| app().attention.event(NoteEvent::Action { id, key: "default".into(), token: None });
@@ -489,6 +489,124 @@ fn terminal_notices_replace_and_withdraw_only_their_own_pane() {
     assert_eq!(desk.hub.state.lock().unwrap().hosts["local"].sessions["s"].active_window_id.as_deref(), Some("front"));
 }
 
+fn terminal_notice(desk: &Desk, control: &ControlClient, seq: u64) {
+    let event = json!({"session_id":"s","event":{"type":"block_event","payload":{
+        "block_id":"task","creator_name":"com.superlogical.terminal","event":"desktop_notification",
+        "payload":{"title":"Build","body":format!("Finished task {seq}")}
+    }}});
+    desk.hub.rt.block_on(desk.hub.test_event_at(control, seq, "session_event", event));
+    drawn(&desk.window, |_| ());
+}
+
+fn note_fixture(test: &str) -> Option<(Desk, BlockKey)> {
+    let desk = fixture(test)?;
+    switch(&desk, "sounds", false);
+    switch(&desk, "dock_badge", false);
+    switch(&desk, "system_notifications", true);
+    command(&desk, "client.setting.notifications.macos.terminal_notifications", json!({"value":true}));
+    take();
+    Some((desk, BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "task".into() }))
+}
+
+fn note_id() -> NoteId {
+    match take().as_slice() {
+        [Sent::Show(id, note)] if note.look.live_target && note.shows.is_empty() && note.runs.is_empty() => *id,
+        events => panic!("Expected one private live notification, got {events:?}"),
+    }
+}
+
+#[test]
+fn reports_from_a_displaced_control_cannot_mark_a_reused_pane() {
+    let Some((desk, key)) = note_fixture("reports_from_a_displaced_control_cannot_mark_a_reused_pane") else { return };
+    let (next, _peer) = desk.hub.rt.block_on(desk.hub.test_requests());
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let host = state.hosts.get_mut("local").unwrap();
+        host.control = Some(next.clone());
+        host.server_status.as_mut().unwrap().instance_id = "replacement".into();
+    }
+    terminal_notice(&desk, &desk.ctrl, 90);
+    report(&desk, Some("blocked"));
+    let block = desk.hub.state.lock().unwrap().blocks[&key].clone();
+    assert!(!block.lock().unwrap().unread);
+    assert!(take().is_empty());
+    // A late sequence on the old connection must not suppress sequence 1.
+    terminal_notice(&desk, &next, 1);
+    note_id();
+    assert!(block.lock().unwrap().unread);
+}
+
+#[test]
+fn a_posted_notice_follows_a_data_refresh_but_expires_with_the_pane() {
+    let Some((desk, key)) = note_fixture("a_posted_notice_follows_a_data_refresh_but_expires_with_the_pane") else { return };
+    terminal_notice(&desk, &desk.ctrl, 2);
+    let id = note_id();
+    let click = || NoteEvent::Action { id, key: "default".into(), token: None };
+    let original = desk.hub.state.lock().unwrap().blocks[&key].clone();
+    original.lock().unwrap().frame = crate::frame::Frame::new();
+    handle_hub_notice(HubNotice::StateChanged);
+    assert!(take().is_empty());
+    assert_eq!(app().attention.event(click()), Some((Target::Pane(key.clone()), None)));
+    let replacement = Arc::new(Mutex::new(crate::hub::BlockRuntime::new(40, 10, &TerminalTheme::default())));
+    desk.hub.state.lock().unwrap().blocks.insert(key, replacement.clone());
+    handle_hub_notice(HubNotice::StateChanged);
+    assert_eq!(take(), [Sent::Close(id)]);
+    assert_eq!(app().attention.event(click()), None);
+    assert!(!replacement.lock().unwrap().unread);
+}
+
+#[test]
+fn an_old_alert_cannot_open_a_replacement_program_or_server() {
+    let Some((desk, key)) = note_fixture("an_old_alert_cannot_open_a_replacement_program_or_server") else { return };
+    let block = desk.hub.state.lock().unwrap().blocks[&key].clone();
+    let (next, _peer) = desk.hub.rt.block_on(desk.hub.test_requests());
+    let process = |pid: u32| serde_json::from_value(json!({"child":{"pid":pid, "name":"job"}})).unwrap();
+    block.lock().unwrap().process = Some(process(50));
+    for (seq, change) in [(2, "program"), (3, "server"), (4, "control")] {
+        terminal_notice(&desk, &desk.ctrl, seq);
+        let id = note_id();
+        {
+            let mut state = desk.hub.state.lock().unwrap();
+            let host = state.hosts.get_mut("local").unwrap();
+            match change {
+                "program" => block.lock().unwrap().process = Some(process(51)),
+                "server" => host.server_status.as_mut().unwrap().instance_id = "next".into(),
+                "control" => host.control = Some(next.clone()),
+                _ => unreachable!(),
+            }
+        }
+        notification_event(NoteEvent::Action { id, key: "default".into(), token: None });
+        drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, _| assert!(v.pending_focus.is_none())).unwrap();
+        });
+        assert_eq!(desk.hub.state.lock().unwrap().hosts["local"].sessions["s"].active_window_id.as_deref(), Some("front"), "{change}");
+        handle_hub_notice(HubNotice::StateChanged);
+        assert_eq!(take(), [Sent::Close(id)], "{change}");
+    }
+}
+
+#[test]
+fn clicking_after_the_pane_disappears_cannot_queue_a_later_focus() {
+    let Some((desk, key)) = note_fixture("clicking_after_the_pane_disappears_cannot_queue_a_later_focus") else { return };
+    terminal_notice(&desk, &desk.ctrl, 2);
+    let id = note_id();
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        state.blocks.remove(&key);
+        state.hosts.get_mut("local").unwrap().sessions.get_mut("s").unwrap().windows.retain(|w| w.window_id != "job");
+    }
+    // The click reached the application before the next prune.
+    notification_event(NoteEvent::Action { id, key: "default".into(), token: None });
+    drawn(&desk.window, |cx| {
+        cx.update_main_view(|v: &mut RexWindow, _| {
+            assert!(v.pending_focus.is_none());
+            assert_eq!(v.active_session.as_deref(), Some("s"));
+        })
+        .unwrap();
+    });
+    assert_eq!(desk.hub.state.lock().unwrap().hosts["local"].sessions["s"].active_window_id.as_deref(), Some("front"));
+}
+
 #[test]
 fn a_held_notification_keeps_its_id_only_for_a_confirmed_pane_move() {
     use crate::workspace::{Tab, Transfer};
@@ -501,17 +619,19 @@ fn a_held_notification_keeps_its_id_only_for_a_confirmed_pane_move() {
     let old = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "task".into() };
     let next = BlockKey { session_id: "other".into(), ..old.clone() };
     let moved = Transfer { host: old.host_key.clone(), from: old.session_id.clone(), to: next.session_id.clone(), tabs: vec![Tab { id: "job".into(), blocks: [old.block_id.clone()].into() }] };
-    for case in ["after", "during", "cancelled", "reconnected", "answered", "muted", "visited"] {
+    for case in ["after", "during", "cancelled", "reconnected", "answered", "muted", "visited", "closed", "new child", "new server"] {
         // Only the two views and their connection can change between callbacks.
         let mut state = crate::hub::HubState::test_empty();
         let mut host = crate::hub::HostRuntime::test_connected("local", HashMap::new());
         host.control = Some(desk.ctrl.clone());
+        host.server_status = Some(olo_rex_client::ServerStatus { instance_id: "initial".into(), ..Default::default() });
         state.hosts.insert("local".into(), host);
         let runtime = Arc::new(Mutex::new(crate::hub::BlockRuntime::new(40, 10, &TerminalTheme::default())));
         runtime.lock().unwrap().agent_activity = AgentActivity::Blocked;
+        runtime.lock().unwrap().process = Some(serde_json::from_value(json!({"child":{"pid":10,"name":"job"}})).unwrap());
         state.blocks.insert(old.clone(), runtime);
         let mut notices = Attention::offline();
-        notices.show(Target::Pane(old.clone()), "Build".into(), "Review".into(), NoteKind::Important, Some(AgentActivity::Blocked));
+        notices.show(Target::Pane(old.clone()), "Build".into(), "Review".into(), NoteKind::Important, Some(AgentActivity::Blocked), crate::attention::Owner::capture(&state, &old));
         let id = match notices.take_sent().as_slice() {
             [Sent::Show(id, note)] if note.silent => *id,
             other => panic!("{case}: {other:?}"),
@@ -525,7 +645,14 @@ fn a_held_notification_keeps_its_id_only_for_a_confirmed_pane_move() {
         if case != "after" {
             assert_eq!(notices.event(click()), None);
         }
+        // A nonresident notification closes as soon as its action runs.
+        let closed = matches!(case, "closed" | "new child" | "new server");
+        if closed {
+            assert_eq!(notices.event(NoteEvent::Closed { id }), None);
+        }
         match case {
+            "new child" => runtime.lock().unwrap().process.as_mut().unwrap().child.as_mut().unwrap().pid = 11,
+            "new server" => state.hosts.get_mut("local").unwrap().server_status.as_mut().unwrap().instance_id = "replacement".into(),
             "reconnected" => state.hosts.get_mut("local").unwrap().control = Some(replacement.clone()),
             "answered" => runtime.lock().unwrap().agent_activity = AgentActivity::Working,
             "muted" => runtime.lock().unwrap().muted = true,
@@ -534,10 +661,13 @@ fn a_held_notification_keeps_its_id_only_for_a_confirmed_pane_move() {
         }
         state.blocks.insert(next.clone(), runtime);
         let confirmed = (case != "cancelled").then_some(&moved);
-        let focus = notices.resolve(&mut held, &desk.ctrl, &state, confirmed);
+        let focus = notices.resolve(&mut held, &desk.ctrl, &state, confirmed).map(|click| {
+            assert!(click.owner.current(&state, &click.key));
+            (Target::Pane(click.key), click.token)
+        });
         assert!(held.is_empty());
         let target = (Target::Pane(next.clone()), Some("activate".to_owned()));
-        assert_eq!(focus, (case == "during").then(|| target.clone()), "{case}");
+        assert_eq!(focus, matches!(case, "during" | "closed").then(|| target.clone()), "{case}");
         if let Some(transfer) = confirmed {
             notices.transferred(transfer);
         }
@@ -548,7 +678,8 @@ fn a_held_notification_keeps_its_id_only_for_a_confirmed_pane_move() {
             }
             notices.showing(next_win_id(), Target::Pane(next.clone()));
         }
-        assert_eq!(notices.take_sent(), [Sent::Close(id)], "{case}");
+        let expected: Vec<_> = (!closed).then_some(Sent::Close(id)).into_iter().collect();
+        assert_eq!(notices.take_sent(), expected, "{case}");
         assert_eq!(notices.event(click()), None, "{case}");
         notices.prune(&state);
         assert!(notices.take_sent().is_empty());

@@ -500,7 +500,8 @@ pub(super) fn return_tab(address: &Address, source: Option<WinId>) {
             if owner.is_some_and(|pin| address.select(&pin)) {
                 view.message(WinMsg::SelectSession(address.host, address.session), cx);
             }
-            view.message(WinMsg::Raise, cx);
+            // Return Tab can come from automation with the workspace minimized.
+            windows::raise_panel(&cx.view_handle());
         });
     } else if let Some(pin) = owner.filter(|pin| address.select(pin)) {
         let mut state = PinnedWorkspace { address: address.clone(), quick: false, source: None, drag: false }.state();
