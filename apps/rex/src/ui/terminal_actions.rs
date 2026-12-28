@@ -706,14 +706,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_automated_paste_waits_for_one_write_and_checks_the_mode_at_dispatch() {
-        use olo_kit::{ClipboardItem, clipboard, lint::drawn};
-        let Some(desk) = client_tests::Desk::open("ui::terminal_actions::tests::an_automated_paste_waits_for_one_write_and_checks_the_mode_at_dispatch") else { return };
-        let profile = crate::test_dir::new("rex-queued-paste-");
-        let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    fn input_pane(desk: &client_tests::Desk, control: &olo_rex_client::ControlClient) -> Arc<Mutex<crate::hub::BlockRuntime>> {
+        use olo_kit::lint::drawn;
         let hub = &desk.hub;
-        let (control, mut requests) = hub.rt.block_on(hub.test_requests_at(Some(31)));
         let key = BlockKey { host_key: "local".into(), session_id: "test".into(), block_id: "paste".into() };
         let mut block = crate::hub::BlockRuntime::new(16, 4, &TerminalTheme::default());
         block.data_connected = true;
@@ -740,11 +735,73 @@ mod tests {
             );
             state.blocks.insert(key, block.clone());
         }
-        hub.test_action_queue(&control);
+        hub.test_action_queue(control);
         drawn(&desk.window, |cx| {
             cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession("local".into(), "test".into()), cx)).unwrap();
         });
         drawn(&desk.window, |_| ());
+        block
+    }
+
+    #[test]
+    fn send_key_waits_for_the_reply_and_skips_disconnected_callers_and_hosts() {
+        let Some(desk) = client_tests::Desk::open_otalk("ui::terminal_actions::tests::send_key_waits_for_the_reply_and_skips_disconnected_callers_and_hosts") else { return };
+        let hub = &desk.hub;
+        let (control, mut requests) = hub.rt.block_on(hub.test_requests_at(Some(31)));
+        input_pane(&desk, &control);
+        let send_key = || {
+            let (permit, caller) = automation::Permit::test(Instant::now() + Duration::from_secs(10));
+            let run = olo_kit::lint::drawn(&desk.window, move |cx| {
+                cx.update_main_view(|v: &mut RexWindow, cx| permit.invoke(|| v.run_command("pane.send_key", Some(json!({"key":"ctrl+u"})), cx)).unwrap()).unwrap()
+            });
+            assert!(matches!(run, ProviderRun::Pending(_)));
+            (run, caller)
+        };
+
+        // The ordered writer only runs inside block_on. The second key is
+        // already queued when its caller leaves, before the first reply.
+        let (first, _caller) = send_key();
+        let (second, cancelled) = send_key();
+        drop(cancelled);
+        hub.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let mut first = Box::pin(first.finish());
+                let (request, reply) = tokio::select! {
+                    _ = &mut first => panic!("key completed without a reply"),
+                    pair = requests.recv() => pair.unwrap(),
+                };
+                assert_eq!(request["method"], "block.event");
+                assert_eq!(request["payload"], json!({
+                    "session_id":"test","block_id":"paste",
+                    "event":{"type":"key","payload":{"action":"press","key":"key_u","text":"","mods":"ctrl","consumed_mods":"","unshifted_codepoint":117,"composing":false}}
+                }));
+                reply.send(json!({"accepted":true})).unwrap();
+                assert_eq!(first.await.map_err(|e| e.message), Ok(json!({"accepted":true})));
+                assert!(second.finish().await.unwrap_err().message.contains("disconnected"));
+            })
+            .await
+            .unwrap();
+        });
+        assert!(requests.try_recv().is_err());
+
+        let (pending, _caller) = send_key();
+        hub.state.lock().unwrap().hosts.get_mut("local").unwrap().control = None;
+        hub.rt.block_on(async {
+            let error = tokio::time::timeout(Duration::from_secs(5), pending.finish()).await.unwrap().unwrap_err();
+            assert!(error.message.contains("terminal changed"), "{}", error.message);
+        });
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_automated_paste_waits_for_one_write_and_checks_the_mode_at_dispatch() {
+        use olo_kit::{ClipboardItem, clipboard, lint::drawn};
+        let Some(desk) = client_tests::Desk::open("ui::terminal_actions::tests::an_automated_paste_waits_for_one_write_and_checks_the_mode_at_dispatch") else { return };
+        let profile = crate::test_dir::new("rex-queued-paste-");
+        let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+        let hub = &desk.hub;
+        let (control, mut requests) = hub.rt.block_on(hub.test_requests_at(Some(31)));
+        let block = input_pane(&desk, &control);
         // The fixture's current-thread runtime does not start the writer
         // until block_on. Wait for the real clipboard reply and UI message.
         let paste_text = |text: &str| {

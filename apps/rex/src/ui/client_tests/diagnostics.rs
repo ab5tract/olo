@@ -71,3 +71,32 @@ fn developer_mode_only_adds_counts_to_the_protected_selected_host_report() {
         }
     }
 }
+
+#[test]
+fn a_reconnected_host_reports_only_its_new_api_and_validated_version() {
+    let Some(desk) = Desk::open_otalk("diagnostics::a_reconnected_host_reports_only_its_new_api_and_validated_version") else { return };
+    let (replacement, _requests) = desk.hub.rt.block_on(desk.hub.test_requests_at(Some(69)));
+    let version = |version: &str| Some(olo_rex_client::ServerVersion { version: version.into(), api_revision: 75, ..Default::default() });
+    let inspect = |state, connection, server, expected: &str| {
+        {
+            let mut hub = desk.hub.state.lock().unwrap();
+            let host = hub.hosts.get_mut("local").unwrap();
+            host.conn_state = state;
+            host.control = connection;
+            host.server_version = server;
+        }
+        assert_eq!(desk.run("client.diagnostics"), Value::Null);
+        let shown = report();
+        assert_eq!(shown, format!("Olo Rex Client {}\nRex server {expected}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(desk.run("client.version.copy"), Value::Null);
+        let (tx, rx) = std::sync::mpsc::channel();
+        olo_kit::clipboard::paste_item(move |item| tx.send(item.and_then(|i| i.text())).unwrap());
+        assert_eq!(rx.recv_timeout(WAIT).unwrap().unwrap(), shown);
+    };
+    inspect(HostConnState::Connected, Some(desk.ctrl.clone()), version("0.9.3"), "0.9.3\nServer API maximum 75\nSelected API 19");
+    inspect(HostConnState::Disconnected, None, None, "disconnected");
+    inspect(HostConnState::Reconnecting { attempt: 1, last_error: "private endpoint".into() }, None, version("0.9.3"), "disconnected");
+    inspect(HostConnState::Connected, Some(replacement.clone()), None, "unknown\nSelected API 69");
+    inspect(HostConnState::Connected, Some(replacement.clone()), version("1.0.0\nprivate label"), "unknown\nServer API maximum 75\nSelected API 69");
+    inspect(HostConnState::Connected, Some(replacement), version("1.1.0-preview.4"), "1.1.0-preview.4\nServer API maximum 75\nSelected API 69");
+}

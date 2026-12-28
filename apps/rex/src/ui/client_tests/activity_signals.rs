@@ -155,8 +155,13 @@ fn each_program_status_routes_to_the_selected_channels() {
             assert_eq!(take(), expected);
             report(&desk, None);
         }
-        // With no arguments the same action toggles every route but retains the cue.
-        for on in [true, false] {
+        // A mixed rule switches off first. A sound choice alone must not change the routes.
+        let mixed = json!({"tabs":true,"notifications":true,"dock_badge":false,"sound":false,"sound_name":"tap"});
+        assert_eq!(setting(&desk, &rule, json!({"tabs":true,"notifications":true,"sound_name":"tap"})), mixed);
+        let mut chosen = mixed;
+        chosen["sound_name"] = json!(sound);
+        assert_eq!(setting(&desk, &rule, json!({"sound_name":sound})), chosen);
+        for on in [false, true, false] {
             assert_eq!(setting(&desk, &rule, json!({})), json!({"tabs":on, "dock_badge":on, "notifications":on, "sound":on, "sound_name":sound}));
         }
     }
