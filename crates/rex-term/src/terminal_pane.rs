@@ -351,6 +351,12 @@ struct CellBackground {
     right: bool,
 }
 
+// Flat quads include a pixel whose center lies exactly on the leading
+// edge. Give rounded fills the same coverage along their straight edges.
+fn cell_start(origin: f32, scale: f32) -> f32 {
+    (origin * scale - 0.5).ceil() / scale
+}
+
 fn background_span(col: usize, cells: usize, cols: usize, cw: f32) -> (f32, f32) {
     let x = col as f32 * cw;
     (x, ((col + cells).min(cols) as f32 * cw - x).max(0.0))
@@ -559,6 +565,10 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
                     for bg in &row.bgs {
                         let mut quad = olo_kit::fill(Bounds::new(point(px(origin.0 + bg.x), px(y)), size(px(bg.width), px(ch))), bg.color);
                         if bg.left || bg.right {
+                            // Cell advances already span whole device pixels.
+                            let x = cell_start(origin.0, m.scale) + bg.x;
+                            let y = cell_start(origin.1, m.scale) + r_idx as f32 * ch;
+                            quad.bounds.origin = point(px(x), px(y));
                             let radius = px(((ch / 4.).min(cw / 2.).min(3.) * m.scale).round() / m.scale);
                             let left = if bg.left { radius } else { px(0.) };
                             let right = if bg.right { radius } else { px(0.) };
@@ -1447,6 +1457,24 @@ mod appearance_tests {
         assert!(!wants_color_emoji("\u{3000}", true));
         assert!(!wants_color_emoji("\u{2003}", false));
         assert!(wants_color_emoji("😃", true));
+    }
+
+    #[test]
+    fn rounded_fills_keep_the_same_straight_edges_as_flat_cells() {
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            for origin in [263., 73., -17., 0.] {
+                let first = cell_start(origin, scale);
+                let cell = (10. * scale).ceil() / scale;
+                for offset in [0., 1., 3., 74., 77., 79.] {
+                    let start = (first + offset * cell) * scale;
+                    let flat = (origin + offset * cell) * scale;
+                    assert!((start - start.round()).abs() < 0.001);
+                    assert!(start.round() + 0.5 >= flat - 0.001 && start.round() - 0.5 < flat);
+                }
+            }
+        }
+        // At the color change in a five-cell selection on a 1.5× grid.
+        assert_eq!(cell_start(263., 1.5) * 1.5 + 77. * 15., 1549.);
     }
 
     #[test]
