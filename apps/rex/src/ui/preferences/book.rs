@@ -43,6 +43,7 @@ pub enum Editor {
     Switch,
     Choice,
     Slider,
+    TabIcons,
     Text,
     Palette,
     Channels,
@@ -56,6 +57,7 @@ impl TryFrom<&str> for Editor {
             "switch" => Ok(Self::Switch),
             "choice" => Ok(Self::Choice),
             "slider" => Ok(Self::Slider),
+            "tab_icons" => Ok(Self::TabIcons),
             "text" => Ok(Self::Text),
             "palette" => Ok(Self::Palette),
             "channels" => Ok(Self::Channels),
@@ -68,6 +70,7 @@ impl Editor {
     fn accepts(self, s: &Setting) -> bool {
         match (self, s.kind) {
             (Self::Switch, Kind::Switch(_)) | (Self::Choice, Kind::Choice(..)) | (Self::Slider, Kind::Number(..)) | (Self::Text, Kind::Text(_)) | (Self::Channels, Kind::Status(_)) => true,
+            (Self::TabIcons, Kind::Number(..)) => s.id == "client.setting.interface.tabs.count",
             (Self::Palette, Kind::Text(_)) => matches!(s.id, "client.setting.themes.light.palette" | "client.setting.themes.dark.palette"),
             _ => false,
         }

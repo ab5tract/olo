@@ -28,7 +28,7 @@ view workspacePreferences() for line rex.preferences {
             PreferenceItem("client.setting.interface.tab_behavior.fill", label: "Fill the tab strip", editor: "switch")
             PreferenceItem("client.setting.interface.tabs.color", label: "Tab colors", editor: "choice")
             PreferenceItem("client.setting.interface.tabs.shell_icon_theme", label: "Shell icons", editor: "choice")
-            PreferenceItem("client.setting.interface.tabs.count", label: "Pane icons per tab", editor: "slider", keywords: "limit")
+            PreferenceItem("client.setting.interface.tabs.count", label: "Pane icons per tab", editor: "tab_icons", keywords: "limit")
             PreferenceItem("client.setting.terminal.titles.prefer_generated", label: "Prefer generated tab titles", editor: "switch")
             PreferenceItem("client.setting.interface.tab_closing.last_tab", label: "When the last tab closes", editor: "choice", keywords: "keep session")
             PreferenceItem("client.setting.interface.undo_close.confirm", label: "Confirm before closing", editor: "choice", keywords: "ask before quitting")

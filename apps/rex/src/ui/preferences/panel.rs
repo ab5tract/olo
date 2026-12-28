@@ -358,13 +358,14 @@ impl Panel {
                     }
                 })))
             }
-            Editor::Slider => {
+            Editor::Slider | Editor::TabIcons => {
                 let Kind::Number(_, min, max, step) = s.kind else { unreachable!("validated slider") };
                 let n = value.as_f64().unwrap_or_default();
+                let reading = if item.editor == Editor::TabIcons { format!("{n:.0}") } else { format!("{n:.2}") };
                 row.child(div().flex_1().child(Slider::new(id, n as f32, min as f32..=max as f32).name(label).step(step as f32).on_change(cx.listener(move |v: &mut Self, n: &f32, cx| {
                     v.send(id, json!({"value":n}), cx);
                 }))))
-                .child(StringView::new(format!("{n:.2}")))
+                .child(StringView::new(reading))
             }
             Editor::Text | Editor::Palette => {
                 let mut row = row
@@ -560,6 +561,9 @@ impl View for Panel {
                 }
             }
             panel = panel.child(self.editor(index, &value, cx));
+            if self.layout.item(index).editor == Editor::TabIcons {
+                panel = panel.child(appearance::tab_preview(&model));
+            }
             if let Some(problem) = self.problem.as_ref().or(self.import_problem.as_ref()) {
                 panel = panel.child(widgets::inline_error(problem.clone()));
             }

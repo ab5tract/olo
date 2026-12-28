@@ -104,6 +104,44 @@ impl<'a> TabIcons<'a> {
     }
 }
 
+// Show the active tab in both positions without creating clickable tabs.
+// Reserve each strip’s full width so the labels stay put during a drag.
+pub(super) fn tab_preview(model: &SettingsModel) -> Element {
+    use crate::ui::pane_controls::tab_preview_counts;
+    const ICON: f32 = 16.;
+    let theme = model.preview(&Settings::default(), &theme::palette());
+    let fill = hsla(theme.background);
+    let icons = TabIcons::new(model, &theme);
+    let focused = icons.icon(true, true, false, AgentActivity::Idle, Default::default());
+    let other = icons.icon(true, false, false, AgentActivity::Idle, Default::default());
+    let counts = tab_preview_counts(icons.limit);
+    let caps = tab_preview_counts(usize::MAX);
+    let sample = |label: &'static str, index: usize| {
+        let name = olo_kit::words::tr(label);
+        let count = counts[index];
+        let mut marks = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .gap(px(m::TIGHT))
+            .w(px(caps[index] as f32 * (ICON + m::TIGHT)))
+            .h(px(m::CONTROL_HEIGHT))
+            .bg(fill)
+            .agent("Image", name)
+            .agent_value(count.to_string());
+        if count == 0 {
+            marks = marks.child(StringView::new("0").color(hsla(theme.foreground)).unlabelled());
+        }
+        for i in 0..count {
+            let paint = if i == 0 { focused.clone() } else { other.clone() };
+            marks = marks.child(canvas(move |g, b| widgets::strip::drawn_on(fill, || paint(g, b))).size(px(ICON)));
+        }
+        div().flex().items_center().gap(px(m::TIGHT)).child(StringView::new(name.to_owned()).size(style::DETAIL_SIZE).unlabelled()).child(marks)
+    };
+    div().flex().flex_shrink_0().items_center().gap(px(m::STACK)).child(sample("Top", 0)).child(sample("Left", 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -50,6 +50,10 @@ impl Tabs {
     }
 }
 
+pub(super) fn tab_preview_counts(requested: usize) -> [usize; 2] {
+    [Orientation::Above, Orientation::Left].map(|orientation| Tabs { orientation, ..Tabs::default() }.icon_limit(requested))
+}
+
 impl Default for Tabs {
     fn default() -> Self {
         Self { new_tab: true, child_tabs: true, icons: true, orientation: Orientation::Preference }

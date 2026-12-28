@@ -5,6 +5,7 @@ use olo_kit::{lint, words};
 const SPACING: &str = "client.setting.terminal.advanced_fonts.character_spacing";
 const SIZE: &str = "client.setting.terminal.typography.size";
 const FILL: &str = "client.setting.interface.tab_behavior.fill";
+const ICONS: &str = "client.setting.interface.tabs.count";
 
 fn fixture() -> Book {
     let mut sizing = Section { id: "sizing".into(), title: "Sizing".into(), category: "Typography".into(), items: Vec::new() };
@@ -31,7 +32,10 @@ fn search_leaves_room_for_the_selected_row_and_its_editor() {
         return;
     }
     let _lint = lint::Lint::new();
-    let layout = Arc::new(Layout::new(fixture()).unwrap());
+    let mut book = fixture();
+    let item = book.sections.iter_mut().flat_map(|s| &mut s.items).find(|item| item.id == ICONS).unwrap();
+    item.editor = Editor::try_from("tab_icons").unwrap();
+    let layout = Arc::new(Layout::new(book).unwrap());
     let spec = options(&layout);
     assert_eq!(spec.keep_size.as_ref().map(|s| s.as_str()), Some("rex-client-preferences"));
     for (width, height) in [spec.size, spec.min_size.unwrap()] {
@@ -72,7 +76,20 @@ fn search_leaves_room_for_the_selected_row_and_its_editor() {
             assert_eq!(search.height, m::CONTROL_HEIGHT);
             assert!(search.y + search.height <= row.y && row.y + row.height <= editor.y, "{id}: {controls:?}");
             assert!(editor.width > 0. && editor.height > 0., "{id} has a collapsed editor");
-            assert!(find("Button", "Revert").y >= editor.y + editor.height);
+            let revert = find("Button", "Revert");
+            assert!(revert.y >= editor.y + editor.height);
+            if id == ICONS {
+                let requested = otalk::current().number(id) as usize;
+                let mut right = 0.;
+                for (name, cap) in [("Top", 5), ("Left", 3)] {
+                    let sample = find("Image", name);
+                    assert_eq!(sample.value.as_deref(), Some(requested.min(cap).to_string().as_str()));
+                    assert!(!sample.clickable && sample.width > 0. && sample.height >= 16.);
+                    assert!(sample.y >= editor.y + editor.height && sample.y + sample.height <= revert.y);
+                    assert!(sample.x >= right && sample.x + sample.width <= width);
+                    right = sample.x + sample.width;
+                }
+            }
             find("ComboBox", "Section");
             find("ComboBox", "Scope");
             if id == SIZE || id == SPACING {
@@ -203,7 +220,7 @@ fn the_book_rejects_unbound_rows_and_incompatible_editors() {
     let original = fixture();
     original.validate().unwrap();
     assert!(Editor::try_from("shell").is_err());
-    for editor in ["text", "slider", "switch", "channels", "choice", "palette"] {
+    for editor in ["text", "slider", "switch", "channels", "choice", "palette", "tab_icons"] {
         assert!(Editor::try_from(editor).is_ok());
     }
     let mut bad_metadata = original.clone();
@@ -219,6 +236,8 @@ fn the_book_rejects_unbound_rows_and_incompatible_editors() {
     duplicate.sections[0].items[0].id = SPACING.into();
     assert!(duplicate.validate().is_err());
     let mut bad = original.clone();
+    bad.sections[1].items[0].editor = Editor::try_from("tab_icons").unwrap();
+    assert!(bad.validate().is_err());
     bad.sections[1].items[0].editor = Editor::Palette;
     assert!(bad.validate().is_err());
     bad.sections[1].items[0].editor = Editor::Switch;
