@@ -1650,7 +1650,8 @@ fn a_codex_picker_between_paste_and_return_keeps_the_brief_or_message_first() {
             hold.hold(key.clone());
             let _held = HeldDelivery(hold);
             if brief {
-                rig.eng.pending_briefs.lock().unwrap().insert(key.clone(), words.to_string());
+                let pty = rig.eng.ptys.get(&key.0, &key.1).unwrap();
+                rig.eng.pending_briefs.lock().unwrap().insert(key.clone(), PendingBrief { pty_id: pty.pty_id.clone(), text: words.to_string() });
             } else {
                 scope.spawn(|| rig.send(words));
             }
