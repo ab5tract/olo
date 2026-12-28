@@ -5079,7 +5079,11 @@ it.
   `select_all_text`, `set_hint` and `focus` for its owner. A right
   press gives Cut, Copy, Paste and Select All. A field with
   `window_handles_paste()` sends both ⌘V and the field's right-click
-  Paste to the window's Edit ▸ Paste. Telegram's composer uses
+  Paste to the window's Edit ▸ Paste. A field with `owner_pastes()`
+  emits `PasteAsked` for those and for `paste_from_clipboard`, and
+  reads nothing: its owner reads the clipboard and calls `insert`.
+  Armada's message bars use it, since the bar can write to another
+  agent by the time the text comes. Telegram's composer uses
   `clipboard::paste_bounded` to choose formats and byte limits from
   one offer. The display thread opens the transfers together. A worker
   reads them and tells the caller whether a transfer exceeded its
@@ -5257,6 +5261,11 @@ it.
   whole in its tip and in Copy Link. Agents read the words as a label
   and each link as a `Link`. Armada's pins use it (`pin_view::links`
   finds a pin's links, for the app and for `oa`'s warnings alike).
+  `Words::code` names stretches in the fixed-width face, and
+  `LinkLook::unlabelled` leaves the words out of what agents read where
+  what holds them says them. `words_rows(&words, &look)` says where each
+  line of them begins at a width, drawing nothing: a message of Armada's
+  shows its first twelve lines and says how many follow.
   **A long address wraps at its parts**: a word wider than its line
   breaks after the last of a run of `/`, `?`, `&` or `=` before it
   breaks anywhere else (`LineWrapper::breaks_inside`, for the wrapper
@@ -7386,9 +7395,10 @@ it.
   the window keeps the ask (`pending_focus`) and gives it the first
   flush there is something to take it, without making the view again
   for it; meanwhile the window's own first focusable has it, and a
-  view that goes forgets it. (Asked again at every pass of every
-  flush, a view turned off was made eight times a flush for as long as
-  it stayed off: Neon's review, 2026-11-29;
+  view that goes forgets it. One ask waits at a time, a view's or a
+  focus handle's: the last thing to ask gets the keyboard. (Asked again
+  at every pass of every flush, a view turned off was made eight times a
+  flush for as long as it stayed off: Neon's review, 2026-11-29;
   `crates/interface/tests/focus_waits.rs`.)
 - What has the keyboard keeps it when its view makes it again in
   another place (`lost_focus`, by its focus handle, within the pass):
@@ -7959,7 +7969,12 @@ it.
   `min`), puts it away dragged on past half that, brings it back
   dragged up from the column's foot (a grip stays there), and a double
   click does either (as does `toggle()`, for a menu's Show and Hide);
-  `on_change` is told when what shows changed. It gives way first:
+  `on_change` is told when what shows changed, and as the divider is let
+  go. `Split::stays()` is for a pane its own heading closes: a drag stops
+  at its least height. `split_grip` is the divider alone, for the gap over
+  a pane with a heading (Armada's messages), and `dragged_from()` the
+  height it had as it was pressed, for what is sized only once it is let
+  go (Armada's terminal). It gives way first:
   where the column is too short for `rest` and `min` both (a
   horizontal third: "Tiling layouts"), `shown` is 0 and `gave_way()`
   true, and the view leaves the divider out; taller again, it is back
@@ -11540,7 +11555,10 @@ Preferences ▸ Rex's caution, isn't empty space at the foot).
     the pop-up of its pages over it, in a vertical third; and each with
     the control directly over it, none between: Activity Monitor's
     filters, set in to put their words over its list's, under its search
-    field under the pop-up of its pages), `uneven-gaps` (a row of controls spaced unevenly by a
+    field under the pop-up of its pages; and a link that ends where a
+    control of the row over it does starts where its words make it:
+    Armada's Show in Activity, 4 points off the lock in the agent's row
+    over it), `uneven-gaps` (a row of controls spaced unevenly by a
     point or few; a dimmed control stands in its row, so the stretch
     across it is no gap), `after-commit` (a commit row, push buttons Apply,
     Revert, Save or Done, not a toolbar's icons, with anything under it
@@ -54211,6 +54229,31 @@ typed road is what is left where none is open
   are looked at together, within one 3 s (`deliver_finish`): eight
   agents take as long as the slowest, where each was waited for in
   turn on the request's thread.
+- **A message's event comes before anyone has the message.**
+  `deliver_begin` keeps the message and writes its event in one
+  transaction (`Db::add_entry_told`), before any road is offered it: both
+  are kept, or neither is and the sender is told so. An agent can answer
+  while the sender still waits for the receipt, and Activity lists by event
+  number, so an answer is always newer than what it answers. The event says
+  "message to b-1: …" for that reason. Whether it was given, queued or kept
+  is on the receipt.
+- **A message goes to the agent it was sent to, by its id.** An inbox is
+  kept by the agent's name, and a name can be another agent's a moment
+  later. So the transaction that keeps a message, a reply, a reminder or
+  last words first checks that the agent of that name is still the one it
+  was decided for (`still_there`), and refuses with `agent_left`. Where a
+  person sends to several and one has gone, the others get the message, and
+  that one's receipt says it failed. Files a person sends with a message or
+  a pin's press, from the app or `oa`, name the agent by its id too
+  (`agent_id` of `FileAsk::Put` and `PastedRemove`), so those of one that
+  was refused are never taken from a later agent of that name. An older
+  host reads no id: files put there for something it refused stay, and the
+  app and `oa` name them (`left_said`), as they do where taking them away
+  failed. `oa` puts a file by the agent's name alone only where the daemon's
+  status says it is that old. Where it can't tell the agent's id, it puts
+  none (`agent_id_of`). The file
+  of a text too long for its road goes in the folder of the agent whose
+  entry it is (`agent_with_entry`), or nowhere once that agent has left.
 - **The receipt says what happened, and by which road** (`SendReceipt`:
   `via` `tool_end` | `turn_end` | `idle_wake` | `typed`, and
   `kept_because` while kept: `no_prompt`, `persons_dialog`,
@@ -54461,6 +54504,203 @@ typed road is what is left where none is open
   under a new id (item 41). And a look that reads its prompt within 3 s
   of a stop the daemon held is still its turn going on
   (`STOP_HELD_FOR`).
+
+### Replies (2026-12-25)
+
+An agent answers a message with `oa reply ID TEXT` (or `--file PATH`),
+ID being the id in the message's line or its beginning. The reply names
+the message it answers, so a question and its answers are one
+conversation: `oa thread ID`, the messages over the message bar, and
+Activity's preview. The wire's types are `olo_armada_proto::replies`,
+the daemon's part `crates/armada-core/src/replies.rs`, what it keeps
+`db/replies.rs`.
+
+- **A reply goes to whoever wrote the message.** One to an agent is an
+  entry of that agent's queue, given by its harness's roads, its line
+  `[Reply from the agent TREE/NAME to your message ID, through Olo Agent
+  Armada; id …]`. (`[Reply from ` is one of `DAEMON_LINE_OPENINGS`, so a
+  body that holds such a line arrives with it quoted.) One to a person is
+  a row of the `replies` table and an event (`MessageReplied`). Their
+  apps are told of it (`ServerPush::MessagesChanged`), and nothing is
+  typed into any terminal. An agent answers only what was sent to it;
+  any other id is refused with "no such message for you". It can answer
+  one message more than once.
+- **The line that asks for an answer.** A message a person or an agent
+  sent to a harness ends with `[Olo Agent Armada: answer with `oa reply
+  ID TEXT`]` (`deliver::answer_line`). There is none under an agent's
+  reply, a message told with `--no-reply` (news), a reminder, Keep It
+  Going, a pin's press or comment, the daemon's notices, or a person's
+  `/command`. The rules each agent is given at its start say when to
+  reply (`hooks.rs`), and so do the `olo-agent-armada` skill and `oa
+  --help`.
+- **A person's message left unanswered.** As an agent's turn ends with
+  one, the daemon tells the agent once, naming the messages
+  (`InboxKind::ReplyUnanswered`). If the next turn ends with no reply
+  either, that turn's last words are kept under the message as "last
+  words in its terminal". They stand there until a reply comes, count as
+  new to nobody, and make no note and no Activity item. A person who
+  answers them answers the message they stand under (`answered`), and they
+  stay there when the agent's reply comes. Each message named has its
+  reminder's id (`reminded_by`), and giving the reminder is kept in one
+  transaction with that of those messages (`Db::confirm_given`): where it
+  fails, the reminder is given again after the next start. Last words that
+  the transcript has only after the turn's end was told (`tell_correction`)
+  take the place of what stood there, or stand there where the turn had
+  none (`Db::words_came`), also where a person has answered them, until the
+  agent's own reply comes. The daemon knows which
+  they are until the agent's next turn ends (`stood_in`). A turn's end that
+  is held until its last words are written settles what the agent had been
+  given when the end was first seen (`TurnEnd`), for messages and for
+  presses on pins, also where the agent has begun on something else by then.
+  An agent's message is never reminded of, so two agents can't keep each
+  other answering. A person's own reply is a message like their others: it
+  asks for an answer.
+- **What each message keeps.** The inbox's columns `reply_to`, `thread`
+  (the id of the message the conversation began with), `asks_reply`,
+  `owes`, `reminded_by`, `event_seq`, `sender_seq` (its event in the
+  sender's project, where that is another), `person` and `writer` (the id of
+  the agent that wrote it) are added as the database opens. A message from
+  before has no `thread`, is a conversation of its own and owes nothing. The
+  upgrade removes no message. An older build that runs on the database for a
+  while leaves `owes` empty in what it writes, and `Db::take_in_older` finds
+  those rows by that at the next start, fills in who wrote each, and keeps
+  the replies of the agents that build removed. An older message says its
+  writer's name alone, so the writer is the agent of that name only where
+  its id was made before the message's.
+- **Who may read a message.** The project's lead and people read all of
+  them. Another agent reads those with itself, or an agent below it, at
+  either end (`MayRead`), by id: `oa thread`, `oa watch`, and Activity's
+  list, search, counts and `oa activity TREE show`. A message's event has
+  the id of the agent it is of and, in `act_by_id`, of the one that wrote
+  it. A watch (`watched`) leaves out every event that quotes a message its
+  agent may not read: the message, a reply, what was given, and the daemon's
+  notice that one is kept (`quotes`). Its cursor goes on past them, so an
+  agent that may read none of a long run of messages still gets the event
+  after it. A message from an earlier build is judged by id from the first
+  request on, before, while and after `fill_messages_step` reads it again:
+  what its event says makes it a message (`messages_among`), and who wrote
+  it comes from the message itself where the event has no `act_by_id` yet
+  (`message_ends`). A press on a pin and a reminder (`oa send --pin`) have
+  an event of the same kind and are no messages (`says_message`). The notice
+  of messages kept behind an unknown screen quotes a message and the screen.
+  The project's lead reads them, and so does an agent above the stalled one,
+  by the id its event has (`may_read_unknown_screen_tail`).
+- **A removed agent's messages stay in Activity.** As its record goes
+  (`forget_agent`), what people and agents wrote to it and its replies to
+  people move from `inbox` and `replies` to `left_messages`. One it was
+  never given becomes "Not delivered: b-api has left the project", and
+  Remove Agent and `oa prune` say how many there are before anything is
+  removed. An agent made later in its name is given none of them, sees none
+  on its page, and can't read or answer them. A reply to one, or to a
+  message the removed agent wrote, is refused with "has left the project".
+  Names are used again and agents' ids are not, so `writer` settles who
+  wrote a message. The project's retention deletes each message as it
+  deletes its event (`purge_left`). The files sent with a message go with
+  the agent's folder, and their names stay.
+- **What older apps get.** Wire level 7 (`REPLIES_WIRE`) has
+  `ActivityKind::Message`. An app below it is sent no item of that kind,
+  and a person's messages stay under People for every app. An app shows
+  the messages and sends `reply_to` only where `DaemonStatus::replies`
+  is true. `oa tell`'s `--to-session` was `--reply-to`, which still works
+  and is no longer listed.
+
+**In the app** (`apps/armada/src/messages.rs`, `messages/drawer.rs`):
+every message bar that writes to a harness has a line over it, 16 pt
+tall and always there, so nothing moves when a reply comes. It shows the
+newest message: whose it is, its first words, its time, how many replies
+are new, and who is typing or why the person's message waits. A press, or
+View ▸ Show Messages (⇧⌘M), opens the messages in a well under what the
+page shows, and View ▸ Next New Reply (⌥⌘A N) goes to the oldest one not
+seen.
+
+- **The terminal keeps its size when a message arrives.** The line and
+  the well take their height as they are opened, closed or dragged, and a
+  drag sends the terminal one new size when the divider is let go.
+- **Each page has its own.** An agent's page, Status and Agent Pins each
+  keep whether the messages are open and how tall they are, over a reload
+  too. The well shows the agent that page's bar writes to. It takes three
+  eighths of the room between the page's head and the bar until the
+  person drags it. Over it a terminal keeps eight rows, and Status and
+  Agent Pins 160 pt. In a tile too short for that and a 96 pt well, the
+  messages take the place of what the page shows. In one too short for
+  the line, the page's head has the count of new replies, and pressing it
+  opens them.
+- **A reply is seen** when it has been in the open well of the window in
+  front. That marks its Activity item seen (`activity_mark`), and its
+  count goes from the sidebar, the line and Activity at once, before the
+  host answers.
+- **What a message shows.** `olo_armada_proto::message_words` parts a
+  message for the app and the daemon alike: blank lines part its
+  paragraphs, lines that begin with `- ` or `1. ` are a list, and lines
+  between two rows of three backticks are a code block. In the app, words
+  between backticks are fixed-width and links are those of a pin
+  (`pin_view::links`). Other Markdown shows as it was typed. On one line
+  (the line over the bar, "Replying to", Activity's rows, a desktop note)
+  " · " stands between two of these pieces, unless the first ends in
+  punctuation. Past twelve lines the rest opens in place. A person's own
+  message says how it stands under its words, as a comment on a pin does.
+  A message's menu, from the mark at the end of its head row or the second
+  button, has Reply, Copy and Show in Activity. A double click replies too.
+- **Reply** puts a row over the bar naming the message it answers. It is
+  part of the bar's draft, kept with its words and files as the bar shows
+  another agent, and over a reload. Escape in a bar with no words and no
+  files, or the row's close box, lets it go.
+- **A reply keeps its agent**, by its id (`Answers`, `answer_addressed`).
+  On Status and Agent Pins the bar writes to that agent and shows its
+  messages whatever is selected, and what is selected goes along only while
+  the bar would write to that agent for it anyway. Where the close box
+  leaves words in a bar that now writes to another agent, the status line
+  says to whom.
+- **Its agent has left**: Send and Attach… are off, a line over the bar
+  says why, and the messages shown are those of the agent the bar would
+  write to without the reply. Closing the reply, or replying to one of
+  those messages, sends the words to that agent. A reply with nothing
+  written goes with its agent, unless a file for it is still being chosen
+  or the clipboard is still being read for it (`coming`). Then it stays
+  till that has ended, also where its words are sent first, so the file or
+  the text goes to no other agent. An agent
+  has left once the project's list
+  has been read and its id isn't in it (`agents_read`), so a connection
+  that drops changes nothing.
+- **An older host** takes no reply: one kept from before the window
+  connected to it stays in its bar with its words, Send and Attach… off, and
+  the line over the bar says to update the host or close the reply
+  (`no_replies_here`, once the host's status is read).
+- **A message that wasn't sent** goes straight back to the bar where what is
+  begun there goes to the same agent, in answer to the same message or to
+  none (`goes_back`). Where nothing is begun, a reply goes back with what it
+  answers, and an ordinary message where the bar still writes to its agent,
+  asked of the window as it is then and not as the bar was last drawn
+  (`draft_goes_to`). An agent's own bar writes to it only while the agent is
+  listed, by its id, because the next agent of its name gets the same draft.
+  A file being chosen and a paste under way, of files or text, count as begun
+  (`draft_begun`). Any other is kept apart (`Unsent`), over a reload too: a
+  row at the top of the bar says what became of it, and its Edit Message puts
+  it back once the bar is empty. An agent that isn't listed has no page for
+  the row, so the toast says it then.
+  What the line over the bar says of its files is kept by the draft it is of,
+  so it is never said over another project's agent of the same name.
+- **Text pasted in a bar** belongs to the draft Paste was chosen in, and to
+  whom that went to then: the message it answers, or the agent the bar wrote
+  to (`text_pasting`). Another program can take up to five seconds to give
+  its text. For an ordinary message, if the draft goes to somebody else by
+  then, or its agent isn't listed any more, the text is put nowhere (a reply
+  still bound to its message keeps the text with Send off). If another draft
+  is in the field, the text is kept with its own.
+- **A desktop note** says "b-api replied" with the reply's first words
+  where the person isn't looking at that agent's messages (its page,
+  Status or Agent Pins with a bar that writes to it, or Activity).
+  Pressing it goes to the agent's page, its messages open at that reply.
+- **Activity's Messages** (View ▸ Show) lists people's messages, agents'
+  replies to them, and the messages between agents, which no other list
+  has. The preview (`messages/thread.rs`) shows the conversation: the
+  message chosen in full on a lifted ground with where it stands under
+  it, the others a line each, whose words choose them. One not delivered
+  has a red cross on its line: its agent has left the project, and has
+  no page to say so. The preview's Show in link isn't there for such an
+  agent, even when another now has its name. Of one longer than 200
+  messages the daemon gives the 200 round the one chosen (`THREAD_MOST`)
+  and says how many there are. Status ▸ Fleet's message lines go there.
 
 ### Activity, and a person's message's files (ARMADA-HOST-2 B, 2026-12-08)
 
@@ -55097,7 +55337,7 @@ and what each person did (People, ARMADA-HOST-7 part 2: below).
   still finds, not past all those listed. Where the search finds more
   than `FIND_MOST`, a row read lets an older one in, anywhere in the
   order: the list is then asked for again from its top, a page longer. View ▸ Show (All, Files, Pins,
-  Wants You, Agents & Jobs, People, Archived) sets the search's `kind:`
+  Wants You, Agents & Jobs, Messages, People, Archived) sets the search's `kind:`
   and keeps the rest of it. Like the search field, it works while files
   are saved, and while Remove Files asks, whose question it closes. The
   search is kept with the window
@@ -59676,7 +59916,9 @@ in it is a fixture, a demo or a painted stand-in):
   with their browsers' sign-ins, its jobs' logs, and anything else
   there), its temporary folder and the files on its pins (the pins
   stay: "N files on its pins"); then what stays: its working
-  folder, the project's events of it (for its retention), and its
+  folder, its history in Activity with its messages and replies (for the
+  project's retention), how many messages it was never given where there
+  are any ("Replies", above), and its
   harness's own records in the account's home, which nothing of ours
   touches (said only where it has a harness: not for a command). At a terminal (its input and its errors both one) a person
   is then asked, "Remove it all, for good? [y/N]"; `--yes` answers;
@@ -60743,7 +60985,9 @@ in it is a fixture, a demo or a painted stand-in):
   daemon refuses, or that no answer comes for, puts the words back (and
   the files with them), into the field before what was typed since, or
   into that agent's draft where another agent is shown by then
-  (`give_back`), and says so. What became of a message is said once,
+  (`give_back`), and says so. Where those words would join others that go
+  to another agent or answer another message, they are kept apart
+  ("Replies", above). What became of a message is said once,
   from the daemon's receipt (given; given after the agent's step or
   turn; waiting on an approval; kept in its inbox; typed into the prompt
   where the daemon couldn't see it go, which says to look at the
@@ -60933,9 +61177,10 @@ in it is a fixture, a demo or a painted stand-in):
   agents), and "Sam is typing…" on its second line (what stops the
   agent first); beside the tree picker, who is in the tree; at the
   Agent tab's head, who has its terminal in front of them; over its
-  message bar, who is typing to it and where (in a tile too short for
-  that line, at the head, in the place of the agent's facts while it
-  lasts: the person's own message bar keeps its room); at the status line's end,
+  message bar, at the end of its messages' line ("Replies", above), who
+  is typing to it and where (in a tile too short for that line, at the
+  head, in the place of the agent's facts while it lasts: the person's
+  own message bar keeps its room); at the status line's end,
   everyone else connected, pressed for the list ("You" first; chosen,
   what they have in front of them now: the agent, or the tab, and the
   tree). Each mark's tip says who, how the
@@ -62746,9 +62991,13 @@ in it is a fixture, a demo or a painted stand-in):
     alone: another connected meanwhile, nothing is asked of it. Nothing
     is read as an agent is shown). Names are of the folder only,
     each unlinked through its descriptor; a name not there refuses the
-    whole call. The folder's `full` refusal says both ways to make
-    room. Pasted files go once older than the tree's `retention_days`
-    (the skill tells the agent to copy what it needs longer).
+    whole call, and a file that can't be removed is refused as
+    `not_removed`. (An older host said that went well, so the app and
+    `oa` read what its answer still lists.) `no_agent` is said only where
+    the project has no such agent, never where the database is busy. The
+    folder's `full` refusal says both ways to make room. Pasted files go
+    once older than the tree's `retention_days` (the skill tells the
+    agent to copy what it needs longer).
   - *Send* (`oa file send`): the agent's own `oa` opens and reads each
     file, as the agent; the daemon never opens a path an agent names.
     It keeps the bytes in `deliveries/ID` and the item in the
@@ -62950,7 +63199,11 @@ in it is a fixture, a demo or a painted stand-in):
     summary. If a warning, failure, wait or progress message cannot
     fit, the strip below the menus shows it instead. The strip also
     takes over if the action cannot fit or a settings notice already
-    uses the menu bar.
+    uses the menu bar. In both, Update… ends where the page's controls
+    under it end, as the settings notice's Start Fresh… does in the menu
+    bar's line: 12 points from the window's right on an agent's page and
+    wherever the agents' list is folded away or fills the window, 16 on
+    the other pages (`bars_inset`).
     Comparisons use
     numerical release ordering (`compare_release_tags`) whenever both
     sides carry release names (falling back to build hashes only on dev
@@ -63334,7 +63587,10 @@ for it, least needed first to go:
   c; ui-lint's walk, which waits for a tab by its name, lost both). Each
   page is told the tab view's width less the window's insets, of which
   the panel round it takes `PAGE_INSETS`;
-  folded, with no panel, it is told its own. So a page takes off what
+  folded, with no panel, it is told its own. Folded, every page is 12
+  points in from the window's sides, as an agent's page is at any width,
+  so Section and Show Agents never move from page to page; beside the
+  agents the other pages are 16 points in. So a page takes off what
   `ArmadaApp::page_insets` says, never a flat 16: taken off folded too,
   the Activity, Status, Vault and Screens pages were laid out 16 points
   narrower than drawn (the Board's columns stopped short of the page, a
@@ -63677,6 +63933,12 @@ auto mode a second after its start, as Claude Code's own hook reports
 it (`PermissionDenied`, through `oa hook claude` from inside its run):
 its card over its terminal, its row and the message bar say so (the
 lint's "Armada's Auto Mode Refused": b-check, with a draft in its bar).
+With `ARMADA_LINT_REPLIES=1` it adds two more, b-refunds and b-help,
+started on `tools/dev/armada-lint-replies`, which takes its messages by
+Claude Code's hook and answers them with the run's own `oa reply`. dana
+and sam write to b-refunds, b-refunds to b-help, and dana's last message
+waits. The lint's "Armada's Messages" and its looks at Status and Agent
+Pins open on them (`--open messages`).
 "Armada's Skills Refused" seeds Claude Code's skills older
 (`ARMADA_SKILLS="claude=older agents=older"`) and starts the app with
 `--open install-skills-claude`, which presses its Update Skills once the

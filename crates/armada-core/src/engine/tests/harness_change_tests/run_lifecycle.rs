@@ -902,7 +902,7 @@ fn deliver_before_look(eng: &Arc<ArmadaEngine>, held: Release<'_>) {
     // Restore. Only the screen records this turn.
     eng.turn_clock(2100);
     let agent = eng.db.get_agent("site", BUILDER).unwrap();
-    let sent = eng.deliver_begin(&agent, "Review the change.", &sam(), false, &Default::default()).unwrap();
+    let sent = eng.deliver_begin(&agent, "Review the change.", &sam(), false, &Default::default(), &|_| Vec::new()).unwrap();
     assert!(matches!(sent, Delivering::Typed { .. }));
     let work = Path::new(&agent.manifest.cwd);
     until("message typed", 60, &|| std::fs::read_to_string(work.join("keys")).unwrap_or_default().contains("Review the change."));
@@ -2983,6 +2983,167 @@ mod queued_restore {
         assert_eq!(turn_counts(&eng), before);
         assert_eq!(eng.pending_stage2_verify.lock().unwrap()[&key()].pty_id, new.pty_id);
     }
+
+    /// Overlapping Claude corrections after Restore update only the stand-in created by their own
+    /// turn-end event: a second preview with no new debt must not discard turn 1's stand-in, and
+    /// turn 1's late correction must never overwrite turn 2's stand-in.
+    #[test]
+    fn overlapping_claude_corrections_update_only_their_own_thread() {
+        let give_all = |eng: &Arc<ArmadaEngine>| {
+            let said = hook(eng, serde_json::json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash" }));
+            assert!(said.is_some(), "expected pending inbox item for hook delivery");
+            eng.request_answered(true);
+        };
+        let send_from_sam = |eng: &Arc<ArmadaEngine>, text: &str| -> String {
+            let req = Request::Send {
+                selector: TargetSelector { tree_id: "site".into(), handles: vec![BUILDER.into()], ..Default::default() },
+                text: text.into(),
+                envelope: sam(),
+                pin: false,
+                place: None,
+                about: None,
+                files: Vec::new(),
+                reply_to: None,
+            };
+            let reply = ask(eng, &person("sam"), req);
+            assert!(reply.ok, "{:?}", reply.error);
+            let Some(ResponseData::Receipts(receipts)) = reply.data else { panic!("no receipts") };
+            receipts[0].msg_id.clone()
+        };
+        let thread_bodies = |eng: &Arc<ArmadaEngine>, thread: &str| -> Vec<(String, bool)> {
+            let reply = ask(eng, &person("sam"), Request::AgentMessages { tree_id: "site".into(), handle: BUILDER.into(), before: None, limit: 50 });
+            assert!(reply.ok, "{:?}", reply.error);
+            let Some(ResponseData::AgentMessages(page)) = reply.data else { panic!("no messages") };
+            page.messages.into_iter().filter(|m| m.thread == thread).map(|m| (m.text, m.last_words)).collect()
+        };
+
+        // Case A: turn 1 already owes a stand-in, turn 2's preview falls due before turn 1's final
+        // arrives; turn 1's correction must still replace turn 1's preview in its thread.
+        {
+            let (eng, dir) = test_engine();
+            let _stop = StopFixture(&eng);
+            let work = claude_at_rest(&eng, &dir);
+            let held = hold_look(&eng);
+            eng.db.update_agent("site", BUILDER, |a| a.state = AgentState::Working).unwrap();
+            let m1 = send_from_sam(&eng, "Check the build.");
+            give_all(&eng);
+            let mut at_rest = eng.db.get_agent("site", BUILDER).unwrap();
+            (at_rest.state, at_rest.last_message) = (AgentState::Idle, Some("Noted.".into()));
+            eng.tell_turn_end(&at_rest, &eng.turn_end(&at_rest));
+            give_all(&eng);
+
+            let (steps, events) = turn_counts(&eng);
+            eng.db.update_agent("site", BUILDER, |a| a.state = AgentState::Working).unwrap();
+            let mut held = next_look(&eng, held);
+            eng.turn_clock(TURN_WORDS_WAIT.as_millis() as i64);
+            held = next_look(&eng, held);
+            assert_eq!(turn_counts(&eng), (steps + 1, events + 1));
+            let ev1 = events_of(&eng, EventKind::AgentIdle).pop().unwrap();
+            let (seq1, preview1) = (ev1.seq, ev1.last_message.unwrap());
+            assert!(preview1.contains("Done."), "unexpected preview1: {preview1:?}");
+            assert_eq!(thread_bodies(&eng, &m1), [("Check the build.".to_owned(), false), (preview1, true)]);
+
+            pause_at_prompt(&eng);
+            let record = crate::harness::claude_transcript(&eng.home_dir, &work.to_string_lossy(), RECORDED);
+            restore_with_a_draft(&eng);
+            claude_prompt(&eng);
+            show(&work, 1, THINKING);
+            until("work visible", 60, &|| visible(&eng, "Thinking"));
+            held = next_look(&eng, held);
+            assert_eq!(turn_counts(&eng), (steps + 1, events + 1), "after THINKING");
+            show(&work, 2, &CLAUDE_IDLE.replace("Done.", "Second on screen."));
+            until("second prompt visible", 60, &|| visible(&eng, "Second on screen.") && visible(&eng, "shortcuts"));
+            held = next_look(&eng, held);
+            assert_eq!(state_of(&eng), AgentState::Idle, "after Second on screen");
+            assert_eq!(turn_counts(&eng), (steps + 2, events + 1), "after Second on screen");
+            eng.turn_clock(TURN_WORDS_WAIT.as_millis() as i64);
+            eng.persons_key(&eng.ptys.get("site", BUILDER).unwrap());
+            held = next_look(&eng, held);
+            assert_eq!(turn_counts(&eng), (steps + 2, events + 2), "after second preview due");
+            let seq2 = events_of(&eng, EventKind::AgentIdle).last().unwrap().seq;
+            assert_ne!(seq1, seq2);
+
+            append(&record, serde_json::json!({"type":"user","message":{"role":"user","content":"Check the build."}}));
+            append(&record, claude_answer("First answer."));
+            held = next_look(&eng, held);
+            let ends = events_of(&eng, EventKind::AgentIdle);
+            assert_eq!(ends.last().unwrap().payload["corrects"], seq1);
+            assert_eq!(thread_bodies(&eng, &m1), [("Check the build.".to_owned(), false), ("First answer.".to_owned(), true)]);
+
+            append(&record, serde_json::json!({"type":"user","message":{"role":"user","content":"Review this."}}));
+            append(&record, claude_answer("Second answer."));
+            let _done = next_look(&eng, held);
+            let ends = events_of(&eng, EventKind::AgentIdle);
+            assert_eq!(ends.last().unwrap().payload["corrects"], seq2);
+            assert_eq!(thread_bodies(&eng, &m1), [("Check the build.".to_owned(), false), ("First answer.".to_owned(), true)]);
+            assert_eq!(resume_receipt(&eng), None);
+            let id = eng.db.get_agent("site", BUILDER).unwrap().agent_id;
+            assert!(!eng.stood_in.lock().unwrap().contains_key(&id));
+        }
+
+        // Case B: a fresh message given during turn 1 gets its reminder on turn 1's preview, the
+        // reminder is given before turn 2 ends, turn 2's preview creates the stand-in, then turn 1's
+        // final arrives before turn 2's; turn 1's correction must never overwrite turn 2's stand-in.
+        {
+            let (eng, dir) = test_engine();
+            let _stop = StopFixture(&eng);
+            let work = claude_at_rest(&eng, &dir);
+            let held = hold_look(&eng);
+            eng.db.update_agent("site", BUILDER, |a| a.state = AgentState::Working).unwrap();
+            let m1 = send_from_sam(&eng, "Did the build pass?");
+            give_all(&eng);
+
+            let (steps, events) = turn_counts(&eng);
+            let mut held = next_look(&eng, held);
+            eng.turn_clock(TURN_WORDS_WAIT.as_millis() as i64);
+            held = next_look(&eng, held);
+            assert_eq!(turn_counts(&eng), (steps + 1, events + 1));
+            let seq1 = events_of(&eng, EventKind::AgentIdle).last().unwrap().seq;
+            // Turn 1 issued the reminder only, no stand-in yet.
+            assert_eq!(thread_bodies(&eng, &m1), [("Did the build pass?".to_owned(), false)]);
+            // Deliver turn 1's unanswered-reply reminder via the hook before Pause/Restore.
+            give_all(&eng);
+
+            pause_at_prompt(&eng);
+            let record = crate::harness::claude_transcript(&eng.home_dir, &work.to_string_lossy(), RECORDED);
+            restore_with_a_draft(&eng);
+            claude_prompt(&eng);
+            show(&work, 1, THINKING);
+            until("work visible", 60, &|| visible(&eng, "Thinking"));
+            held = next_look(&eng, held);
+            show(&work, 2, &CLAUDE_IDLE.replace("Done.", "Second on screen."));
+            until("second prompt visible", 60, &|| visible(&eng, "Second on screen.") && visible(&eng, "shortcuts"));
+            held = next_look(&eng, held);
+            eng.turn_clock(TURN_WORDS_WAIT.as_millis() as i64);
+            eng.persons_key(&eng.ptys.get("site", BUILDER).unwrap());
+            held = next_look(&eng, held);
+            let ev2 = events_of(&eng, EventKind::AgentIdle).pop().unwrap();
+            let (seq2, preview2) = (ev2.seq, ev2.last_message.unwrap());
+            assert_ne!(seq1, seq2);
+            assert!(preview2.contains("Second on screen."), "unexpected preview2: {preview2:?}");
+            assert_eq!(thread_bodies(&eng, &m1), [("Did the build pass?".to_owned(), false), (preview2.clone(), true)]);
+
+            // Flush ONLY turn 1's final first: must correct seq1 without touching turn 2's stand-in.
+            append(&record, serde_json::json!({"type":"user","message":{"role":"user","content":"Did the build pass?"}}));
+            append(&record, claude_answer("First answer."));
+            held = next_look(&eng, held);
+            let ends = events_of(&eng, EventKind::AgentIdle);
+            assert_eq!(ends.last().unwrap().payload["corrects"], seq1);
+            assert_eq!(ends.last().unwrap().last_message.as_deref(), Some("First answer."));
+            assert_eq!(thread_bodies(&eng, &m1), [("Did the build pass?".to_owned(), false), (preview2, true)]);
+
+            // Now turn 2's final arrives and updates turn 2's stand-in, then clears tracking.
+            append(&record, serde_json::json!({"type":"user","message":{"role":"user","content":"Review this."}}));
+            append(&record, claude_answer("Second answer."));
+            let _done = next_look(&eng, held);
+            let ends = events_of(&eng, EventKind::AgentIdle);
+            assert_eq!(ends.last().unwrap().payload["corrects"], seq2);
+            assert_eq!(thread_bodies(&eng, &m1), [("Did the build pass?".to_owned(), false), ("Second answer.".to_owned(), true)]);
+            assert_eq!(resume_receipt(&eng), None);
+            let id = eng.db.get_agent("site", BUILDER).unwrap().agent_id;
+            assert!(!eng.stood_in.lock().unwrap().contains_key(&id));
+        }
+    }
 }
 
 #[test]
@@ -3144,7 +3305,7 @@ fn a_correction_uses_the_screen_event_even_if_another_event_came_later() {
     let (record, seq) = codex_screen_answer(&eng, &dir);
     let held = hold_look(&eng);
     let agent = eng.db.get_agent("site", BUILDER).unwrap();
-    eng.tell_turn_end(&agent);
+    eng.tell_turn_end(&agent, &eng.turn_end(&agent));
     let other = events_of(&eng, EventKind::AgentIdle).last().unwrap().seq;
     assert_ne!(seq, other);
     tell(&record, &a_turn("t1", "Late answer.")[1..]);

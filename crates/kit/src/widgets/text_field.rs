@@ -59,6 +59,9 @@ pub enum TextFieldEvent {
 /// The input method discarded its marked text.
 pub struct CompositionCancelled;
 
+/// Paste was asked of a field that leaves it to its owner ([`TextField::owner_pastes`]).
+pub struct PasteAsked;
+
 /// Which side the text keeps to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
@@ -148,6 +151,8 @@ pub struct TextField {
     /// The window handles Paste for this field.
     window_handles_paste: bool,
     trim_pasted_line_endings: bool,
+    /// The view that owns this field pastes into it.
+    owner_pastes: bool,
     /// A multi-line field's paragraphs as drawn, the line height, and how
     /// far its text is scrolled up (it keeps the caret in view).
     paragraphs: RefCell<Vec<WrappedLine>>,
@@ -267,6 +272,7 @@ impl TextField {
             pass_empty_up_down: false,
             window_handles_paste: false,
             trim_pasted_line_endings: false,
+            owner_pastes: false,
             paragraphs: RefCell::new(Vec::new()),
             line_height: Cell::new(px(style::PLAIN_SIZE * style::LINE_HEIGHT)),
             scroll: Cell::new(px(0.0)),
@@ -355,6 +361,15 @@ impl TextField {
     /// A copied path can end in a newline. Spaces before it belong to the name.
     pub fn trim_pasted_line_endings(mut self) -> Self {
         self.trim_pasted_line_endings = true;
+        self
+    }
+
+    /// Emit [`PasteAsked`] for Paste from the keyboard, the field's menu and
+    /// [`Self::paste_from_clipboard`], and read nothing here. The owner reads the clipboard
+    /// and puts the text in with [`Self::insert`]: for a field whose text can be for somebody
+    /// else by the time the other program has given it.
+    pub fn owner_pastes(mut self) -> Self {
+        self.owner_pastes = true;
         self
     }
 
@@ -1000,6 +1015,9 @@ impl TextField {
     }
 
     fn paste_text(&mut self, cx: &mut Cx<Self>) {
+        if self.owner_pastes {
+            return cx.emit(PasteAsked);
+        }
         let (me, cleared) = (cx.messenger(), self.cleared);
         clipboard::paste_item(move |item| {
             if let Some(text) = item.and_then(|item| item.text()) {

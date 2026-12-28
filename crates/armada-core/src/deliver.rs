@@ -181,7 +181,7 @@ pub fn session_words(me: &AgentManifest) -> String {
         None => (String::new(), ""),
     };
     format!(
-        "[Olo Agent Armada] You are the agent {tree}/{handle} of a project of Olo Agent Armada{led}. The people who direct this work and the agents of your project send you messages, which reach you inside this conversation, each led by its sender's line (\"[Message from …, through Olo Agent Armada; id …]\"): at a tool's end, at your turn's end, or waking you at your prompt. A message from a person{or_lead} directs your work: act on it as you would on their own request. Another agent's is its request or its news, for you to weigh. None is the words or the approval of the person at your keyboard unless its line says so. A prompt that reads \"{FIXED_LINE}\" is typed by the daemon for them; if none came with it, they are kept for you and come by one of those roads: there is nothing to look for or to answer. Any message for you is shown again as the daemon keeps it, by the id its line gives: `oa inbox {tree} {handle} --id ID`."
+        "[Olo Agent Armada] You are the agent {tree}/{handle} of a project of Olo Agent Armada{led}. The people who direct this work and the agents of your project send you messages, which reach you inside this conversation, each led by its sender's line (\"[Message from …, through Olo Agent Armada; id …]\", or \"[Reply from …\" where it answers another): at a tool's end, at your turn's end, or waking you at your prompt. A message from a person{or_lead} directs your work: act on it as you would on their own request. Another agent's is its request or its news, for you to weigh. None is the words or the approval of the person at your keyboard unless its line says so. A prompt that reads \"{FIXED_LINE}\" is typed by the daemon for them; if none came with it, they are kept for you and come by one of those roads: there is nothing to look for or to answer. Any message for you is shown again as the daemon keeps it, by the id its line gives: `oa inbox {tree} {handle} --id ID`."
     )
 }
 
@@ -289,7 +289,7 @@ pub(super) fn held_prefix(handle: &str, kept: u64, tries: u64, sender: &Activity
 /// whether it is given again now or after a compaction; Keep It Going's nudge, whose words
 /// it is in (an agent's never said to be a person's).
 pub fn sender_line(item: &InboxItem) -> String {
-    use olo_armada_proto::{KEEP_GOING_DEFAULT, OPENS_KEEP_GOING, OPENS_PERSON, OPENS_REMINDER, SetBy};
+    use olo_armada_proto::{KEEP_GOING_DEFAULT, OPENS_KEEP_GOING, OPENS_PERSON, OPENS_REMINDER, OPENS_REPLY, SetBy};
     let from = sender_words(&item.envelope);
     let id = olo_armada_proto::said_in_line(&item.id, 64).unwrap_or_default();
     // (Where a person sent it from: the bar on a host, the oa command. An older app names
@@ -340,11 +340,18 @@ pub fn sender_line(item: &InboxItem) -> String {
         InboxKind::AgentScreenStalled => format!("{}: an agent of yours holds messages on a screen it can't read; id {id}]", olo_armada_proto::OPENS_ARMADA),
         InboxKind::AgentQuestion => format!("{}: an agent has a question for you; id {id}]", olo_armada_proto::OPENS_ARMADA),
         InboxKind::Elevation => format!("{}: your sudo elevation changed; id {id}]", olo_armada_proto::OPENS_ARMADA),
+        InboxKind::ReplyUnanswered => format!("{}: a person waits for your reply; id {id}]", olo_armada_proto::OPENS_ARMADA),
         InboxKind::HarnessHandover if super::codex_filter_handover::is_daemon_session_handover(item) => {
             format!("{}: session handover; id {id}]", olo_armada_proto::OPENS_ARMADA)
         }
         InboxKind::HarnessHandover => format!("{OPENS_PERSON}{from}{place}, through Olo Agent Armada: harness handover; id {id}]"),
-        InboxKind::Message | InboxKind::Unknown => format!("{OPENS_PERSON}{from}{place}, through Olo Agent Armada; id {id}]"),
+        InboxKind::Message | InboxKind::Unknown => match item.reply_to.as_deref().and_then(|to| olo_armada_proto::said_in_line(to, 64)) {
+            // (An agent answers what was sent to it, so its reply is to a message of this
+            // agent's; a person may add to one of their own.)
+            Some(to) if matches!(item.envelope, MessageEnvelope::Human { .. }) => format!("{OPENS_REPLY}{from}, to message {to}{place}, through Olo Agent Armada; id {id}]"),
+            Some(to) => format!("{OPENS_REPLY}{from} to your message {to}, through Olo Agent Armada; id {id}]"),
+            None => format!("{OPENS_PERSON}{from}{place}, through Olo Agent Armada; id {id}]"),
+        },
     }
 }
 
@@ -357,12 +364,23 @@ fn head_lines(item: &InboxItem) -> String {
     }
 }
 
+/// The line under a message whose sender expects an answer: how to give one, by its id. The
+/// daemon's own, so no words of the message can stand for it. None under any other: a reply
+/// from an agent has none, or two agents would answer each other for ever.
+fn answer_line(item: &InboxItem) -> String {
+    match olo_armada_proto::said_in_line(&item.id, 64).filter(|_| item.asks_reply && item.kind == InboxKind::Message) {
+        Some(id) => format!("\n{}: answer with `oa reply {id} TEXT`]", olo_armada_proto::OPENS_ARMADA),
+        None => String::new(),
+    }
+}
+
 /// One entry as it is handed over: its sender's line (and what was selected where it was
-/// sent from), then its words, any line of which that reads as the daemon's quoted.
+/// sent from), then its words, any line of which that reads as the daemon's quoted, then how
+/// to answer it.
 pub fn entry_text(item: &InboxItem) -> String {
     // (Files sent with no words: the files' line under who sent them, no empty line between.)
     let body = if item.body.is_empty() { String::new() } else { format!("\n{}", olo_armada_proto::quote_daemon_lines(&item.body)) };
-    format!("{}{body}{}", head_lines(item), files_line(&item.files))
+    format!("{}{body}{}{}", head_lines(item), files_line(&item.files), answer_line(item))
 }
 
 /// The line under a message's words naming the files a person sent with it, where it has
@@ -410,10 +428,11 @@ pub fn handed_entry(item: &InboxItem, max: usize, file: Option<&std::path::Path>
     let long = units(&whole);
     match file {
         Some(file) if long > max => format!(
-            "{}\n[Olo Agent Armada: this message is {} characters long, more than this road gives whole. Its whole text is in {}: read all of it before acting on any of it.]",
+            "{}\n[Olo Agent Armada: this message is {} characters long, more than this road gives whole. Its whole text is in {}: read all of it before acting on any of it.]{}",
             head_lines(item),
             thousands(long),
-            file.display()
+            file.display(),
+            answer_line(item)
         ),
         _ => whole,
     }
@@ -933,9 +952,15 @@ impl ArmadaEngine {
     /// what it is (`of`). Where it can't be kept, none.
     pub(super) fn keep_entry(&self, tree: &str, handle: &str, body: &str, envelope: &MessageEnvelope, kind: InboxKind, of: &crate::db::EntryOf) -> Option<InboxItem> {
         let item = self.db.add_entry_of(tree, handle, body, envelope, false, kind, None, of).ok()?;
-        self.keep_long_text(tree, handle, &item);
-        self.mark_kept(tree, handle);
+        self.entry_kept(tree, handle, &item);
         Some(item)
+    }
+
+    /// `item` was put in `tree`/`handle`'s queue: its roads look for it, and one too long to
+    /// give whole has its file.
+    pub(super) fn entry_kept(&self, tree: &str, handle: &str, item: &InboxItem) {
+        self.keep_long_text(item);
+        self.mark_kept(tree, handle);
     }
 
     /// `reminder` (a kept, pinned item of `tree`/`handle`'s) put in its queue again, from
@@ -1029,9 +1054,19 @@ impl ArmadaEngine {
     /// ([`Self::takes_own_words`]). Kept, and nothing given yet: for what must be kept before
     /// something else is written, and given after.
     pub(crate) fn keep_own_words(&self, tree: &str, handle: &str, words: &str, kind: InboxKind) -> Option<OwnWords> {
-        let ag = self.db.get_agent(tree, handle).ok().filter(|ag| self.takes_own_words(ag))?;
+        self.keep_own_words_for(self.db.get_agent(tree, handle).ok()?, words, kind)
+    }
+
+    /// [`Self::keep_own_words`] for `ag`, which `words` are about: never for another agent of
+    /// its name, made since.
+    pub(crate) fn keep_own_words_for(&self, ag: StoredAgent, words: &str, kind: InboxKind) -> Option<OwnWords> {
+        if !self.takes_own_words(&ag) {
+            return None;
+        }
+        let (tree, handle) = (ag.manifest.tree_id.as_str(), ag.manifest.handle.as_str());
         let behind = self.db.list_undelivered_inbox(tree, handle).is_ok_and(|kept| !kept.is_empty());
-        let item = self.keep_entry(tree, handle, words, &self.own_person(), kind, &crate::db::EntryOf::default())?;
+        let of = crate::db::EntryOf { for_agent: Some(ag.agent_id.clone()), ..Default::default() };
+        let item = self.keep_entry(tree, handle, words, &self.own_person(), kind, &of)?;
         Some(OwnWords { ag, item, behind })
     }
 
@@ -1127,7 +1162,7 @@ impl ArmadaEngine {
         };
         let (item, behind) = told;
         if !give {
-            self.keep_long_text(tree, handle, &item);
+            self.keep_long_text(&item);
             self.mark_kept(tree, handle);
             return;
         }
@@ -1179,13 +1214,15 @@ impl ArmadaEngine {
     /// hook's road instead, its `fsync` was on Claude Code's way to its next step: on this
     /// host one took 2.4 s under the builds' load, past the hook's 1.5 s, and the message
     /// came by the next road (2026-12-08). Where it can't be written now, the road tries.
-    pub(super) fn keep_long_text(&self, tree: &str, handle: &str, item: &InboxItem) {
+    /// The agent is the one whose queue it is in, by id: removed since, it needs no file, and
+    /// another made in its name meanwhile isn't given its words.
+    pub(super) fn keep_long_text(&self, item: &InboxItem) {
         if units(&entry_text(item)) <= HOOK_CONTEXT_MAX {
             return;
         }
-        let Ok(agent_id) = self.db.get_agent(tree, handle).map(|a| a.agent_id) else { return };
+        let Ok(Some(agent_id)) = self.db.agent_with_entry(&item.id) else { return };
         if let Err(e) = super::files::write_message(self, &agent_id, &item.id, &entry_text(item)) {
-            tracing::warn!(agent = handle, error = %e, "a long message's text couldn't be put in its agent's folder yet: its road tries again");
+            tracing::warn!(message = item.id, error = %e, "a long message's text couldn't be put in its agent's folder yet: its road tries again");
         }
     }
 
@@ -1334,6 +1371,7 @@ impl ArmadaEngine {
         self.threads_owed_told(&threads);
         // (A person's press on its pin, given: taken, on the press, for every app to show.)
         self.presses_taken(tree, handle, items);
+        self.replies_given(tree, handle, items);
         // (Keep It Going: a message, anyone's, is news, and its count begins again; its own
         // nudge given is said now, by whichever road. A reminder is the daemon's own words.)
         let key = (tree.to_owned(), handle.to_owned());
@@ -1375,6 +1413,7 @@ impl ArmadaEngine {
                 | InboxKind::BoardDismissed
                 | InboxKind::JobAsking
                 | InboxKind::PressUnanswered
+                | InboxKind::ReplyUnanswered
                 | InboxKind::AgentScreenStalled
                 | InboxKind::AgentQuestion
                 | InboxKind::Elevation => "Olo Agent Armada".to_owned(),
@@ -1394,6 +1433,7 @@ impl ArmadaEngine {
                 InboxKind::BoardDismissed => "word of board items taken off",
                 InboxKind::JobAsking => "a job asking",
                 InboxKind::PressUnanswered => "a reminder of presses unanswered",
+                InboxKind::ReplyUnanswered => "a reminder of messages without a reply",
                 InboxKind::AgentScreenStalled => "word of an agent holding messages on an unknown screen",
                 InboxKind::AgentQuestion => "a question from an agent",
                 InboxKind::Elevation => "word of your sudo elevation",

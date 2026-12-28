@@ -130,8 +130,14 @@ other: 另有 {n} 項
 1 extent
 1 個分段
 
+1 ended job it asked for: its record and its log
+1 個由它發起、已結束的工作：記錄和記錄檔
+
 1 failed
 1 項失敗
+
+1 file on its pins: it goes (the pins stay)
+它的釘選上的 1 個檔案：會被刪除（釘選保留）
 
 1 hour
 1 小時
@@ -139,11 +145,17 @@ other: 另有 {n} 項
 1 hour before
 1 小時前
 
+1 message it was never given, shown in Activity as not delivered
+1 則它從未收到的訊息，在活動中顯示為未送達
+
 1 minute
 1 分鐘
 
 1 needs you
 1 個需要你處理
+
+1 of its pins stops updating itself: its source goes (the pin stays, as it is)
+它的 1 個釘選不再自動更新：來源會被刪除（釘選保持原樣）
 
 1 request running
 1 個請求執行中
@@ -4510,6 +4522,9 @@ Couldn’t Paste the Picture
 Couldn’t Read Project
 無法讀取專案
 
+Couldn’t Read the Messages
+無法讀取訊息
+
 Couldn’t Sign In to {}@{}
 無法登入 {}@{}
 
@@ -5595,6 +5610,9 @@ Don’t Cancel
 
 Don’t Make It
 不建立
+
+Don’t Reply to {}
+不回覆 {}
 
 Don’t Save
 不要儲存
@@ -6718,6 +6736,9 @@ Olo 會根據這些副檔名辨識檔案類型，並用相應應用程式開啟�
 Files your agents send, pins they make, and what they need from you appear here.
 代理程式傳送的檔案、建立的釘選以及需要您處理的事項都會顯示在這裡。
 
+Files: {}
+檔案：{}
+
 File…
 檔案…
 
@@ -7758,6 +7779,9 @@ Hide Details
 
 Hide List
 隱藏清單
+
+Hide Messages
+隱藏訊息
 
 Hide Others
 隱藏其他
@@ -8812,6 +8836,12 @@ Mail quits once the message being sent has gone.
 Main display only
 僅主顯示器
 
+Message Menu
+訊息選單
+
+Message to {}
+給 {} 的訊息
+
 Menu key
 選單鍵
 
@@ -8829,6 +8859,9 @@ Next Camera
 
 Next New Comment
 下一則新留言
+
+Next New Reply
+下一則新回覆
 
 Next Pin That Asks
 下一個提問的釘選
@@ -8965,6 +8998,9 @@ Public Key
 Reading fields…
 正在讀取欄位…
 
+Reading the messages…
+正在讀取訊息…
+
 Recorded Conversation · {}
 已記錄的對話 · {}
 
@@ -9003,6 +9039,12 @@ Reply withheld
 
 Reply withheld by the provider
 提供者扣留了回覆
+
+Replying to
+回覆
+
+Replying to {}: {}
+回覆 {}：{}
 
 Reported Conversation · {}
 已回報的對話 · {}
@@ -9091,14 +9133,26 @@ Show Comments
 Show Fewer
 收合
 
+Show Messages
+顯示訊息
+
 Show Pins
 顯示釘選
+
+Show in Activity
+在活動中顯示
+
+Show in {}
+在 {} 中顯示
 
 Show the pin
 顯示釘選
 
 Show {n} More
 other: 顯示另外 {n} 項
+
+Show {n} More Lines
+other: 顯示另外 {n} 行
 
 Start Recording
 開始錄製
@@ -9111,6 +9165,9 @@ Tapped alone:
 
 That camera isn’t connected.
 那台相機沒有連接。
+
+That message is archived, or the host no longer has it.
+該訊息已封存，或主機上已沒有它。
 
 The Hyper key (✦) includes Shift
 Hyper 鍵（✦）包含 Shift
@@ -9280,8 +9337,17 @@ can't record
 couldn’t read its attachment “{}”: {}
 無法讀取其附件「{}」：{}
 
+last words in its terminal
+它在終端機裡的最後幾句話
+
+new
+新
+
 no windows open
 沒有開啟的視窗
+
+reply to {}
+回覆 {}
 
 sections
 節
@@ -9355,11 +9421,20 @@ other: {n} 個中斷的下載
 {n} matches
 other: {n} 個符合
 
+{n} messages in this thread
+other: 此對話中有 {n} 則訊息
+
 {n} new
 other: {n} 項新內容
 
 {n} new comments
 other: {n} 則新留言
+
+{n} new replies
+other: {n} 則新回覆
+
+{n} new replies out of sight
+other: {n} 則新回覆不在視野內
 
 {n} pins changed since you last looked
 other: 自您上次查看後有 {n} 個釘選項目變更
@@ -10138,6 +10213,42 @@ other: {n} 種配置
 {n} layouts. Search finds rare ones too.
 other: {n} 種配置。搜尋也能找到罕見配置。
 
+{} ended jobs it asked for: their records and their logs
+{} 個由它發起、已結束的工作：記錄和記錄檔
+
+{} files on its pins: they go (the pins stay)
+它的釘選上的 {} 個檔案：會被刪除（釘選保留）
+
+{} is in the middle of a step
+{} 正在進行一個步驟
+
+{} messages it was never given, shown in Activity as not delivered
+{} 則它從未收到的訊息，在活動中顯示為未送達
+
+{} of its pins stop updating themselves: their sources go (the pins stay, as they are)
+它的 {} 個釘選不再自動更新：來源會被刪除（釘選保持原樣）
+
+{} replied
+{} 已回覆
+
+{} replied to {}: {}
+{} 回覆了 {}：{}
+
+{} sent a message
+{} 傳來一則訊息
+
+{} sent {n} replies
+other: {} 傳來 {n} 則回覆
+
+{} to {}
+{} 傳給 {}
+
+{} wrote to {}: {}
+{} 寫給 {}：{}
+
+{} → you: message
+{} → 你：訊息
+
 {} is kept for Olo Rescue. Choose other keys.
 {}保留給 Olo Rescue。請選擇其他按鍵。
 
@@ -10185,6 +10296,9 @@ Olo 目前設定為英語 (美式)。
 
 Keep English (US)
 保留英語 (美式)
+
+{}’s replies show here.
+{} 的回覆顯示在這裡。
 
 “Release keyboard capture” always needs keys. It still has {}.
 「釋放鍵盤」必須有按鍵。仍使用{}。
@@ -12109,8 +12223,11 @@ No agents
 No agents in this project.
 此專案中沒有代理。
 
-No answer came for the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
-傳給 {} 的訊息沒有收到回應（{}）：它可能沒有送出，您寫的內容已放回它的草稿。
+The host didn’t confirm the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
+主機沒有確認傳給 {} 的訊息（{}）：它可能沒有送出，您寫的內容已放回它的草稿。
+
+The host didn’t confirm the message to {} ({}): it may not have been sent.
+主機沒有確認傳給 {} 的訊息（{}）：它可能沒有送出。
 
 No app may have an item without asking. When one asks for an item, Approve Always allows it for good, and it’s listed here to take back.
 應用程式必須先要求授權才能存取項目。要求出現時，選擇「始終核准」即可長期授權，之後可在這裡復原。
@@ -12624,6 +12741,9 @@ Not saved: {}
 
 Not sent to {} at {}: {}
 未能傳送給 {}（{}）：{}
+
+Not sent. {}
+未傳送。{}
 
 Not sent: {}
 未傳送：{}
@@ -19177,6 +19297,12 @@ The menu, the running apps, the tray and the clock.
 The message to {} wasn’t sent ({}): what you wrote is back in its draft.
 傳給 {} 的訊息未傳送（{}）：您寫的內容已放回它的草稿。
 
+The message to {} wasn’t sent ({}).
+傳給 {} 的訊息未傳送（{}）。
+
+What you wrote now goes to {}.
+您寫的內容現在會傳給 {}。
+
 The message wasn’t given to {} ({}): what you wrote is back in its draft.
 訊息未交給 {}（{}）：您寫的內容已放回它的草稿。
 
@@ -19935,6 +20061,9 @@ This host’s Olo Agent Armada is older: only files are shown. To update it, cho
 
 This host’s Olo Agent Armada is older: to send files with a message, update it with {}.
 此主機上的 Olo Agent Armada 版本較舊：若要隨訊息傳送檔案，請用 {} 更新。
+
+This host’s Olo Agent Armada is older: to send this as a reply, update it with {}. To send it as a message, close the reply.
+此主機上的 Olo Agent Armada 版本較舊：若要將此內容作為回覆傳送，請用 {} 更新。若要作為訊息傳送，請關閉回覆。
 
 This host’s Olo Agent Armada is older: update it to see its files.
 此主機的 Olo Agent Armada 版本較舊：更新它以查看其檔案。
@@ -23326,8 +23455,17 @@ its clock up to {} MHz
 its disk has {}
 其磁碟上有 {}
 
+its folder of the daemon’s
+它在常駐程式中的資料夾
+
+its history in Activity, with its messages and replies, until the project’s retention deletes them
+它在活動中的歷史記錄，包括訊息和回覆，直到專案的保留期限過後刪除
+
 its host answered something else
 它的主機給出了其他回答
+
+its jobs’ logs (jobs)
+它的工作記錄檔（jobs）
 
 its key couldn’t be read
 無法讀取其金鑰
@@ -23335,8 +23473,17 @@ its key couldn’t be read
 its ports: {}
 其連接埠：{}
 
+its record: its settings and what was shared with it
+它的記錄：設定以及與它共享的內容
+
 its record isn’t there
 它的記錄不在
+
+its rules, as its harness is given them (rules)
+它的規則，即交給其程式的內容（rules）
+
+its screens’ state: their browsers’ profiles, sign-ins among them (xdg-state)
+它的螢幕的狀態：瀏覽器設定檔，包括登入資訊（xdg-state）
 
 its session has ended.
 其工作階段已結束。
@@ -23344,11 +23491,17 @@ its session has ended.
 its shells have all ended
 其所有 shell 均已結束
 
+its temporary folder
+它的暫存資料夾
+
 its turn
 輪到它
 
 its updates are failing
 更新一直失敗
+
+its working folder, {}, and all in it
+它的工作資料夾 {} 及其中的所有內容
 
 it’s a link, and its name comes from the launcher it leads to
 它是連結，名稱來自它指向的啟動器
@@ -24001,6 +24154,9 @@ the desktop stays with its display
 the fans {}{}
 風扇{}{}
 
+the files put for it to read (files)
+放在那裡供它讀取的檔案（files）
+
 the host answered something else than the item
 主機回答的不是該項目
 
@@ -24094,6 +24250,9 @@ the package {}
 the phone didn't take it: {}
 手機未接受：{}
 
+the pictures of pins drawn for it (pins)
+為它繪製的釘選圖片（pins）
+
 the power profiles daemon, through {}
 電源設定服務，經由 {}
 
@@ -24141,6 +24300,15 @@ the unfinished backup
 
 the window server
 視窗伺服器
+
+the ~/.ssh of its own an older build gave it (ssh)
+舊版本為它建立的專用 ~/.ssh（ssh）
+
+the ~/.ssh of its own an older build gave it, with 1 private key (ssh)
+舊版本為它建立的專用 ~/.ssh，含 1 個私密金鑰（ssh）
+
+the ~/.ssh of its own an older build gave it, with {} private keys (ssh)
+舊版本為它建立的專用 ~/.ssh，含 {} 個私密金鑰（ssh）
 
 the {} didn't get going: {}
 {} 未能啟動：{}
@@ -24348,6 +24516,9 @@ what came isn’t what was sent (its SHA-256 differs)
 
 what holds it back
 限制因素
+
+what {} keeps of its own in the account’s home (its conversations among it)
+{} 自行保存在該帳號家目錄中的內容（包括它的對話）
 
 when it yields
 主動讓出時
@@ -25503,6 +25674,12 @@ The histories and pictures of {} will be deleted. Each screen’s Chrome profile
 
 {} is no longer in this project: nothing can be sent to it.
 {} 已不在此專案中：無法向它傳送任何內容。
+
+This answers an earlier {}, which has left the project. To send it to the new one, close the reply.
+這是對先前那個 {} 的回覆，它已離開專案。若要傳給新的代理，請關閉回覆。
+
+{} has left the project. To send this to {} instead, close the reply.
+{} 已離開專案。若要改傳給 {}，請關閉回覆。
 
 {} is out of quota, and Token Manager has no other account of its kind to serve with: add one ({}).
 {} 的配額已用完，Token Manager 中也沒有同類的其他帳號可以接替：請新增一個（「{}」）。
@@ -26952,6 +27129,9 @@ other: 「{}」和另外 {n} 個程式仍在此視窗中執行。仍要關閉嗎
 
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 「{}」可能已關閉：Olo Rex Client 無法確認。
+
+“{}” may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+「{}」可能還留在 {} 的資料夾中。若要移除貼上到那裡的所有檔案，請打開 {}，然後選擇 {}。
 
 “{}” needs you
 「{}」需要你處理
@@ -37464,6 +37644,9 @@ It couldn't be disconnected.
 
 {} · Recorder
 {} · 螢幕錄製
+
+{} may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+{}可能還留在 {} 的資料夾中。若要移除貼上到那裡的所有檔案，請打開 {}，然後選擇 {}。
 
 {} may still be in {}’s folder: Agent ▸ Remove Pasted Files… removes them.
 {}可能還留在 {} 的資料夾中：用代理程式 ▸ 移除貼上的檔案… 移除它們。

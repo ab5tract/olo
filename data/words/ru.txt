@@ -139,8 +139,14 @@ other: Ещё {n}
 1 extent
 1 экстент
 
+1 ended job it asked for: its record and its log
+1 завершённое задание, которое он запрашивал: запись о нём и журнал
+
 1 failed
 1 сбой
+
+1 file on its pins: it goes (the pins stay)
+1 файл на его закрепах: он удаляется (закрепы остаются)
 
 1 hour
 1 час
@@ -148,11 +154,17 @@ other: Ещё {n}
 1 hour before
 За 1 час
 
+1 message it was never given, shown in Activity as not delivered
+1 сообщение, которое он так и не получил; в активности оно отмечено как недоставленное
+
 1 minute
 1 минута
 
 1 needs you
 1 ждёт вас
+
+1 of its pins stops updating itself: its source goes (the pin stays, as it is)
+1 его закреп больше не обновляется сам: источник удаляется (закреп остаётся как есть)
 
 1 request running
 1 запрос выполняется
@@ -4594,6 +4606,9 @@ Couldn’t Paste the Picture
 Couldn’t Read Project
 Не удалось прочитать проект
 
+Couldn’t Read the Messages
+Не удалось прочитать сообщения
+
 Couldn’t Sign In to {}@{}
 Не удалось войти на {}@{}
 
@@ -5706,6 +5721,9 @@ Don’t Cancel
 
 Don’t Make It
 Не создавать
+
+Don’t Reply to {}
+Не отвечать {}
 
 Don’t Save
 Не сохранять
@@ -6856,6 +6874,9 @@ Olo распознаёт файлы с этими расширениями ка�
 Files your agents send, pins they make, and what they need from you appear here.
 Здесь появляются файлы от ваших агентов, их закрепы и то, что им от вас нужно.
 
+Files: {}
+Файлы: {}
+
 File…
 Файл…
 
@@ -7896,6 +7917,9 @@ Hide Details
 
 Hide List
 Скрыть список
+
+Hide Messages
+Скрыть сообщения
 
 Hide Others
 Скрыть остальные
@@ -8968,6 +8992,12 @@ Mail завершит работу, как только отправляемое
 Main display only
 Только главный экран
 
+Message Menu
+Меню сообщения
+
+Message to {}
+Сообщение для {}
+
 Menu key
 Клавиша меню
 
@@ -8985,6 +9015,9 @@ Next Camera
 
 Next New Comment
 Следующий новый комментарий
+
+Next New Reply
+Следующий новый ответ
 
 Next Pin That Asks
 Следующий закреп с вопросом
@@ -9121,6 +9154,9 @@ Public Key
 Reading fields…
 Чтение полей…
 
+Reading the messages…
+Чтение сообщений…
+
 Recorded Conversation · {}
 Записанная беседа · {}
 
@@ -9159,6 +9195,12 @@ Reply withheld
 
 Reply withheld by the provider
 Провайдер задержал ответ
+
+Replying to
+Ответ для
+
+Replying to {}: {}
+Ответ для {}: {}
 
 Reported Conversation · {}
 Указанная беседа · {}
@@ -9253,8 +9295,17 @@ Show Comments
 Show Fewer
 Показать меньше
 
+Show Messages
+Показать сообщения
+
 Show Pins
 Показать закрепы
+
+Show in Activity
+Показать в активности
+
+Show in {}
+Показать в {}
 
 Show the pin
 Показать закреп
@@ -9264,6 +9315,12 @@ one: Показать ещё {n}
 few: Показать ещё {n}
 many: Показать ещё {n}
 other: Показать ещё {n}
+
+Show {n} More Lines
+one: Показать ещё {n} строку
+few: Показать ещё {n} строки
+many: Показать ещё {n} строк
+other: Показать ещё {n} строки
 
 Start Recording
 Начать запись
@@ -9276,6 +9333,9 @@ Tapped alone:
 
 That camera isn’t connected.
 Эта камера не подключена.
+
+That message is archived, or the host no longer has it.
+Это сообщение в архиве, или его больше нет на хосте.
 
 The Hyper key (✦) includes Shift
 Клавиша Hyper (✦) включает Shift
@@ -9448,8 +9508,17 @@ can't record
 couldn’t read its attachment “{}”: {}
 не удалось прочитать вложение «{}»: {}
 
+last words in its terminal
+последние слова в его терминале
+
+new
+новое
+
 no windows open
 нет открытых окон
+
+reply to {}
+ответ для {}
 
 sections
 разделы
@@ -9538,6 +9607,12 @@ few: {n} совпадения
 many: {n} совпадений
 other: {n} совпадения
 
+{n} messages in this thread
+one: {n} сообщение в этой беседе
+few: {n} сообщения в этой беседе
+many: {n} сообщений в этой беседе
+other: {n} сообщения в этой беседе
+
 {n} new
 one: {n} новый
 few: {n} новых
@@ -9549,6 +9624,18 @@ one: {n} новый комментарий
 few: {n} новых комментария
 many: {n} новых комментариев
 other: {n} нового комментария
+
+{n} new replies
+one: {n} новый ответ
+few: {n} новых ответа
+many: {n} новых ответов
+other: {n} нового ответа
+
+{n} new replies out of sight
+one: {n} новый ответ вне поля зрения
+few: {n} новых ответа вне поля зрения
+many: {n} новых ответов вне поля зрения
+other: {n} нового ответа вне поля зрения
 
 {n} pins changed since you last looked
 one: {n} закреп изменён с вашего последнего просмотра
@@ -10348,6 +10435,45 @@ few: {n} раскладки. Поиск находит и редкие.
 many: {n} раскладок. Поиск находит и редкие.
 other: {n} раскладки. Поиск находит и редкие.
 
+{} ended jobs it asked for: their records and their logs
+завершённые задания, которые он запрашивал ({}): записи о них и журналы
+
+{} files on its pins: they go (the pins stay)
+файлы на его закрепах ({}): они удаляются (закрепы остаются)
+
+{} is in the middle of a step
+{} посреди шага
+
+{} messages it was never given, shown in Activity as not delivered
+сообщения, которые он так и не получил ({}); в активности они отмечены как недоставленные
+
+{} of its pins stop updating themselves: their sources go (the pins stay, as they are)
+его закрепы, которые больше не обновляются сами ({}): их источники удаляются (закрепы остаются как есть)
+
+{} replied
+{}: ответ
+
+{} replied to {}: {}
+{} → {}, ответ: {}
+
+{} sent a message
+{}: новое сообщение
+
+{} sent {n} replies
+one: {}: {n} новый ответ
+few: {}: {n} новых ответа
+many: {}: {n} новых ответов
+other: {}: {n} нового ответа
+
+{} to {}
+{} → {}
+
+{} wrote to {}: {}
+{} → {}: {}
+
+{} → you: message
+{} → вы: сообщение
+
 {} is kept for Olo Rescue. Choose other keys.
 {} — клавиши Olo Rescue. Выберите другие.
 
@@ -10395,6 +10521,9 @@ Olo is set to English (US).
 
 Keep English (US)
 Оставить «Английская (США)»
+
+{}’s replies show here.
+Здесь появляются ответы {}.
 
 “Release keyboard capture” always needs keys. It still has {}.
 Команде «Освободить клавиатуру» всегда нужны клавиши. Остаётся {}.
@@ -12319,8 +12448,11 @@ No agents
 No agents in this project.
 В этом проекте нет агентов.
 
-No answer came for the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
-На сообщение для {} не пришёл ответ ({}): возможно, оно не отправлено, а написанное вами снова в его черновике.
+The host didn’t confirm the message to {} ({}): it may not have been sent, and what you wrote is back in its draft.
+Хост не подтвердил сообщение для {} ({}): возможно, оно не отправлено, а написанное вами снова в его черновике.
+
+The host didn’t confirm the message to {} ({}): it may not have been sent.
+Хост не подтвердил сообщение для {} ({}): возможно, оно не отправлено.
 
 No app may have an item without asking. When one asks for an item, Approve Always allows it for good, and it’s listed here to take back.
 Приложения должны запрашивать доступ к записям. Выберите «Разрешать всегда», чтобы выдать постоянное разрешение. Его можно будет отозвать здесь.
@@ -12834,6 +12966,9 @@ Not saved: {}
 
 Not sent to {} at {}: {}
 Не отправлено {} в {}: {}
+
+Not sent. {}
+Не отправлено. {}
 
 Not sent: {}
 Не отправлено: {}
@@ -19438,6 +19573,12 @@ The menu, the running apps, the tray and the clock.
 The message to {} wasn’t sent ({}): what you wrote is back in its draft.
 Сообщение для {} не отправлено ({}): написанное вами снова в его черновике.
 
+The message to {} wasn’t sent ({}).
+Сообщение для {} не отправлено ({}).
+
+What you wrote now goes to {}.
+Теперь то, что вы написали, уйдёт агенту {}.
+
 The message wasn’t given to {} ({}): what you wrote is back in its draft.
 Сообщение не передано {} ({}): написанное вами снова в его черновике.
 
@@ -20232,6 +20373,9 @@ Olo Agent Armada на этом хосте старее: показаны тол�
 
 This host’s Olo Agent Armada is older: to send files with a message, update it with {}.
 Olo Agent Armada на этом хосте старее: чтобы отправлять файлы с сообщением, обновите его через {}.
+
+This host’s Olo Agent Armada is older: to send this as a reply, update it with {}. To send it as a message, close the reply.
+Olo Agent Armada на этом хосте старее: чтобы отправить это как ответ, обновите его через {}. Чтобы отправить это как сообщение, закройте ответ.
 
 This host’s Olo Agent Armada is older: update it to see its files.
 Olo Agent Armada на этом хосте устарел: обновите его, чтобы увидеть файлы.
@@ -23659,8 +23803,17 @@ its clock up to {} MHz
 its disk has {}
 на диске {}
 
+its folder of the daemon’s
+его папка у демона
+
+its history in Activity, with its messages and replies, until the project’s retention deletes them
+его история в активности вместе с сообщениями и ответами: она удаляется по истечении срока хранения в проекте
+
 its host answered something else
 хост ответил что-то другое
+
+its jobs’ logs (jobs)
+журналы его заданий (jobs)
 
 its key couldn’t be read
 не удалось прочитать его ключ
@@ -23668,8 +23821,17 @@ its key couldn’t be read
 its ports: {}
 порты: {}
 
+its record: its settings and what was shared with it
+запись об агенте: его настройки и всё, чем с ним поделились
+
 its record isn’t there
 её записи нет
+
+its rules, as its harness is given them (rules)
+его правила в том виде, в каком их получает его программа (rules)
+
+its screens’ state: their browsers’ profiles, sign-ins among them (xdg-state)
+состояние его экранов: профили их браузеров, включая входы (xdg-state)
 
 its session has ended.
 сеанс завершён.
@@ -23677,11 +23839,17 @@ its session has ended.
 its shells have all ended
 все оболочки завершены
 
+its temporary folder
+его временная папка
+
 its turn
 своей очереди
 
 its updates are failing
 обновления не удаются
+
+its working folder, {}, and all in it
+его рабочая папка, {}, и всё, что в ней
 
 it’s a link, and its name comes from the launcher it leads to
 это ссылка, и её имя берётся из ярлыка запуска, на который она указывает
@@ -24355,6 +24523,9 @@ the desktop stays with its display
 the fans {}{}
 вентиляторы {}{}
 
+the files put for it to read (files)
+файлы, оставленные ему для чтения (files)
+
 the host answered something else than the item
 хост ответил не элементом, а чем-то другим
 
@@ -24457,6 +24628,9 @@ the package {}
 the phone didn't take it: {}
 телефон не принял данные: {}
 
+the pictures of pins drawn for it (pins)
+изображения закрепов, нарисованные для него (pins)
+
 the power profiles daemon, through {}
 служба профилей питания через {}
 
@@ -24504,6 +24678,15 @@ the unfinished backup
 
 the window server
 оконный сервер
+
+the ~/.ssh of its own an older build gave it (ssh)
+его собственный ~/.ssh, созданный старой версией (ssh)
+
+the ~/.ssh of its own an older build gave it, with 1 private key (ssh)
+его собственный ~/.ssh, созданный старой версией, с 1 закрытым ключом (ssh)
+
+the ~/.ssh of its own an older build gave it, with {} private keys (ssh)
+его собственный ~/.ssh, созданный старой версией (закрытых ключей: {}) (ssh)
 
 the {} didn't get going: {}
 не удалось запустить {}: {}
@@ -24717,6 +24900,9 @@ what came isn’t what was sent (its SHA-256 differs)
 
 what holds it back
 что его замедляет
+
+what {} keeps of its own in the account’s home (its conversations among it)
+то, что {} сам хранит в домашней папке учётной записи (включая его беседы)
 
 when it yields
 когда уступает
@@ -26296,6 +26482,12 @@ The histories and pictures of {} will be deleted. Each screen’s Chrome profile
 {} is no longer in this project: nothing can be sent to it.
 {} больше нет в этом проекте: ему ничего нельзя отправить.
 
+This answers an earlier {}, which has left the project. To send it to the new one, close the reply.
+Это ответ прежнему агенту {}, которого больше нет в проекте. Чтобы отправить его новому, закройте ответ.
+
+{} has left the project. To send this to {} instead, close the reply.
+{} больше не в проекте. Чтобы отправить это агенту {}, закройте ответ.
+
 {} is out of quota, and Token Manager has no other account of its kind to serve with: add one ({}).
 {}: квота исчерпана, а в Token Manager нет другой учётной записи того же типа, чтобы её заменить. Добавьте ещё одну («{}»).
 
@@ -27759,6 +27951,9 @@ StyledEdit не может прочитать изображение «{}».
 
 “{}” may have closed: Olo Rex Client couldn’t confirm it.
 «{}», возможно, закрыто: Olo Rex Client не смог это подтвердить.
+
+“{}” may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+Файл «{}», возможно, остался в папке {}. Чтобы удалить все вставленные туда файлы, откройте {} и выберите {}.
 
 “{}” needs you
 «{}» ждёт вас
@@ -38538,6 +38733,9 @@ It couldn't be disconnected.
 
 {} · Recorder
 {} · Запись экрана
+
+{} may still be in {}’s folder. To remove all files pasted there, open {} and choose {}.
+Файлы {}, возможно, остались в папке {}. Чтобы удалить все вставленные туда файлы, откройте {} и выберите {}.
 
 {} may still be in {}’s folder: Agent ▸ Remove Pasted Files… removes them.
 {}, возможно, остались в папке {}: Агент ▸ Удалить вставленные файлы… удалит их.

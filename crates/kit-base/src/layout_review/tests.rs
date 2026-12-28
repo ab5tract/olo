@@ -236,6 +236,28 @@ fn controls_centred_one_over_the_other_are_lined_up() {
     assert_eq!(found(&apart), vec!["Button \"lead\" (x 152.3) and Button \"b-docs: arbeitet\" under it (x 155.0) almost line up on the left: line them up".to_owned()]);
 }
 
+/// A link that ends where the row over it does starts where its words
+/// make it (Armada's “Show in Activity”, 4 points off a lock in the
+/// middle of an agent's row); one that ends elsewhere, or a button
+/// there, is still found.
+#[test]
+fn a_link_set_from_the_right_starts_where_its_words_do() {
+    let found = |p: &Parts| review(p, 400.0, 300.0, 2.0).into_iter().filter(|f| f.kind == "control-edges").count();
+    let at = |name: &str, from: f32, to: f32, y: f32| {
+        let mut c = button(name, from, &format!("[{name}]"));
+        c.rect = Rect::from_min_max(pos2(from, y), pos2(to, y + 20.0));
+        c
+    };
+    let row = |link: Control, inset: f32| {
+        let mut words = text(&link.name, link.rect.min.x + inset, link.rect.width() - 2.0 * inset);
+        words.rect = Rect::from_min_max(pos2(words.left, link.rect.min.y + 2.0), pos2(link.rect.max.x - inset, link.rect.max.y - 2.0));
+        Parts { controls: vec![at("Unlock", 220.0, 240.0, 20.0), at("Agent", 246.0, 306.0, 20.0), link], texts: vec![words], ..Parts::default() }
+    };
+    assert_eq!(found(&row(at("Show in Activity", 224.0, 306.0, 50.0), 0.0)), 0, "a link set from the right");
+    assert_eq!(found(&row(at("Show in Activity", 224.0, 290.0, 50.0), 0.0)), 1, "a link that ends where nothing does");
+    assert_eq!(found(&row(at("Show", 224.0, 306.0, 50.0), 12.0)), 1, "a button");
+}
+
 /// Two fields whose labels line up but whose fields start a column
 /// apart are found; lined up, or with labels apart, they aren't.
 #[test]

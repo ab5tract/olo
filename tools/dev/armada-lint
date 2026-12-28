@@ -265,6 +265,24 @@ esac
 while :; do sleep 3600; done
 EOF
 fi
+# (ARMADA_LINT_REPLIES set: two Claude Code agents more, b-refunds and b-help (below), each
+# answering what it is sent by its own `oa reply`: the messages over their bars, Activity's
+# Messages. b-refunds is made the project's lead, whom Status and Agent Pins write to. Their
+# stand-in is tools/dev/armada-lint-replies, which says in a folder made for this seed that
+# it has answered. Every other agent has the stand-in above, ARMADA_LINT_REFUSED's too.)
+if [ -n "${ARMADA_LINT_REPLIES:-}" ]; then
+  answered=$(mktemp -d "$HOME/src/website/.armada-lint/answered.XXXXXX")
+  others="$HOME/src/website/.armada-lint/bin/claude-of-the-others"
+  mv "$HOME/src/website/.armada-lint/bin/claude" "$others"
+  cat >"$HOME/src/website/.armada-lint/bin/claude" <<EOF
+#!/bin/sh
+case "\$OLO_ARMADA_AGENT" in
+b-refunds | b-help) exec "$(cd "$(dirname "$0")" && pwd)/armada-lint-replies" "$host/oa" "$answered" ;;
+esac
+exec "$others"
+EOF
+  chmod +x "$HOME/src/website/.armada-lint/bin/claude"
+fi
 # (Antigravity's, in place of its plain one: tools/dev/armada-lint-agy draws its line at its
 # usage limit as 1.5.26 drew it, again at each width its terminal is given, and types
 # nothing back; so b-research is out of quota with no Antigravity here.)
@@ -728,6 +746,29 @@ if [ -n "${ARMADA_LINT_REFUSED:-}" ]; then
     ended "$daemon"
     exit 1
   fi
+fi
+if [ -n "${ARMADA_LINT_REPLIES:-}" ]; then
+  asks() { # WHO WORDS
+    if ! ARMADA_BIN="$host" "$(dirname "$0")/armada-people" does "$1" send '{"selector":{"tree_id":"website","handles":["b-refunds"]},"text":"'"$2"'","envelope":{"envelope":"human","user":{"handle":"'"$1"'","email":"","display_name":"'"$1"'","auth_level":{"kind":"local_peer","uid":0}}},"pin":false,"place":"Olo Agent Armada"}' >>"$state/people.log" 2>&1; then
+      failed=$((failed + 1))
+      echo "armada-lint: failed: $1's message to b-refunds" >&2
+    fi
+  }
+  oa agent add website b-refunds --cli claude --cwd "$cwd" --parent lead --tag builder --start
+  oa agent add website b-help --cli claude --cwd "$cwd" --parent lead --tag builder --start
+  asks dana "Are the refund endpoints ready for b-web to call?"
+  asks sam "Which card did the failing test use?"
+  asks dana "Can a customer get a refund after the payout has gone?"
+  # (All answered before the last is sent, which waits: a view drawn sooner shows no reply.)
+  # shellcheck disable=SC2016
+  if ! given 10 120 sh -c '[ -e "$1/b-refunds.answered" ] && [ -e "$1/b-help.answered" ]' - "$answered"; then
+    unmet=$((unmet + 1))
+    echo "armada-lint: b-refunds and b-help hadn't answered their messages in $held_for" >&2
+  fi
+  asks dana "Yes, leave it to b-help. Is the test suite green?"
+  # (Whom Status's bar and Agent Pins' write to: the seed's own lead is a command, which
+  # takes no messages.)
+  oa tree adopt website b-refunds
 fi
 # (And one of Antigravity's out of quota, its line on its screen: its stand-in, above.)
 oa agent add website b-research --cli agy --cwd "$cwd" --parent lead --tag researcher --start

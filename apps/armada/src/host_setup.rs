@@ -10677,7 +10677,7 @@ esac
         let _present = by_ssh.spawn_presence(None, |_| {}, || {});
         let _keys = by_ssh.open_keys("zq-writer-ssh").expect("a keys channel over SSH");
         let _folders = by_ssh.open_folders().expect("a folders stream over SSH");
-        let put = olo_armada_proto::files::FileAsk::Put { tree_id: "work".into(), handle: "term-1".into(), name: "f.txt".into(), size: 1 << 20, confirms: false };
+        let put = olo_armada_proto::files::FileAsk::Put { tree_id: "work".into(), handle: "term-1".into(), agent_id: None, name: "f.txt".into(), size: 1 << 20, confirms: false };
         let _file = by_ssh.open_files(put).expect("a file's stream over SSH");
         let bridges = ["bridge quic", "bridge rpc", "bridge push", "bridge present", "bridge keys", "bridge files", "bridge folders"];
         let seen = until_seen(&host, &bridges);

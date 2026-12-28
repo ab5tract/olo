@@ -32,6 +32,7 @@ If you are an agent Armada runs:
 6. **When your harness refuses something you need, tell your lead** with `oa tell` (no lead: the person you work for, in words): exactly what was refused and why you need it; then wait.
 7. **Never look for another way round a refusal:** no other command, script, tool or agent to do what was refused. A command a refusal or `oa --help` names for what you may do is yours to use: that is no way round.
 8. A native subagent shares your `oa` connection. Keep `oa wait`, `oa inbox` and decisions about project messages in your own conversation.
+9. **Answer a message with `oa reply ID TEXT`**, using the id in its line. A person reads your reply beside their message bar and may never open your terminal, so put the whole answer in it. Reply when you have the answer or the work is done. If that will take a while, first say in one line what you will do. A reply needs no reply, and neither does news. ("Replies", below, has the rest.)
 
 **Temporary sudo.** A person can elevate one live run on a dedicated host. The daemon tells you when sudo becomes available, when its end time changes, and when it ends. Use the grant only for what the person explicitly authorized you to do with it. A different run or an independently started job needs its own authorization. The account is still shared. Commands that already started as root may keep running after elevation ends.
 
@@ -311,11 +312,11 @@ Event kinds (`oa watch --kind K`, repeatable; `oa watch --handle H` for one agen
 `agent_exited`, `drain_requested`, `drain_acked`, `fork_detected`, `peer_message`,
 `relayed_message`, `message_consumed`, `job_started`, `job_finished`, `slot_acquired`,
 `slot_released`, `board_updated`, `resume_mismatch`, `escalation`, `held_message_stale`,
-`daemon_notice`, `file_sent`, `message_given`, `keep_going_rested`, `auto_mode_refused`.
+`daemon_notice`, `file_sent`, `message_given`, `message_replied`, `keep_going_rested`, `auto_mode_refused`.
 A kind this build doesn't know is refused in words, not passed over.
 
 Every message verb takes its words from a file instead (`--file PATH`, or `--file -` for
-stdin): `oa send`, `oa tell`, `oa answer`, `oa reminder add|edit`. Use it for anything long,
+stdin): `oa send`, `oa tell`, `oa reply`, `oa answer`, `oa reminder add|edit`. Use it for anything long,
 or words that begin with `--`.
 
 ### Durable Event Inbox (`oa watch`), Messaging, Keys & Approvals
@@ -324,6 +325,8 @@ or words that begin with `--`.
 # then new events + full last_message. Cursor advances explicitly via --ack <SEQ> (or --auto-ack).
 oa watch <TREE_ID> --role lead --timeout 60 [--ack <SEQ>] [--auto-ack] [--full] --json
 # (Only some agents' events, or kinds: --handle H, --kind K, each as often as needed.)
+# (An agent other than the lead gets the messages that it, or an agent below it, wrote or was sent. Events
+# that quote any other message are left out, and the cursor moves past them.)
 
 # Tagged group sends with structured delivery receipts (--pin: sent now and kept as a reminder)
 oa send <TREE_ID> --tag builders --pin "Use the sample orders in fixtures/orders.json"
@@ -343,7 +346,9 @@ oa reminder list <TREE_ID> <HANDLE> [--json]
 oa reminder edit <TREE_ID> <HANDLE> <ID> "Use the orders in fixtures/orders.json."
 oa reminder rm <TREE_ID> <HANDLE> <ID>
 oa reminder give <TREE_ID> <HANDLE> <ID>
-oa tell <TREE_ID>/<HANDLE> "Review findings attached" [--file PATH] [--reply-to SID] [--relayed-from PERSON]
+oa tell <TREE_ID>/<HANDLE> "Review findings attached" [--file PATH] [--no-reply] [--to-session SID] [--relayed-from PERSON]
+# --no-reply marks a message as news: its reader isn't asked to answer it. --to-session SID
+# sends it to the agent whose session SID is, whatever that agent's handle is now.
 # Agents write within their own project. If you lead a project, you can also
 # write to another project's lead as yourself. Use `oa project list` to find
 # the lead. Keep --relayed-from within your own project. Another project's
@@ -385,6 +390,24 @@ oa tell <TREE_ID>/<HANDLE> "Review findings attached" [--file PATH] [--reply-to 
 # when it was kept, when and by which road it was given), however old: an agent its own
 # alone, a person any; else "no such message for you", exit 1.
 oa inbox <TREE_ID> <HANDLE> --id <ID> [--json]
+
+# Replies. A message that expects an answer ends with the daemon's line "[Olo Agent Armada:
+# answer with `oa reply ID TEXT`]". Your reply is linked to it and goes to whoever wrote it:
+# a person reads it in the app, beside their message bar and in Activity, and nothing is
+# typed into any terminal; an agent is given it as a message, "[Reply from the agent
+# TREE/HANDLE to your message ID, …]". ID is the id in the message's line, or its beginning.
+# You can answer only a message given to you. There is no answer line under a reply, a
+# reminder, Keep It Going, a pin press or comment, the daemon's own notices or news.
+# If your turn ends with a person's message unanswered, the daemon tells you once. If your
+# next turn ends with no reply either, the app shows that turn's last words under the
+# message, marked "last words in its terminal". A person can answer those words: you are
+# given that as an answer to the message they stand under.
+# Messages to and from an agent since removed stay readable by whoever had them, until the
+# project's retention deletes them. They can't be answered: `oa reply` says that the agent has
+# left the project, also when a new agent has its name.
+oa reply <ID> "Yes, up to 30 days after the payment." | --file PATH
+# The message with everything linked to it, in order: who wrote each, when, and where it stands.
+oa thread <ID> [--json]
 
 # Send a named key (esc, ctrl-c, enter, tab, shift-tab, up, down, left, right, shift-left, space, backspace, f1 through f12) to unblock menus
 # (the app's Agent ▸ Send Key and Agent ▸ Interrupt, which is esc to a harness, ctrl-c to a program),
@@ -621,12 +644,13 @@ them, an agent that stopped on a failure, was lost as the daemon restarted, or r
 job that failed, or one a person asked for or ran again, ended, a top-level agent waiting for them, and what each person did (People: a message, a
 start or a stop, a setting turned, an approval answered, a card moved, a conversation chosen). Each item says where it
 stands now (`answered`, "answered by sam", `removed`, `running again`). What is still asked of them
-is listed however long ago it was asked. A person's request is recorded as theirs; yours never is,
+is listed however long ago it was asked. `--kind message` lists every message: people's, agents'
+replies to them, and those between agents, which only this kind lists. A person's request is recorded as theirs; yours never is,
 whatever handle your envelope names.
 You read it too (an agent has no marks: nothing in your list is "new"):
 ```bash
 oa activity <TREE_ID>                       # newest first: the lead sees the tree's, you yours and your agents'
-oa activity <TREE_ID> --kind wants --kind job --json   # file, pin, wants, agent, job, people
+oa activity <TREE_ID> --kind wants --kind job --json   # file, pin, wants, agent, job, message, people
 oa activity <TREE_ID> --before <SEQ>        # older ones
 oa activity <TREE_ID> --sort who [--down] [--skip <N>]   # in an order of the app's: when (oldest first), who (by name) or what (by kind, then words); --down the other way
 oa activity <TREE_ID> --find 'deploy "release notes" -draft kind:files by:b-api when:week'   # search the whole history, past what the list reaches
@@ -637,7 +661,7 @@ file by b-api, 2026-12-21 14:02 UTC, host “build-1”). oa activity site show 
 command it ends with to read the item. An item gone, or not yours to see, is said not shown.
 Files a person's message carried are in your own folder, and `show` names it.
 A search takes words and `"phrases"`, `-word` to leave one out, `kind:` (`files`, `pins`,
-`wants-you`, `agents`, `people`, `archived`; `kind:files,pins` for either), `by:` (an agent's
+`wants-you`, `agents`, `messages`, `people`, `archived`; `kind:files,pins` for either), `by:` (an agent's
 handle or a person's name; `who:` is the same), `when:` (`today`, `yesterday`, `week`, `month`).
 Give at most 32 words and filters: a longer search is refused.
 What a person has seen or archived is theirs (`oa activity TREE mark SEQ… --seen|--unseen|--archive`,

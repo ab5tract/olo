@@ -342,7 +342,7 @@ impl IntoElement for StringView {
 }
 
 /// Where `text` breaks into lines `width` wide at `size`: each line's bytes.
-fn paragraph_rows(text: &str, size: f32, font: &olo_interface::Font, width: f32) -> Vec<std::ops::Range<usize>> {
+pub(super) fn paragraph_rows(text: &str, size: f32, font: &olo_interface::Font, width: f32) -> Vec<std::ops::Range<usize>> {
     let mut wrapper = olo_interface::text_system().line_wrapper(font.clone(), px(size));
     let mut rows = Vec::new();
     let mut start = 0;

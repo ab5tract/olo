@@ -2042,9 +2042,9 @@ impl<'a> WindowCx<'a> {
                 && let Some(node) =
                     self.core.nodes.iter().find(|(id, n)| n.inter.as_ref().is_some_and(|i| i.focus_handle == Some(handle) && !i.disabled) && self.core.is_attached(*id)).map(|(id, _)| id)
             {
-                let waiting = self.core.pending_focus;
+                let waiting = (self.core.pending_focus, self.core.pending_focus_handle);
                 self.focus_node(Some(node));
-                self.core.pending_focus = waiting;
+                (self.core.pending_focus, self.core.pending_focus_handle) = waiting;
             }
             // (What takes typing, made again or turned off or on: the
             // input method told.)
@@ -2376,7 +2376,9 @@ impl<'a> WindowCx<'a> {
         match found {
             Some(node) => self.focus_node(Some(node)),
             None => {
+                // (The last to ask gets it: one waiting by its handle doesn't, any more.)
                 self.core.pending_focus = Some(view);
+                self.core.pending_focus_handle = None;
                 self.core.invalidate_view(view);
             }
         }
@@ -2389,7 +2391,11 @@ impl<'a> WindowCx<'a> {
         match found {
             Some(node) => self.focus_node(Some(node)),
             None => {
+                // (The last to ask gets it. A view that asked before it, shown in the same
+                // pass, took it: Armada's messages, opened at one from Activity, left the
+                // keyboard with the bar under them.)
                 self.core.pending_focus_handle = Some(handle);
+                self.core.pending_focus = None;
                 self.core.needs_commit = true;
             }
         }
