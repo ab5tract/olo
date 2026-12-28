@@ -18,8 +18,10 @@ or host page to show. Its other files have distinct responsibilities.
 | `menus.otalk` | Menu and item order, sections, contextual groups and live tab list |
 | `keys.otalk` | Default keys, sequences, command arguments and keyboard profile mappings |
 | `commands.otalk` | Command pages, session and tab choices, shortcut recorder, filters and toolbar operations |
+| `diagnostics.otalk` | Pages, labels and fields in the selected host’s private report |
 | `preferences.otalk` | Page groups, search terms, help and editors for 88 settings |
-| `themes.otalk` | Palette source, RGB and HSL controls, swatches, preview, undo and discard |
+| `themes.otalk` | Palette source, RGB ramps, hue and saturation wheel, lightness, swatches, preview, undo and discard |
+| `quick-terminal.otalk` | Display, edge, size, controls, colors, the desktop shortcut and whether to hide an inactive terminal |
 | `hosts.otalk` | Available tools, guidance and recovery steps for each connection state |
 
 The Rust provider keeps a live terminal surface across edits. It shares
@@ -28,6 +30,25 @@ client. It binds a menu item to a known operation and checks its current
 target when invoked. The app receives coarse host state, setup and
 navigation events. Credentials, terminal contents and raw connections
 stay outside the VM.
+
+## Quick Terminal
+
+**Olo Rex Client ▸ Show or Hide Quick Terminal** opens the same tab
+each time. Hiding it leaves its programs running. **View ▸ Quick Terminal
+Settings** lets you choose the display, position and size. Apply saves
+those choices. If another window saves a change first, choose Revert
+to read the new settings.
+
+The desktop shortcut starts `otalk open rex --quick-terminal`. It needs
+Rex installed in the desktop profile (`$XDG_DATA_HOME/olo/otalk`, normally
+`~/.local/share/olo/otalk`). In that profile, choose **Shortcut** in
+Quick Terminal Settings and open **Keyboard Shortcuts**. Select **Show
+or Hide Quick Terminal**, press Return and type the keys. The shortcut
+starts unassigned. Turning off OTalk in **Preferences ▸ Experimental**
+keeps the assignment and releases the keys.
+
+A separate `--profile` has its own terminal. Use its app menu or
+`otalk --profile "$profile" open rex --quick-terminal` to reach it.
 
 ## What the checks cover
 
@@ -79,16 +100,73 @@ tools/dev/otalk-rex-coverage --report "$scratch/client/registry.json" \
 For a private test profile, `otalk --profile "$profile" rex commands`
 reports the negotiated revision and `otalk --profile "$profile" rex keymap`
 reports bindings and diagnostics from the running window. It includes
-user-defined arguments. Keep
-host names, commands, tokens and paths out of committed evidence. The
+user-defined arguments. Keep host names, commands, tokens and paths out
+of committed evidence. The
 full check fails while a provider, argument contract or observation is
 missing. Registration and key bindings alone cannot verify a command.
+
+Pass `--client-case` to isolate a workflow. Give each run a fresh
+directory. For example, the close fixture checks a new server's empty
+Undo history and runs on its own.
+
+```sh
+/usr/bin/python3 -IB tools/dev/otalk-rex --client --server-bin "$server" \
+  --client-case close --out "$scratch/close"
+/usr/bin/python3 -IB tools/dev/otalk-rex --client --server-bin "$server" \
+  --client-case activity --pictures --fractional --out "$scratch/activity"
+```
+
+| Case | What to inspect |
+| --- | --- |
+| `close` | Seven protected close operations, cancellation before each approval, nine Undo results and the original shell identities |
+| `close-input` | Close the selected tab by key and another tab by its close button. Cancel and retry each request. |
+| `groups` | Move a group of tabs and check the selected child, its original shell and the parent tab |
+| `child-exit` | Let a child finish normally while another session has focus. Check that clicking the group returns to its parent. |
+| `peers` | Two clients change focus and resize a shared tab. Check the visible grids and the minimized panes. |
+| `hosts` | Reject a stale link, rename the saved host, cancel a connection, switch hosts, disconnect and reconnect |
+| `restart` | Cancel a busy review, open Software Update twice, replace the private executable and check the restart flag |
+| `panes` | Resize and balance a split, change direction, zoom a pane, minimize a float and visit the tenth tab |
+| `quick` | A cold keyboard launch, shortcut preview, two displays and competing edits in two workspaces |
+| `workspace` | Quick Terminal placement, visibility and size while the attached shell keeps running |
+| `activity` | A waiting child, a separate window, returning to the sidebar, the exact pane selected and Deskbar state |
+| `files` | File and photo selection, stale paths, clipboard contents and receipts from the private viewer |
+| `drag` | Pointer drag from a file browser to Tracker, source identity, permissions and the delivered bytes |
+| `remote-drag` | Drag from a second private server into Tracker with a different file of the same name on the first server. |
+| `relay` | Drag from the second server into the open folder in another Rex window. Check both files and the child folder. |
+| `ssh` | Refuse a sign-in, select a private SSH agent, reconnect, disconnect and restore the saved choices. |
+| `sessions` | Duplicate labels, stale selections, boundaries, denied actions and the restored sidebar |
+| `windows` | Fullscreen transitions, opening and closing a second window, minimizing and restoring both workspaces |
+| `startup` | Background launch with no workspace, followed by an explicit window in the same process |
+| `terminal` | Copy Mode, prompt jumps, scroll distances and retained selection when Find shortens the grid |
+| `commands` | The keymap recorder, mode and prefix handling, raw terminal bytes and picker destinations |
+| `key-owners` | Palette ownership in two workspaces, modes in separate clients and competing shortcut edits |
+| `settings` | All 88 settings, reset and revert, a new client process and changes to the rendered terminal |
+| `appearance` | Exercise font keys, temporary controls, full screen, gestures and themes across two windows. |
+| `rendering` | Check palette entries, padding, cursor shape, selection and font changes against the terminal pixels. |
+| `agents` | Preview a skill, cancel, install, compare the file with the preview and undo in a disposable home. |
+| `setup` | Check all six setup pages. When run alone, follow the shared page in a server pane and resize it. |
+| `themes` | A private draft, RGB and HSL editing, compact layouts, cancellation, save, restart and delete |
+| `layer` | A live edit to the navigator and its reversal with the same surface and shell |
+
+The driver lists the cases that need a fresh desktop in `STANDALONE`.
+Run each of those by itself. Include `olo-tracker` for drag and remote-drag,
+`olo-preferences` for hosts, quick or restart and `olo-session` for sessions
+or reload. The SSH case uses the OpenSSH test tools in an isolated network
+with its own account, socket, home and keys.
+
+The restart case uses a copy of
+the executable. It changes the release offer while two shells are busy,
+cancels the review and checks the new offer in About Olo Desktop.
+It then replaces that copy and checks that the same process still owns
+the original tabs. This test has no installation supervisor. Release QA
+must verify installation and reload separately.
 
 ## Local automation
 
 The following example reads the active session of the client already
 running in `$profile`. Send one JSON object on standard input. The CLI
-limits the request to 64 KiB and waits up to 150 seconds for the provider.
+limits the request to 64 KiB. Each `rex perform` request has 150 seconds
+for its turn in the queue and the provider’s answer.
 
 ```sh
 otalk --profile "$profile" rex inventory
@@ -105,10 +183,36 @@ printf '%s\n' '{"intent":"GetRexSessionsIntent","onlyCurrent":true}' |
 | `RunRexActionIntent` | `action` accepts a command ID, an object with `id` and `args`, or a list in execution order. |
 | `RunRexCommandIntent` | Supply `command` and optionally `session` and `folder`. Review the exact command before allowing it. |
 
+While an approval is open, `rex inventory`, `rex commands` and `rex keymap`
+can read the current state. A report can show the effects of earlier
+steps in a batch. Every `rex perform` request, including
+`GetRexSessionsIntent`, waits for earlier requests to finish. Rex accepts
+up to eight waiting requests per profile and asks later callers to retry.
+
 Inspect the response to a batch before retrying. A rejected operation
 can follow completed ones. Quitting the caller cancels pending approval.
 Closing the window releases the automation socket even when the process
 stays alive to serve copied text.
+
+### Desktop links
+
+Olo reserves `rex://settings`, `rex://settings/server`,
+`rex://diagnostics` and `rex://pairing`. Append a known setting ID
+without the `client.setting.` prefix to open its editor, for example
+`rex://settings/terminal.typography.size`.
+
+**Copy Pane Link** uses `rex://session?` with `instance_id`,
+`session_id`, `window_id` and `block_id`. The client checks those
+identifiers against one live connection. A second matching connection
+makes the destination ambiguous.
+
+For a saved remote connection, Olo accepts
+`rex://host?host_id=studio&action=edit` or the same link with
+`action=connect`. Replace `studio` with the exact saved ID. The
+desktop asks before either action and checks the record again after
+approval. Opening the Connection editor makes no status requests to
+that host. The link cannot specify an address, account or permission.
+Tracker still handles file paths such as `rex://studio/home`.
 
 ## Private server results on December 28, 2026
 
@@ -139,6 +243,11 @@ with restore disabled. The old handle closed. The new instance refused
 the previous session ID and created and resized a fresh terminal on the
 requested API.
 
+The mixed-host test replaced one private server running 1.0.1 at
+revision 19 with snapshot 3930 at 75. The other connection kept its
+terminal stream, shell and transfer. The retired connection rejected
+keys and replies. Both active connections answered separate prompts.
+
 To reproduce, place each trusted executable at
 `$builds/VERSION/rex`. Use an absolute path on disk. Each case creates
 its own home, server, socket and network namespace with Bubblewrap.
@@ -147,6 +256,9 @@ its own home, server, socket and network namespace with Bubblewrap.
 jato dev test -j 3 --locked -p olo-rex-client --test live \
   --test-env OLO_REX_TEST_BUILDS="$builds" --test-env OLO_REX_TEST_DIR="$scratch" \
   -- --ignored --exact negotiated_server_matrix --nocapture
+jato dev test -j 3 --locked -p olo-rex-client --test mixed_upgrade \
+  --test-env OLO_REX_TEST_BUILDS="$builds" --test-env OLO_REX_TEST_DIR="$scratch" \
+  -- --ignored --nocapture
 ```
 
 On stable API 31 and snapshot 3930 API 75, the private process test

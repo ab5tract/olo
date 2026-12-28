@@ -253,6 +253,16 @@ reset a setting, its group or every setting. Revert returns to the
 values you had when you opened the panel. Server access and permissions
 still belong to the host. Review them before sharing a session.
 
+Choose **View ▸ Activity Window** to keep an eye on jobs while you use
+the sidebar for sessions. Filter by state or type a name. Choose
+**Show in Sidebar** to move the filter back into the workspace. Selecting
+a job takes you to its tab and pane in the window that opened Activity.
+
+**Edit ▸ Copy Pane Link** gives another Olo Rex window a way back to
+the same pane. The link identifies the running server, session, tab and
+pane. It doesn't contain the shell command or give anyone access. A
+link from a previous server instance won't open a replacement pane.
+
 To change how the workspace opens, right-click the title tab and choose
 **Change App**. Try “Put Activity before Sessions, and keep Sessions
 selected when I open a new window.” The change lives in a personal
