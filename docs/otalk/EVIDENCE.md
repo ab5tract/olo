@@ -138,6 +138,23 @@ and keep the query, sort order and selection.
 
 ### Test runs
 
+- [Checking app source](README.md#check-an-app-without-a-rust-build)
+  ran 154 checks across 11 standalone examples, then ran them all
+  again with the same development host. Both passes read the source.
+  Each invocation took less than a second on the development machine.
+  In a separate copy of Quiz, we changed “Good morning” to “Good evening”
+  without changing the expected answer. `check-source` reported
+  `quiz.reveal` and exited with status 1 in 74 ms. Restoring the
+  prompt passed all three checks in 65 ms. These times cover command
+  startup and validation. The release measurement for the first
+  visible frame is tracked separately.
+- The [layout review tests](../../crates/kit-base/src/layout_review/tests.rs)
+  ran in 2.85 seconds with 291 Jato hits and no misses. A repeat
+  across five packages had 1,271 hits and no misses. After editing
+  only the [form navigation test](../../crates/otalk-kit/src/tests/automatic_layout/form_stops.rs),
+  Jato rebuilt the OTalk kit test executable and reused the other
+  1,270 requests. The focused run passed 168 tests. Two manual
+  measurements stayed excluded.
 - [Window checks](../../tools/dev/otalk-layouts) ran with `--matrix
   --tiles --small --all-sizes`. We checked 3,003 cases in 15 apps in
   English. Repeating Hours and Billing with `--language de` added
