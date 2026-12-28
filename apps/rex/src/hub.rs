@@ -7482,9 +7482,9 @@ impl RexHub {
         });
     }
 
-    pub(crate) fn retry_terminal(&self, key: &BlockKey, block: &Arc<Mutex<BlockRuntime>>, retry: &Arc<StreamRetry>, tab: &str) {
+    pub(crate) fn retry_terminal(&self, key: &BlockKey, block: &Arc<Mutex<BlockRuntime>>, retry: &Arc<StreamRetry>, tab: &str) -> bool {
         let _guard = self.rt.enter();
-        self.inner.start_block_stream(retry.control.clone(), key.clone(), block.clone(), StreamStart::Retry(retry, tab));
+        self.inner.start_block_stream(retry.control.clone(), key.clone(), block.clone(), StreamStart::Retry(retry, tab))
     }
 
     pub fn focus_block(&self, host_key: &str, session_id: &str, block_id: &str) {
@@ -13126,7 +13126,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         self.start_block_stream(ctrl, bk, br, StreamStart::Open(ep, pre_ticket));
     }
 
-    fn start_block_stream(self: &Arc<Self>, ctrl: ControlClient, bk: BlockKey, br: Arc<Mutex<BlockRuntime>>, start: StreamStart<'_>) {
+    fn start_block_stream(self: &Arc<Self>, ctrl: ControlClient, bk: BlockKey, br: Arc<Mutex<BlockRuntime>>, start: StreamStart<'_>) -> bool {
         let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
         // (Whose its streams are, read as this connection is seen to be
         // the host's and the pane this one, together: what one leaves is
@@ -13135,29 +13135,29 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         // began leaves, or forgets, never touches the later one's.)
         let (owner, task, colours, ep, pre_ticket, retrying) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(host) = st.hosts.get(&bk.host_key).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(&ctrl))) else { return };
+            let Some(host) = st.hosts.get(&bk.host_key).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(&ctrl))) else { return false };
             if !st.blocks.get(&bk).is_some_and(|b| Arc::ptr_eq(b, &br)) {
-                return;
+                return false;
             }
             let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
             if g.data_connected || !g.is_terminal {
-                return;
+                return false;
             }
             let (ep, pre_ticket) = match start {
                 StreamStart::Open(RexEndpoint::Local { .. }, ticket) => {
-                    let Some(endpoint) = host.stream_endpoint() else { return };
+                    let Some(endpoint) = host.stream_endpoint() else { return false };
                     (endpoint, ticket)
                 }
                 StreamStart::Open(endpoint, ticket) => (endpoint, ticket),
                 StreamStart::Retry(expected, tab) => {
                     if g.has_ended() || !g.stream_retry.as_ref().is_some_and(|actual| Arc::ptr_eq(actual, expected)) {
-                        return;
+                        return false;
                     }
-                    let Some((window, _, info)) = host.sessions.get(&bk.session_id).and_then(|s| s.find_block(&bk.block_id)) else { return };
+                    let Some((window, _, info)) = host.sessions.get(&bk.session_id).and_then(|s| s.find_block(&bk.block_id)) else { return false };
                     if window.window_id != tab || !panes_shown(window).contains(&bk.block_id.as_str()) || !files::attaches(info, Some(&ctrl)) {
-                        return;
+                        return false;
                     }
-                    let Some(endpoint) = host.stream_endpoint() else { return };
+                    let Some(endpoint) = host.stream_endpoint() else { return false };
                     (endpoint, None)
                 }
             };
@@ -13691,6 +13691,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 inner.spawn_block_data_stream(ctrl, session_endpoint, bk, br, None);
             }
         });
+        true
     }
 
     /// A terminal's stream, had ([`Self::spawn_block_data_stream`]): it

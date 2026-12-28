@@ -56,6 +56,50 @@ fn a_focused_terminal_waits_for_its_screen_and_drops_early_keys() {
 }
 
 #[test]
+fn tab_reaches_try_again_and_space_returns_to_the_same_terminal() {
+    let Some((desk, block)) = shell("tab_reaches_try_again_and_space_returns_to_the_same_terminal") else { return };
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    let mut writes = desk.hub.test_terminal_writes("work");
+    block.lock().unwrap().test_failed_stream(desk.ctrl.clone());
+    redraw(&desk);
+    let ready =
+        || drawn(&desk.window, |cx| cx.agent_nodes().into_iter().find(|n| n.role == "Button" && n.name.as_ref().is_some_and(|s| s.as_str() == olo_kit::words::tr("Try Again"))).map(|n| n.focused));
+    assert_eq!(ready(), Some(false));
+    for _ in 0..24 {
+        desk.key("tab");
+        if ready() == Some(true) {
+            break;
+        }
+    }
+    assert_eq!(ready(), Some(true));
+    assert!(block.lock().unwrap().stream_retry.is_some());
+    let space = |is_held| {
+        let mut keystroke = olo_kit::Keystroke::parse("space").unwrap();
+        keystroke.key_char = Some(" ".into());
+        let event = KeyDownEvent { keystroke, is_held };
+        drawn(&desk.window, move |cx| cx.headless_key_event(event)).recv_timeout(WAIT).unwrap();
+        drawn(&desk.window, |_| ());
+    };
+    space(false);
+    {
+        let mut b = block.lock().unwrap();
+        assert!(b.stream_retry.is_none() && b.data_connected && !b.input_ready);
+        b.input_ready = true;
+    }
+    redraw(&desk);
+    assert_eq!(ready(), None);
+    assert!(drawn(&desk.window, |cx| cx.agent_nodes().iter().any(|n| n.role == "Terminal" && n.focused && n.enabled)));
+    // A repeat can arrive after the same terminal has become writable.
+    space(true);
+    let up = olo_kit::KeyUpEvent { keystroke: olo_kit::Keystroke::parse("space").unwrap() };
+    drawn(&desk.window, move |cx| cx.headless_key_event(up)).recv_timeout(WAIT).unwrap();
+    drawn(&desk.window, |_| ());
+    assert!(writes().is_empty());
+    desk.key("tab");
+    assert_eq!(writes(), [json!(["S", "B", "\t"])]);
+}
+
+#[test]
 fn a_dropped_browser_folder_uses_the_method_offered_by_that_block() {
     let name = "ui::client_tests::terminal_controls::a_dropped_browser_folder_uses_the_method_offered_by_that_block";
     if !isolated(name, false) {

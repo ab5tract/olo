@@ -3192,6 +3192,7 @@ impl RexWindow {
         let terminals_shown = Rc::new(std::cell::Cell::new(true));
         let panes_view = cx.new_view(|_| PanesView {
             win_id: id,
+            terminal_focus: focus.clone(),
             content: None,
             session: None,
             pinned: restored.as_ref().and_then(|s| s.pinned.clone()),
@@ -4692,6 +4693,7 @@ impl RexWindow {
         self.pending_restored_screen = None;
 
         let mut setup_controls = false;
+        let mut retry_controls = false;
         let mut provider = None;
         // Copy mode owns the keyboard before shortcuts or terminal input.
         if let Some(bk) = self.focused_block_key() {
@@ -4701,6 +4703,7 @@ impl RexWindow {
                 let cm_action = {
                     let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
                     setup_controls = g.creator_name == onboarding::CREATOR && crate::alternate::profile().is_some();
+                    retry_controls = g.stream_retry.is_some() && !g.has_ended();
                     provider = shortcuts::provider_owner(&g).map(|owner| (bk.clone(), owner));
                     // A literal find character or search query belongs to
                     // the copy cursor even when a shortcut uses that key.
@@ -4787,8 +4790,15 @@ impl RexWindow {
         }
         // Leave Tab, Shift+Tab and button activation to the guide. A
         // modified shortcut such as Ctrl+Tab can still switch tabs.
-        if setup_controls && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform && matches!(k.key.as_str(), "tab" | "enter" | "space") {
-            return;
+        if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
+            if setup_controls && matches!(k.key.as_str(), "tab" | "enter" | "space") {
+                return;
+            }
+            // A stopped terminal cannot use Tab. Keep the kit's normal
+            // traversal until a retry starts or another pane takes over.
+            if retry_controls && k.key == "tab" {
+                return;
+            }
         }
         let command = keymap::command_held(k);
         let cmd = keymap::cmd_held(k);
@@ -8271,6 +8281,7 @@ impl TextInput for RexWindow {
 /// Output arriving on `rex.data.terminal.v1` invalidates ONLY this child view at vsync!
 pub struct PanesView {
     win_id: WinId,
+    terminal_focus: FocusHandle,
     content: Option<onboarding::Content>,
     presented: Option<(olo_rex_client::ControlClient, String, String, String)>,
     pinned: Option<PinnedWorkspace>,
@@ -8815,21 +8826,35 @@ fn stream_problem(block: &crate::hub::BlockRuntime) -> &'static str {
     if block.received_bytes == 0 { olo_kit::words::tr("The host didn’t show its terminal.") } else { olo_kit::words::tr("Couldn’t refresh the pane.") }
 }
 
-fn retry_terminal_panel(key: BlockKey, block: Arc<Mutex<crate::hub::BlockRuntime>>, retry: Arc<crate::hub::StreamRetry>, win: WinId, size: (f32, f32)) -> Element {
+fn retry_terminal_panel(key: BlockKey, block: Arc<Mutex<crate::hub::BlockRuntime>>, retry: Arc<crate::hub::StreamRetry>, panes: &PanesView, size: (f32, f32)) -> Element {
     let message = stream_problem(&block.lock().unwrap_or_else(|e| e.into_inner()));
+    let win = panes.win_id;
     let tab = wins().map.get(&win).and_then(|slot| slot.selection.tab.clone());
-    let again = Button::new("Try Again").small().id(format!("rex-retry-stream-{}", retry.attempt)).on_click(move |_, _| {
-        let Some(tab) = tab.as_deref() else { return };
+    let attempt = retry.attempt;
+    let start = Rc::new(move || {
+        let Some(tab) = tab.as_deref() else { return false };
         let current = wins()
             .map
             .get(&win)
             .is_some_and(|slot| slot.selection.matches(&key.host_key, Some(&key.session_id), None) && slot.selection.tab.as_deref() == Some(tab) && slot.selection.prompt.is_none());
-        if current {
-            the_hub().retry_terminal(&key, &block, &retry, tab);
-        }
+        current && the_hub().retry_terminal(&key, &block, &retry, tab)
+    });
+    let click = start.clone();
+    let again = Button::new("Try Again").small().id(format!("rex-retry-stream-{attempt}")).on_click(move |_, _| {
+        click();
     });
     let area = div().absolute().inset_0().flex().items_center().justify_center();
-    let panel = div().occlude().on_mouse_down(MouseButton::Left, |_, cx| cx.stop_propagation());
+    let terminal = panes.terminal_focus.clone();
+    // Once the button disappears, repeats of its Space press must not
+    // reach the program that just regained the keyboard.
+    let panel = div().occlude().on_mouse_down(MouseButton::Left, |_, cx| cx.stop_propagation()).capture_key_down(move |e, cx| {
+        if e.keystroke.key == "space" && !e.keystroke.modifiers.modified() && !e.keystroke.composing {
+            cx.capture_press(e);
+            if !e.is_held && start() {
+                terminal.focus(cx);
+            }
+        }
+    });
     let label = f32::from(style::text_width(message, style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))).ceil();
     let controls = again.natural_width() + m::CONTROL_HEIGHT + 4.0 * m::SPACING;
     let available = (size.0 - 2.0 * m::TIGHT).max(0.);
@@ -9038,8 +9063,8 @@ fn render_single_pane(
         None
     };
 
-    let PaneVisuals(panes, trail) = cx.window_state::<PaneVisuals>();
-    let visual = panes.entry(bk.clone()).or_insert_with(|| if preferences.is_some() { Rc::new(PaneVisualState::with_focus_trail(trail.clone())) } else { Rc::default() }).clone();
+    let PaneVisuals(visuals, trail) = cx.window_state::<PaneVisuals>();
+    let visual = visuals.entry(bk.clone()).or_insert_with(|| if preferences.is_some() { Rc::new(PaneVisualState::with_focus_trail(trail.clone())) } else { Rc::default() }).clone();
 
     let br_paint = br.clone();
     let said_paint = title.clone();
@@ -9711,7 +9736,7 @@ fn render_single_pane(
         )));
     }
     if let Some(retry) = retry {
-        screen_box = screen_box.child(retry_terminal_panel(bk.clone(), br.clone(), retry, win_id, size));
+        screen_box = screen_box.child(retry_terminal_panel(bk.clone(), br.clone(), retry, panes, size));
     }
     pane_col = pane_col.child(screen_box);
     if let Some(header) = header_el {
