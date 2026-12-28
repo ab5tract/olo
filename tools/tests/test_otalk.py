@@ -307,7 +307,14 @@ class PilotTest(unittest.TestCase):
         clipped = dict(slider, name="Sprache", y=86, height=7.33)
         self.assertTrue(list(check([bar, clipped], area)))
         self.assertFalse(list(check([bar, dict(clipped, offscreen=True)], area)))
-        for item in [field, label, slider, dict(slider, role="ComboBox", y=170)]:
+        for role in ("CheckBox", "TextInput", "ComboBox", "Label"):
+            full = dict(field, role=role, height=16 if role == "Label" else 24)
+            self.assertFalse(list(check([bar, full], area)))
+            for y in (30, 159):
+                partial = dict(full, height=7, y=y)
+                self.assertTrue(list(check([bar, partial], area)))
+                self.assertFalse(list(check([bar, dict(partial, offscreen=True)], area)))
+        for item in [field, label, slider, dict(slider, role="ComboBox", height=24, y=166)]:
             flush = dict(item, width=item["width"] + 6)
             self.assertEqual(len(list(check([bar, down, flush], area))), 1)
             self.assertFalse(list(check([bar, down, dict(flush, offscreen=True)], area)))

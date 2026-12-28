@@ -596,6 +596,28 @@ fn fitted(room: (f32, f32), scale: f32, image: (u32, u32)) -> Option<(u32, u32)>
     Some((fit(image.0), fit(image.1)))
 }
 
+#[derive(Clone, Copy)]
+struct PreviewFit {
+    size: (u32, u32),
+    beside: Option<f32>,
+}
+
+fn preview_fit(room: (f32, f32), scale: f32, image: (u32, u32), caption: &str) -> Option<PreviewFit> {
+    let stacked = fitted((room.0, room.1 - m::LABEL_ROW - m::TIGHT), scale, image);
+    let height = stacked.map_or(0, |(_, h)| h);
+    if room.0 > room.1 && room.1 >= m::LABEL_ROW && (height as f32) < m::CONTROL_HEIGHT * scale && height < image.1 {
+        // Reserve the translated line and one pixel for rounding its edges.
+        let text = olo_kit::words::of(caption.to_owned());
+        let width = f32::from(style::text_width(text, style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))).ceil() + 1. / scale;
+        if let Some(size) = fitted((room.0 - width - m::TIGHT, room.1), scale, image)
+            && size.1 > height
+        {
+            return Some(PreviewFit { size, beside: Some(width) });
+        }
+    }
+    stacked.map(|size| PreviewFit { size, beside: None })
+}
+
 fn drawing_size(width: f32, height: f32) -> Option<f32> {
     let room = width.min(height) - 2. * m::TIGHT;
     [48., 32.].into_iter().find(|&side| side <= room)
@@ -625,15 +647,14 @@ impl CaptureSession {
 
     fn caption(&self) -> String {
         match &self.picture {
-            Some(p) if self.status.is_empty() => format!("{} × {} pixels", p.image.width(), p.image.height()),
+            Some(p) if self.status.is_empty() => format!("{} × {} px", p.image.width(), p.image.height()),
             None if self.status.is_empty() => "No screenshot yet".to_owned(),
             _ => self.status.clone(),
         }
     }
 
-    fn image(&mut self, cx: &mut Cx<Self>) -> Option<(Wanted, Arc<RenderImage>)> {
+    fn image(&mut self, size: (u32, u32), cx: &mut Cx<Self>) -> Option<(Wanted, Arc<RenderImage>)> {
         let picture = self.picture.as_ref()?;
-        let size = fitted(self.room, cx.scale_factor(), picture.image.dimensions())?;
         let wanted = (self.taken, size);
         let have = self.preview.as_ref().map(|p| p.0);
         if self.previews.want(wanted, have).is_some() {
@@ -758,10 +779,11 @@ impl View for CaptureSession {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
-        let preview = self.image(cx);
+        let text = self.caption();
+        let scale = cx.scale_factor();
+        let fit = self.picture.as_ref().and_then(|p| preview_fit(self.room, scale, p.image.dimensions(), &text));
+        let preview = fit.and_then(|f| self.image(f.size, cx));
         let look = self.preview_look(preview.as_ref().map(|(key, _)| *key));
-        let height =
-            self.picture.as_ref().and_then(|p| fitted(self.room, cx.scale_factor(), p.image.dimensions())).map(|(_, h)| (h as f32 + 4. * style::line_pixels(cx.scale_factor())) / cx.scale_factor());
         let picture = canvas(move |g, area| {
             let p = theme::palette();
             let frame = if let Some(((_, (width, height)), image)) = &preview {
@@ -789,29 +811,31 @@ impl View for CaptureSession {
         })
         .paint_key(style::key(look))
         .size_full();
-        let caption = StringView::new(self.caption()).height(m::LABEL_ROW).centred(true).cut(true);
+        let caption = StringView::new(text).height(m::LABEL_ROW).centred(true).cut(true);
         let caption = if self.failed {
             let p = theme::palette();
             caption.color(style::c(palette::readable(p.failure, p.panel_background, 4.5)))
         } else {
             caption.dim(true)
         };
-        // Measure the full space, including the part below a short image.
-        // Changing the image must not change its own measurement.
-        // The caption follows the picture's aspect ratio. Its baseline
-        // is independent of the controls in the adjacent, scrolling form.
-        let area = div().relative().flex().flex_col().gap(px(m::TIGHT)).min_w_0().min_h_0().size_full().child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0());
-        let slot = div().min_h_0().overflow_hidden();
-        let slot = if let Some(height) = height { slot.h(px(height)) } else { slot.flex_1() };
+        // Measure the full area so the caption's position cannot change
+        // the amount of room used to choose the next layout.
+        let area = div().relative().flex().gap(px(m::TIGHT)).min_w_0().min_h_0().size_full().child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0());
+        let slot = div().min_w_0().min_h_0().overflow_hidden();
+        let frame = |pixels: u32| px((pixels as f32 + 4. * style::line_pixels(scale)) / scale);
+        let area = if let Some(PreviewFit { size: (w, h), beside: Some(width) }) = fit {
+            area.items_center().justify_center().child(slot.w(frame(w)).h(frame(h)).child(picture)).child(caption.into_element().w(px(width)))
+        } else {
+            let slot = if let Some(f) = fit { slot.h(frame(f.size.1)) } else { slot.flex_1() };
+            area.flex_col().child(slot.child(picture)).child(caption)
+        };
         area.on_bounds_changed(cx.listener(|s: &mut Self, bounds: &Bounds<Pixels>, cx| {
-            let room = (f32::from(bounds.size.width), (f32::from(bounds.size.height) - m::LABEL_ROW - m::TIGHT).max(0.));
+            let room = (f32::from(bounds.size.width), f32::from(bounds.size.height));
             if s.room != room {
                 s.room = room;
                 cx.invalidate();
             }
         }))
-        .child(slot.child(picture))
-        .child(caption)
     }
 }
 

@@ -81,6 +81,26 @@ fn the_empty_preview_leaves_space_around_the_drawing() {
 }
 
 #[test]
+fn a_short_preview_centres_the_thumbnail_and_dimensions_side_by_side() {
+    let _lint = olo_kit::lint::Lint::new();
+    let w = olo_kit::open_window(olo_kit::WindowOptions::new("Preview", 298., 34.), |_| {
+        let mut s = CaptureSession::empty();
+        s.picture = Some(Arc::new(Picture { image: image::RgbaImage::new(320, 200), png: vec![] }));
+        s
+    });
+    olo_kit::lint::until_drawn(&w, "the fitted thumbnail", |s, _| s.preview.is_some());
+    let (size, scale) = olo_kit::lint::drawn(&w, |cx| cx.update_main_view(|s: &mut CaptureSession, cx| (s.preview.as_ref().unwrap().0.1, cx.scale_factor())).unwrap());
+    let nodes = olo_kit::lint::nodes(&w);
+    let label = nodes.iter().find(|n| n.role == "Label" && !n.offscreen).unwrap();
+    assert_eq!(size, fitted((298., 34.), scale, (320, 200)).unwrap());
+    assert_eq!(label.name.as_deref(), Some("320 × 200 px"));
+    let width = (size.0 as f32 + 4. * style::line_pixels(scale)) / scale;
+    assert!((label.x + label.width / 2. - (298. + width + m::TIGHT) / 2.).abs() < 1.5);
+    assert!((label.y + label.height / 2. - 17.).abs() < 1.5);
+    w.close();
+}
+
+#[test]
 fn a_capture_replaces_the_drawing_before_the_preview_is_ready() {
     let _lint = olo_kit::lint::Lint::new();
     let w = olo_kit::open_window(olo_kit::WindowOptions::new("Preview", 360., 210.), |_| CaptureSession::empty());
@@ -100,13 +120,13 @@ fn a_capture_replaces_the_drawing_before_the_preview_is_ready() {
             s.room = (160., 90.);
             let key = (s.taken, (8, 4));
             assert_eq!(s.previews.want(key, None), Some(key));
-            assert!(s.image(cx).is_none());
+            assert!(s.image(key.1, cx).is_none());
             assert_eq!(s.preview_look(None), PreviewLook::Pending);
-            assert_eq!(s.caption(), "8 × 4 pixels");
+            assert_eq!(s.caption(), "8 × 4 px");
 
             let image = preview_of(&source.image, 8, 4).unwrap();
             s.message(CaptureMessage(Event::Preview(key, Some(image.clone()))), cx);
-            let (ready, shown) = s.image(cx).unwrap();
+            let (ready, shown) = s.image(key.1, cx).unwrap();
             assert_eq!(s.preview_look(Some(ready)), PreviewLook::Image(key));
             assert!(Arc::ptr_eq(&image, &shown));
             s.fail("Couldn’t take the screenshot.");
@@ -117,7 +137,7 @@ fn a_capture_replaces_the_drawing_before_the_preview_is_ready() {
             s.answer(s.serial, false, cx);
             assert_eq!(s.caption(), "Cancelled");
             assert!(!s.failed);
-            assert!(Arc::ptr_eq(&s.image(cx).unwrap().1, &image));
+            assert!(Arc::ptr_eq(&s.image(key.1, cx).unwrap().1, &image));
             assert!(Arc::ptr_eq(s.picture.as_ref().unwrap(), &source));
         })
         .unwrap();

@@ -36,7 +36,9 @@ REPLACEMENT = "Ferry timetable"
 ADD = ("Add one", "+1", "Add 1")
 LONG_SUM = "11+12+13+14+15+16+17+18+19+20+21+22+23+24+25+26"
 # The same 251 UTF-8 bytes fit with .png but exceed the limit with .webp.
-PNG_LIMIT = "Hafen" + "ä" * 123
+PNG_LIMIT = ("Hafentour Kiel, Förde und Kanaleinfahrt bei Sonnenaufgang, Fahrgastschiffe am Bahnhofskai, "
+             "Lotsenwechsel vor der Schleuse, Ostseefähren an der Hörn, Möwen über dem Wasser und die "
+             "ersten Segelboote auf dem Weg nach Laboe, 27. Dezember 2026, Bild 8")
 SHOT_NAMES = {
     "screenshot-path": ("draft/board", "PNG image", "Use a name without a leading dot or a slash."),
     "screenshot-empty": ("", "PNG image", "Enter a name for the screenshot."),
@@ -515,8 +517,11 @@ def form_gap_errors(nodes, content):
     # The kit reports the track and its optional arrow buttons separately.
     parts = [n for n in nodes if n["role"] == "ScrollBar"
              or (n["role"] == "Button" and n.get("name") in ("Scroll Up", "Scroll Down"))]
+    # A wheel stop can leave a few pixels of the preceding row in
+    # the tree. Check that row even when it is disabled.
+    minimum = {"CheckBox": 23, "TextInput": 23, "ComboBox": 23, "Label": 14}
     for n in nodes:
-        if n["role"] not in ("Slider", "TextInput", "ComboBox", "Label") or not visible(n, content):
+        if (n["role"] != "Slider" and n["role"] not in minimum) or not visible(n, content):
             continue
         # A slider needs the whole thumb row, even below a wrapped toolbar.
         if n["role"] == "Slider" and n["height"] < 19.5:
@@ -526,6 +531,11 @@ def form_gap_errors(nodes, content):
                 continue
             if n["x"] >= bar["x"] or n["y"] + n["height"] <= bar["y"] or n["y"] >= bar["y"] + bar["height"]:
                 continue
+            if n["height"] < minimum.get(n["role"], 0):
+                yield f"The form shows only {n['height']:.1f} points of {n.get('name') or n['role']}."
+                break
+            if n["role"] == "CheckBox":
+                break
             # TextControl reports its editable content, inset from the well.
             edge = n["x"] + n["width"] + (6 if n["role"] == "TextInput" else 0)
             if bar["x"] - edge < 5:
@@ -1808,7 +1818,7 @@ class Layouts(otalk["Session"]):
         with Image.open(path) as image:
             if image.format != "PNG":
                 raise RuntimeError("Save didn’t write a PNG.")
-            size = f"{image.width} × {image.height} pixels"
+            size = f"{image.width} × {image.height} px"
             image.verify()
         window, nodes = self.record("screenshot", "preview", mode, self.scale, True)
         click(control(nodes, "Button", self.text("New Screenshot")), window)
