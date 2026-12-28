@@ -3,6 +3,10 @@
 use crate::library::{PRELUDE, library};
 use std::fmt::Write;
 
+pub mod icons {
+    include!(concat!(env!("OUT_DIR"), "/icon_names.rs"));
+}
+
 pub struct Topic {
     pub name: &'static str,
     pub about: &'static str,
@@ -21,6 +25,7 @@ topics!(
     "basics" => "Packages, modules, functions and values",
     "layout" => "Automatic forms, actions, lists and panes",
     "views" => "Native controls and window events",
+    "icons" => "Icon names for standalone apps and the Olo desktop",
     "games" => "Playfields, sprites, controls and live changes",
     "data" => "Kinds, permissions, offers and lenses",
     "settings" => "Rules, settings and private data",
@@ -164,6 +169,17 @@ fn write_op(out: &mut String, op: &Operation) {
 pub fn topic(name: &str) -> Option<String> {
     if let Some(t) = TOPICS.iter().find(|t| t.name == name) {
         let mut out = t.written.to_string();
+        if name == "icons" {
+            for (heading, names) in [("Standalone and desktop", icons::STANDALONE), ("Additional desktop icons", icons::DESKTOP_EXTRA)] {
+                if names.is_empty() {
+                    continue;
+                }
+                let _ = writeln!(out, "\n## {heading}\n");
+                for row in names.chunks(4) {
+                    let _ = writeln!(out, "- `{}`", row.join("`, `"));
+                }
+            }
+        }
         if name == "types" {
             let _ = writeln!(out, "\n```otalk\n{}\n```", PRELUDE.trim());
         }

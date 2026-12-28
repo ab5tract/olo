@@ -266,7 +266,14 @@ impl Client {
         let mut code = "invalid_request";
         let result = (|| -> Result<Value> {
             match &req.operation {
-                Operation::Guide { topic } => return Ok(json!({"topic":topic,"text":crate::guide(topic)})),
+                Operation::Guide { topic } => {
+                    let mut guide = json!({"topic":topic,"text":crate::guide(topic)});
+                    if topic == "icons" {
+                        guide["standalone"] = json!(otalk_lang::guide::icons::STANDALONE);
+                        guide["desktop_extra"] = json!(otalk_lang::guide::icons::DESKTOP_EXTRA);
+                    }
+                    return Ok(guide);
+                }
                 Operation::Discover if app.is_empty() => return Ok(self.catalog.describe(inspect::list(&self.registry)?)),
                 Operation::Cancel { request } | Operation::Progress { request } => {
                     let active = self.activity.lock().unwrap();

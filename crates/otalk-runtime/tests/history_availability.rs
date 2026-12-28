@@ -146,3 +146,25 @@ fn fields_and_open_controls_keep_the_shortcut_even_if_the_app_has_no_step() {
     let mut r = Runtime::new(Arc::new(p)).unwrap();
     r.run_check(0).unwrap_or_else(|e| panic!("{} {}", e.say, e.at.of(&r.program().source)));
 }
+
+#[test]
+fn a_clatter_pad_lock_and_the_last_undo_change_both_commands() {
+    let mut app = window(include_str!("../../../data/otalk/apps/clatter/app.otalk"));
+    let check = |r: &mut Runtime, enabled: bool| {
+        let view = r.render(330., 207.).unwrap();
+        let button = view.walk().find(|node| node.key == "undo").unwrap();
+        assert_eq!(button.callbacks.contains_key("press"), enabled);
+        assert_eq!(shortcut(r, &view, "Ctrl+Z"), enabled.then_some("undo"));
+        view
+    };
+    let v = check(&mut app, false);
+    let id = v.walk().find(|n| n.key == "pattern").unwrap().callbacks["change"];
+    app.invoke(id, &[3.into(), 1.into(), true.into()]).unwrap();
+    for (enabled, button) in [(true, "lock"), (false, "unlock")] {
+        let v = check(&mut app, enabled);
+        app.invoke(v.walk().find(|n| n.key == button).unwrap().callbacks["press"], &[]).unwrap();
+    }
+    check(&mut app, true);
+    app.event("undo", &[]).unwrap();
+    check(&mut app, false);
+}

@@ -148,3 +148,33 @@ fn a_foundation_never_falls_through_to_scripted_history() {
         window.close();
     }
 }
+
+#[test]
+fn clatter_advertises_the_same_undo_in_edit_and_rhythm() {
+    let _lint = Lint::new();
+    let hub = sample(include_str!("../../../../data/otalk/apps/clatter/app.otalk"));
+    let w = &hub.windows[&1];
+    let check = |available| {
+        for command in ["undo", "otalk:undo"] {
+            assert_eq!(enabled(w, command), available, "{command}");
+            if !available {
+                assert!(!on(w, move |w, cx| w.command(command, cx)), "{command}");
+            }
+        }
+    };
+    check(false);
+    press(w, "otalk:clear");
+    wait(w);
+    check(true);
+    press(w, "otalk:lock");
+    wait(w);
+    check(false);
+    type_key(w, "ctrl-z");
+    press(w, "otalk:unlock");
+    wait(w);
+    check(true);
+    type_key(w, "ctrl-z");
+    check(false);
+    assert!(enabled(w, "otalk:play"));
+    w.close();
+}

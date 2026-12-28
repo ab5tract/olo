@@ -18,10 +18,12 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 SOURCE = ROOT / "data/otalk"
 HOST = ROOT / "apps/otalk"
+ICON_NAMES = Path("crates/otalk-lang/src/standalone_icons.rs")
 DONOR = re.compile(rb"(?i)\bply3\b|\bply[-_](?:draw|agent|store|lang|spec|share|run)\b|\.ply\b|/home/ben/")
 ROOTS = [HOST, SOURCE, *sorted((ROOT / "crates").glob("otalk-*"))]
 SHARED = ("hours", "billing", "notebook")
-DEMOS = ("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot", "pantry", "fieldbook", "sam")
+DEMOS = ("mixer", "departures", "quiz", "convert", "diskusage", "tracker", "activity", "calculator", "screenshot",
+         "pantry", "fieldbook", "sam", "clatter", "upkeep")
 
 
 def check(ok, message):
@@ -123,19 +125,19 @@ def read_asset(root, relative, *, optional=False):
 
 def icon_names():
     # The literal list also drives include_bytes! in the standalone host.
-    source = read_asset(ROOT, Path("apps/otalk/src/art.rs")).decode()
+    source = read_asset(ROOT, ICON_NAMES).decode()
     lists = re.findall(r"^icons!\(([^)]*)\);", source, re.MULTILINE)
     check(len(lists) == 1 and re.fullmatch(r'\s*(?:"[a-z0-9_-]+",\s*)+', lists[0]),
-          "Expected one list of icon names in apps/otalk/src/art.rs.")
+          f"Expected one list of icon names in {ICON_NAMES}.")
     names = re.findall(r'"([^"]+)"', lists[0])
-    check(names == sorted(set(names)), "Sort the icon names in art.rs and remove duplicates.")
+    check(names == sorted(set(names)), f"Sort the names in {ICON_NAMES} and remove duplicates.")
     return names
 
 
 def export_icons(stage, manifests):
     names = icon_names()
     missing = manifests.difference(names)
-    check(not missing, f"Add sample icons to apps/otalk/src/art.rs before packaging. Missing {sorted(missing)}.")
+    check(not missing, f"Add sample icons to {ICON_NAMES} before packaging. Missing {sorted(missing)}.")
 
     def copy(relative, *, optional=False):
         art = read_asset(ROOT, Path("data") / relative, optional=optional)

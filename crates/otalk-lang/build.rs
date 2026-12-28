@@ -1,7 +1,34 @@
-//! Generate dispatch keys from the same ordered rows the compiler reads.
-//! The generated file has no dependency on the kit, VM or an installed app.
+//! Generate dispatch keys from the compiler's tables and icon names
+//! from the standalone list and the desktop drawings.
 
 use std::{env, fmt::Write, fs, path::PathBuf};
+
+macro_rules! icons {
+    ($($name:literal),+ $(,)?) => {
+        const STANDALONE: &[&str] = &[$($name),+];
+    };
+}
+include!("src/standalone_icons.rs");
+
+fn icon_names() -> String {
+    // A copy of the language crate can build without the desktop artwork.
+    let directory = PathBuf::from("../../data/icons/svg");
+    let mut extra = Vec::new();
+    if directory.try_exists().unwrap() {
+        println!("cargo:rerun-if-changed={}", directory.display());
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file()
+                && let Some(name) = entry.file_name().to_str().and_then(|s| s.strip_suffix(".svg"))
+                && !STANDALONE.contains(&name)
+            {
+                extra.push(name.to_owned());
+            }
+        }
+        extra.sort_unstable();
+    }
+    format!("pub const STANDALONE: &[&str] = &{STANDALONE:?};\npub const DESKTOP_EXTRA: &[&str] = &{extra:?};\n")
+}
 
 fn variant(name: &str) -> String {
     let mut out = String::new();
@@ -30,5 +57,7 @@ fn main() {
         }
     }
     out.push_str(");\n");
-    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("bindings.rs"), out).unwrap();
+    let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(dir.join("bindings.rs"), out).unwrap();
+    fs::write(dir.join("icon_names.rs"), icon_names()).unwrap();
 }
