@@ -31,6 +31,12 @@ target when invoked. The app receives coarse host state, setup and
 navigation events. Credentials, terminal contents and raw connections
 stay outside the VM.
 
+`client.visibility.toggle` hides this client’s workspaces and tools
+together. Showing them again returns focus to the last window in use.
+If a confirmation needs an answer, the command leaves the windows alone.
+The Diagnostics window stays private. A Quick Terminal pinned to a screen
+edge has its own shortcut.
+
 ## Quick Terminal
 
 **Olo Rex Client ▸ Show or Hide Quick Terminal** opens the same tab
@@ -175,6 +181,8 @@ Undo history and runs on its own.
 | `groups` | Move a group of tabs and check the selected child, its original shell and the parent tab |
 | `child-exit` | Let a child finish normally while another session has focus. Check that clicking the group returns to its parent. |
 | `peers` | Two clients change focus and resize a shared tab. Check the visible grids and the minimized panes. |
+| `server-restart` | Cancel a local restart, retry and open a new shell in the same window after Rex reconnects. |
+| `server-restart-host` | Keep a second Studio tab selected on a saved host inside the test desktop. Restart only the managed local server. |
 | `hosts` | Reject a stale link, rename the saved host, cancel a connection, switch hosts, disconnect and reconnect |
 | `update-review` | Open both commands against a local build, cancel each confirmation and verify that the shell and offer are unchanged. |
 | `update-accept`, `update-install` | Confirm Install & Reload on separate private desktops. Check the three replaced programs, original tab and shell, app permissions and restart flag. |
@@ -192,7 +200,7 @@ Undo history and runs on its own.
 | `relay` | Drag from the second server into the open folder in another Rex window. Check both files and the child folder. |
 | `ssh` | Refuse a sign-in, select a private SSH agent, reconnect, disconnect and restore the saved choices. |
 | `sessions` | Duplicate labels, stale selections, boundaries, denied actions and the restored sidebar |
-| `windows` | Fullscreen transitions, opening and closing a second window, minimizing and restoring both workspaces |
+| `windows` | Check full screen and a second workspace. Hide both workspaces with Preferences, Shortcuts and Diagnostics open. Keep focus on a pending Close Tab question. |
 | `startup` | Background launch with no workspace, followed by an explicit window in the same process |
 | `terminal` | Copy Mode, prompt jumps, scroll distances and retained selection when Find shortens the grid |
 | `commands` | The keymap recorder, mode and prefix handling, raw terminal bytes and picker destinations |
@@ -234,6 +242,12 @@ the supervisor offers to replace them. Only `update-accept` and
 `update-install` click Install & Reload after checking the source and
 the confirmation window. The installer reads a local folder. Release
 QA still checks the jump from an earlier archive separately.
+
+The `server-restart` cases start a separate local server in the private
+desktop. The public `client.server.restart` command always targets this
+computer. For a managed SSH host, select that host and open **Host Tools**.
+Choose **Recovery**, then **Restart Rex Server**. Host Tools hides that
+button for explicit Unix sockets and HTTP addresses.
 
 ## Local automation
 
