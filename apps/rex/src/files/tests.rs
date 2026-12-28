@@ -71,6 +71,53 @@ fn directory_listings_use_the_original_pane_and_reject_a_late_answer() {
 }
 
 #[test]
+fn the_path_picker_can_retry_a_refused_or_truncated_folder_with_a_longer_prefix() {
+    async fn list(pane: &Pane, peer: &mut Requests, prefix: &str, payload: Value) -> Result<Directory, String> {
+        let query = pane.directory("/work".into(), prefix.into(), PathAction::Insert);
+        let response = async {
+            let (request, reply) = peer.recv().await.unwrap();
+            assert_eq!(request["method"], "com.superlogical.terminal.list_dir");
+            assert_eq!(request["payload"]["args"], json!({"path":"/work","prefix":prefix,"files":true}));
+            reply.send(payload).unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(query, response) }).await.unwrap().0
+    }
+
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (ctrl, mut peer) = hub.test_requests().await;
+        let key = install(&hub, ctrl);
+        let pane = hub.file_pane(&key).unwrap();
+        for (status, path, problem) in [
+            ("missing", "/work", "The folder no longer exists."),
+            ("not_dir", "/work", "Choose a folder."),
+            ("denied", "/work", "You don’t have permission to read that folder."),
+            ("unknown", "/work", "The host returned an invalid folder listing."),
+            ("ok", "relative", "The host returned an invalid folder listing."),
+        ] {
+            let reply = json!({"status":status,"path":path,"entries":[{"name":"Report"}]});
+            assert_eq!(list(&pane, &mut peer, "r", reply).await.err().unwrap(), problem);
+        }
+        let mut entries = (0..=2000).map(|n| json!({"name":format!("R{n}")})).collect::<Vec<_>>();
+        let reply = json!({"status":"ok","path":"/work","entries":entries});
+        assert_eq!(list(&pane, &mut peer, "r", reply).await.err().unwrap(), "The host returned too many entries. Narrow the name prefix.");
+        entries.pop();
+        let reply = json!({"status":"ok","path":"/work","entries":entries,"truncated":true});
+        let page = list(&pane, &mut peer, "r", reply).await.unwrap();
+        assert!(page.truncated && page.entries.len() == 2000);
+
+        let reply = json!({"status":"ok","path":"/work","entries":[
+            {"name":"Report","file":true},{"name":"R12"},{"name":"rep/link"}
+        ]});
+        let page = list(&pane, &mut peer, "rep", reply).await.unwrap();
+        assert!(!page.truncated);
+        assert_eq!(page.entries.len(), 1);
+        assert!(page.entries[0].file && page.entries[0].name == "Report");
+        assert!(peer.try_recv().is_err());
+    });
+}
+
+#[test]
 fn stop_is_specific_to_a_transfer_and_removing_a_pane_cancels_a_blocked_read() {
     let hub = RexHub::test_offline(|_| {});
     hub.rt.block_on(async {
@@ -129,6 +176,56 @@ fn revoking_either_grant_before_confirmation_prevents_the_download() {
             assert!(request.open().await.is_err());
         }
         assert!(peer.try_recv().is_err());
+    });
+}
+
+#[test]
+fn a_refused_upload_leaves_the_shell_empty_and_allows_an_explicit_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("First note");
+    let second = dir.path().join("Next note");
+    std::fs::write(&first, b"one").unwrap();
+    std::fs::write(&second, b"two").unwrap();
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (ctrl, mut peer) = hub.test_requests().await;
+        let key = install(&hub, ctrl);
+        let pane = hub.file_pane(&key).unwrap();
+        pane.block.lock().unwrap().input_ready = true;
+        for (files, status, reason) in [(vec![first.clone()], 403, "Uploads disabled"), (vec![first.clone(), second.clone()], 507, "No space for this file")] {
+            let count = files.len();
+            let upload = Box::pin(pane.insert_files(files));
+            let server = async {
+                let (request, reply) = peer.recv().await.unwrap();
+                assert_eq!(request["method"], "com.superlogical.terminal.process");
+                reply.send(json!({})).unwrap();
+                let (request, reply) = peer.recv().await.unwrap();
+                assert_eq!(request["method"], "com.superlogical.terminal.upload_begin");
+                let payload = &request["payload"];
+                assert_eq!(payload["session_id"], "S");
+                assert_eq!(payload["block_id"], "B");
+                let args = &payload["args"];
+                assert_eq!(args["name"], "First note");
+                assert_eq!(args["size"], 3);
+                if count == 1 {
+                    assert!(args.get("batch").is_none());
+                } else {
+                    assert_eq!(args["count"], 2);
+                    assert_eq!(args["index"], 0);
+                    assert!(args["batch"].is_string());
+                }
+                assert!(pane.block.lock().unwrap().upload_progress.is_some());
+                reply.send(json!({"$test_rpc_error":{"code":"refused","status":status,"message":reason}})).unwrap();
+            };
+            let (result, _) = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(upload, server) }).await.unwrap();
+            let error = result.unwrap_err();
+            assert!(error.contains(reason) && error.contains(&status.to_string()), "{error}");
+            assert!(peer.try_recv().is_err());
+            let block = pane.block.lock().unwrap();
+            assert!(block.file_stop.is_none() && block.upload_progress.is_none());
+        }
+        assert_eq!(std::fs::read(first).unwrap(), b"one");
+        assert_eq!(std::fs::read(second).unwrap(), b"two");
     });
 }
 
@@ -297,7 +394,9 @@ fn an_internal_drag_needs_the_compositor_copy_and_the_same_live_panes() {
                 let peer = async {
                     match case {
                         "cancelled" => drop(copy),
-                        "expired" => { let _ = copy.send(()); }
+                        "expired" => {
+                            let _ = copy.send(());
+                        }
                         "target changed" => {
                             let (other, _later) = hub.test_requests_at(Some(75)).await;
                             hub.state.lock().unwrap().hosts.get_mut("target").unwrap().control = Some(other);

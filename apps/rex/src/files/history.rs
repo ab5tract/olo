@@ -160,6 +160,32 @@ mod tests {
     }
 
     #[test]
+    fn revisiting_a_path_at_capacity_preserves_other_accounts_until_a_new_visit() {
+        let a = Scope { host: "work".into(), machine: "one".into(), account: "ann".into() };
+        let b = Scope { account: "bob".into(), ..a.clone() };
+        let mut rows = Vec::new();
+        for n in 0..MAX_HISTORY {
+            let scope = if n % 2 == 0 { &a } else { &b };
+            update(&mut rows, scope, Edit::Remember(format!("/reports/{n}"), false), 10);
+        }
+        assert_eq!(rows.len(), 128);
+        update(&mut rows, &a, Edit::Remember("/reports/0".into(), true), 11);
+        assert_eq!(rows.len(), MAX_HISTORY);
+        assert!(rows[0].scope == a && rows[0].file && rows[0].path == "/reports/0");
+        assert_eq!(rows.last().unwrap().path, "/reports/1");
+
+        let bytes = serde_json::to_vec(&rows).unwrap();
+        let saved: Vec<Saved> = serde_json::from_slice(&bytes).unwrap();
+        let mut rows: Vec<_> = saved.into_iter().filter_map(|row| row.visit(12)).collect();
+        update(&mut rows, &b, Edit::Remember("/reports/0".into(), false), 12);
+        assert_eq!(rows.len(), MAX_HISTORY);
+        assert!(rows[0].scope == b && !rows[0].file && rows[0].path == "/reports/0");
+        assert!(rows[1].scope == a && rows[1].file && rows[1].path == "/reports/0");
+        assert!(rows.iter().all(|row| row.path != "/reports/1"));
+        assert_eq!(rows.last().unwrap().path, "/reports/2");
+    }
+
+    #[test]
     fn a_missing_account_cannot_record_or_read_paths_in_a_private_profile() {
         use crate::hub::RexHub;
         use crate::settings::otalk;

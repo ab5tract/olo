@@ -41,6 +41,16 @@ impl Stamp {
 }
 
 impl CacheEntry {
+    fn remember(self, cache: &mut HashMap<CacheKey, Self>, key: CacheKey) {
+        if cache.len() >= RECORDS
+            && !cache.contains_key(&key)
+            && let Some(old) = cache.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone())
+        {
+            cache.remove(&old);
+        }
+        cache.insert(key, self);
+    }
+
     async fn valid(&self) -> bool {
         self.validate(false).await
     }
@@ -210,13 +220,7 @@ impl Pane {
         }
         if let Some(version) = resp.version.filter(|v| !v.is_empty() && v.len() <= 4096) {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            let cache = &mut st.quick_look_cache;
-            if cache.len() >= RECORDS
-                && let Some(old) = cache.iter().min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone())
-            {
-                cache.remove(&old);
-            }
-            cache.insert(key, CacheEntry { version, stamp, local: local.clone(), used: Instant::now() });
+            CacheEntry { version, stamp, local: local.clone(), used: Instant::now() }.remember(&mut st.quick_look_cache, key);
         } else {
             self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).quick_look_cache.remove(&key);
         }
@@ -319,6 +323,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn refreshing_one_of_256_previews_keeps_the_others_until_a_new_file_arrives() {
+        let start = Instant::now();
+        let key = |i| CacheKey { endpoint: "work".into(), instance: 1, server: "server".into(), host: "machine".into(), account: Some("ann".into()), path: format!("/work/{i}") };
+        let preview = |n: usize| CacheEntry {
+            version: format!("v{n}"),
+            local: PathBuf::from(format!("copy-{n}")),
+            stamp: Stamp { dev: 1, ino: n as u64, size: 10, change: (0, 0) },
+            used: start + Duration::from_millis(n as u64),
+        };
+        let mut cache = HashMap::new();
+        for n in 0..256 {
+            preview(n).remember(&mut cache, key(n));
+        }
+        preview(256).remember(&mut cache, key(1));
+        assert_eq!(cache.len(), 256);
+        assert_eq!(cache[&key(1)].version, "v256");
+        assert!(cache.contains_key(&key(0)));
+        preview(257).remember(&mut cache, key(256));
+        assert_eq!(cache.len(), 256);
+        assert!(!cache.contains_key(&key(0)));
+        assert_eq!(cache[&key(256)].version, "v257");
+        preview(258).remember(&mut cache, key(257));
+        assert!(!cache.contains_key(&key(2)));
+        assert_eq!(cache[&key(1)].version, "v256");
+    }
+
+    #[test]
     fn a_not_modified_reply_requires_the_exact_cached_file_on_this_host() {
         let dir = tempfile::tempdir().unwrap();
         let view = crate::files_sock::create_private_stage_dir(dir.path(), "view-").unwrap();
@@ -389,6 +420,66 @@ mod tests {
             let (result, _) = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(forwarded.download(path), answer) }).await.unwrap();
             assert_eq!(result.unwrap_err(), INVALID);
         });
+    }
+
+    #[test]
+    fn a_fresh_preview_process_keeps_recent_hits_and_in_place_edits() {
+        use std::fs;
+        let name = "hub::files::preview::tests::a_fresh_preview_process_keeps_recent_hits_and_in_place_edits";
+        let mut private = None;
+        for phase in ["prepare", "restart"] {
+            if olo_kit::lint::own_program_with(name, |cmd| {
+                let root = private.get_or_insert_with(|| crate::test_dir::new("rex-previews-"));
+                cmd.env_clear().env("OLO_REX_PREVIEW_TEST", phase);
+                if let Some(value) = std::env::var_os("LD_LIBRARY_PATH") {
+                    cmd.env("LD_LIBRARY_PATH", value);
+                }
+                for key in ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME"] {
+                    cmd.env(key, root.path());
+                }
+            })
+            .is_some()
+            {
+                continue;
+            }
+            let root = PathBuf::from(std::env::var_os("HOME").unwrap());
+            assert_eq!(root, root.canonicalize().unwrap());
+            assert!(root.file_name().unwrap().to_string_lossy().starts_with("rex-previews-"));
+            assert_eq!(olo_xdg::cache_dir(), root.join("olo"));
+            let cache = root.join("olo/rex-quicklook");
+            if std::env::var("OLO_REX_PREVIEW_TEST").unwrap() == "prepare" {
+                let old = SystemTime::now() - KEEP - Duration::from_secs(60);
+                let mut files = Vec::new();
+                for name in ["Unused", "Notes", "Read again"] {
+                    let mut stage = Stage::preview().unwrap();
+                    let path = stage.0.join(name);
+                    fs::write(&path, b"Original").unwrap();
+                    files.push(path);
+                    stage.0.clear();
+                }
+                for path in &files {
+                    fs::File::open(path).unwrap().set_modified(old).unwrap();
+                    fs::File::open(path.parent().unwrap()).unwrap().set_modified(old).unwrap();
+                }
+                fs::write(&files[1], b"Edited here").unwrap();
+                let stamp = Stamp::of(&files[2].metadata().unwrap()).unwrap();
+                let hit = CacheEntry { version: "v1".into(), local: files[2].clone(), stamp, used: Instant::now() };
+                assert!(RexHub::test_offline(|_| {}).rt.block_on(hit.validate(true)));
+            } else {
+                assert_eq!(cache.read_dir().unwrap().count(), 3);
+                drop(Stage::preview().unwrap());
+                let mut remaining = Vec::new();
+                for folder in cache.read_dir().unwrap() {
+                    let mut entries = folder.unwrap().path().read_dir().unwrap();
+                    let entry = entries.next().unwrap().unwrap();
+                    remaining.push((entry.file_name().into_string().unwrap(), fs::read(entry.path()).unwrap()));
+                    assert!(entries.next().is_none());
+                }
+                remaining.sort();
+                assert_eq!(remaining, [("Notes".to_owned(), b"Edited here".to_vec()), ("Read again".to_owned(), b"Original".to_vec())]);
+            }
+            return;
+        }
     }
 
     #[tokio::test]

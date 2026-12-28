@@ -41,6 +41,9 @@ fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Re
             assert!(log.contains(&format!("Checked the folder transfer boundary at API {revision}.")));
             println!("Checked the folder transfer boundary at API {revision}.");
         }
+        if log.contains("Checked Quick Look at capacity") {
+            println!("Checked Quick Look at capacity on a versioned private peer.");
+        }
         if log.contains("Checked interrupted data streams and a fresh drop") {
             println!("Checked interrupted data streams and a fresh drop between private Rex browsers");
         }
@@ -150,6 +153,22 @@ async fn transfers(hub: &RexHub, root: &Path, binary: PathBuf) -> scratch::Resul
     assert_eq!(downloaded.file_name(), remote.file_name());
     assert_eq!(downloaded.symlink_metadata()?.mode() & 0o077, 0);
     assert_eq!(fs::read(&downloaded)?, payload);
+    // Fill the index without opening a viewer or downloading 255 extra files.
+    // Earlier servers can return bytes without a reusable version.
+    let original = pane.cache_key(path);
+    let extra = {
+        let mut state = hub.state.lock().unwrap();
+        let index = &mut state.quick_look_cache;
+        index.get(&original).cloned().map(|record| {
+            assert_eq!(index.len(), 1);
+            for n in 1..RECORDS {
+                let key = CacheKey { path: format!("/other/{n}"), ..original.clone() };
+                index.insert(key, CacheEntry { used: record.used - Duration::from_secs(n as u64), ..record.clone() });
+            }
+            assert_eq!(index.len(), RECORDS);
+            CacheKey { path: format!("/other/{}", RECORDS - 1), ..original.clone() }
+        })
+    };
     // A locally edited preview must survive opening the same remote name again.
     let old = SystemTime::now() - KEEP - Duration::from_secs(60);
     let expired = crate::files_sock::create_private_stage_dir(&cache, "view-")?;
@@ -165,7 +184,29 @@ async fn transfers(hub: &RexHub, root: &Path, binary: PathBuf) -> scratch::Resul
     assert!(!expired.try_exists()?, "the unused preview should expire");
     assert!(downloaded.try_exists()?, "a recent local edit disappeared");
     assert_eq!(fs::read(downloaded)?, b"Edited locally");
-    assert_eq!(fs::read(next)?, payload);
+    assert_eq!(fs::read(&next)?, payload);
+    if let Some(oldest) = extra {
+        {
+            let state = hub.state.lock().unwrap();
+            let index = &state.quick_look_cache;
+            assert_eq!(index[&original].local, next);
+            assert_eq!(index.len(), RECORDS, "refreshing an existing preview evicted an unrelated file");
+            assert!(index.contains_key(&oldest));
+        }
+        let other = server.dir.join("home/Later.bin");
+        fs::write(&other, b"Later")?;
+        let other = other.to_str().unwrap();
+        let file = Box::pin(pane.transfer(pane.download(other))).await?;
+        assert_eq!(fs::read(&file)?, b"Later");
+        let other = pane.cache_key(other);
+        let state = hub.state.lock().unwrap();
+        let index = &state.quick_look_cache;
+        assert_eq!(index[&other].local, file);
+        assert_eq!(index[&original].local, next);
+        assert_eq!(index.len(), RECORDS);
+        assert!(!index.contains_key(&oldest));
+        println!("Checked Quick Look at capacity.");
+    }
     assert!(pane.block.lock().unwrap().upload_progress.is_none());
     pane.input_program().await?;
     let revision = ctrl.api_revision();
