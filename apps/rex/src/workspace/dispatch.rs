@@ -195,10 +195,13 @@ impl Request {
             return Ok(value);
         }
         if let Edit::Close(plan) = &self.edit {
-            if plan.scope == workspace::Close::Session && plan.tabs.is_empty() {
-                let blocks = ctrl.session_list_blocks(sid).await.map_err(|e| format!("Couldn’t verify the empty session. {e}"))?;
-                if !blocks.payload.blocks.is_empty() {
-                    return Err("The session still has a program or a connection. Rex kept it open.".into());
+            if plan.scope == workspace::Close::Session {
+                // Destroy also ends detached programs and forwards, which
+                // session.view leaves out of the confirmation.
+                let listed = ctrl.session_list_blocks(sid).await.map_err(|e| format!("Couldn’t check the session’s programs. {e}"))?.payload.blocks;
+                let mut expected: std::collections::HashSet<&str> = plan.panes.iter().map(String::as_str).collect();
+                if expected.len() != plan.panes.len() || listed.len() != expected.len() || !listed.iter().all(|b| b.block_id.as_deref().is_some_and(|id| !id.is_empty() && expected.remove(id))) {
+                    return Err("The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.".into());
                 }
             }
             let current = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
@@ -896,6 +899,68 @@ mod presentation_tests {
             assert_eq!(claim["payload"]["mode"], "request");
             reply.send(json!({})).unwrap();
         });
+    }
+
+    #[test]
+    fn closing_a_populated_session_excludes_detached_or_replaced_programs() {
+        use workspace::{Close, Closing};
+        let hub = RexHub::test_offline(|_| {});
+        for trigger in [Close::Session, Close::Tab] {
+            for (listed, allowed) in [
+                (json!([{"block_id":"a"},{"block_id":"b"},{"block_id":"forward","placement":"detached"}]), false),
+                (json!([{"block_id":"a"},{"block_id":"other"}]), false),
+                (json!([{"block_id":"a"},{"block_id":"a"}]), false),
+                (json!([{"block_id":"b"},{"block_id":"a"}]), true),
+            ] {
+                hub.rt.block_on(async {
+                    let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                    let view: SessionView = serde_json::from_value(json!({"session_id":"s","revision":7,"active_window_id":"t","windows":[
+                        {"window_id":"t","focused_block_id":"a","layers":[{"layer_id":"grid","kind":"tiled","blocks":[{"block_id":"a"},{"block_id":"b"}]}]}
+                    ]}))
+                    .unwrap();
+                    let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), view.clone())]));
+                    let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+                    host.control = Some(ctrl.clone());
+                    host.window_tx = Some(tx);
+                    hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+                    let plan = Closing::capture(&view, trigger, true).unwrap();
+                    assert_eq!(plan.scope, Close::Session);
+                    let answer = hub.workspace_edit("lab", &view, Edit::Close(plan), None);
+                    let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+                    let endpoint = RexEndpoint::Unix(PathBuf::new());
+                    let mut destroyed = false;
+                    tokio::time::timeout(Duration::from_secs(3), async {
+                        let worker = job.run(&hub.inner, "lab", &ctrl, &endpoint);
+                        tokio::pin!(worker);
+                        loop {
+                            tokio::select! {
+                                _ = &mut worker => break,
+                                request = wire.recv() => {
+                                    let (call, reply) = request.unwrap();
+                                    assert_eq!(call["payload"]["session_id"], "s");
+                                    let payload = match call["method"].as_str().unwrap() {
+                                        "session.list_blocks" => json!({"blocks":listed}),
+                                        "session.view" => json!(view),
+                                        "session.destroy" => {
+                                            assert_eq!(call["payload"]["undoable"], true);
+                                            destroyed = true;
+                                            json!({})
+                                        }
+                                        _ => panic!("Unexpected request during close"),
+                                    };
+                                    reply.send(payload).unwrap();
+                                }
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    assert_eq!(destroyed, allowed, "The worker must not close unlisted blocks");
+                    assert_eq!(answer.await.is_ok(), allowed);
+                    assert!(wire.try_recv().is_err());
+                });
+            }
+        }
     }
 
     #[test]
