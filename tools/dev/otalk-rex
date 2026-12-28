@@ -24,6 +24,9 @@ Only update-accept and update-install confirm Install & Reload, each in
 its own disposable copy on this private desktop. These use the same binaries
 as update-review. They replace the client, session and window server.
 Use --client-case host-reminders for Activity grouping and a saved host reconnect.
+Use --client-case server-restart alone to cancel and retry a restart on a
+private local server. The second request ends the fixture shell and checks
+the same client can open a new one after reconnecting.
 Use --client-case cross-host alone for session choices and shell defaults
 with two servers that have the same display name.
 Run --client-case ssh alone to check rejection and a custom SSH agent.
@@ -4692,6 +4695,10 @@ def workspace(args):
                                      sessions=sessions, view=view, rpc=rpc)
             check(not session.failures, f"Review the Quick Terminal layouts in {session.failures}.")
             return
+        if args.client_case == ["server-restart"]:
+            case = runpy.run_path(str(Path(__file__).with_name("otalk-rex-restart")))
+            case["exercise"](session, title, sample, invoke, intent, check=check, wait_for=wait_for, save_report=save_report, other=rpc)
+            return
         session.launch("open", "rex")
         active = session.front(title)
         check(Path(f"/proc/{active['pid']}/exe").samefile(session.client_binary), "Expected an OTalk workspace.")
@@ -4912,6 +4919,7 @@ STANDALONE = {
     "migration": ("migration",),
     "migration-agent": ("migration",), "migration-copy": ("migration",),
     "update-accept": ("update",), "update-install": ("update",),
+    "server-restart": ("restart",),
     "update-review": ("update",),
     "quick-reload": ("quick-reload",),
     "quick-remote": ("hosts", "quick-remote"),
