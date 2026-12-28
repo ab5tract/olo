@@ -213,6 +213,52 @@ Run `bin/otalk guide layout` for working examples of the controls these
 apps use. A new version of the pilot leaves the installed source in
 existing profiles alone. Use a fresh profile to see the new layouts.
 
+## Try Olo Rex Client in OTalk
+
+Enable OTalk in Preferences first. In the pilot directory, choose an
+unused profile and start the bundled app once.
+
+```sh
+profile="$HOME/.local/share/olo/otalk-demo-rex"
+bin/otalk --profile "$profile" demo rex
+```
+
+The name `demo` refers to how OTalk creates the profile. This client
+can connect to a real Rex server. A shell you open can change your files,
+and another client on the same server can see your sessions. For a
+disposable desktop and server, use the [private test](rex/README.md#what-the-checks-cover).
+
+Keep the profile. Use these commands on subsequent launches.
+
+```sh
+bin/otalk --profile "$profile" open rex
+bin/otalk --profile "$profile" open rex "$HOME"
+bin/otalk --profile "$profile" open rex --quick-terminal
+```
+
+**Get Started** walks through appearance, agent integration, importing
+settings and pairing. You can close it on any page. **View ▸ Focus**
+leaves the current terminal in place and hides the panels. **View ▸
+Show Sidebar** returns to the previous list. Tabs and Status have their
+own check marks.
+
+Use **View ▸ Host Tools** to find actions for the selected host. A
+disconnected server still offers recovery options. Switching pages
+doesn’t start a connection or grant access. In **Commands and Shortcuts**,
+choose **My Changes** to review the bindings you saved.
+
+Each profile keeps its terminal preferences under `rex/terminal`.
+Search Preferences by label or exact setting ID. Use the scope menu to
+reset a setting, its group or every setting. Revert returns to the
+values you had when you opened the panel. Server access and permissions
+still belong to the host. Review them before sharing a session.
+
+To change how the workspace opens, right-click the title tab and choose
+**Change App**. Try “Put Activity before Sessions, and keep Sessions
+selected when I open a new window.” The change lives in a personal
+layer. The host keeps control of terminal input and permission prompts.
+The separate native Olo Rex Client remains available.
+
 ## Update an older sample profile
 
 To keep an r9 profile, close its windows and copy the whole profile

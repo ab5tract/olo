@@ -46456,6 +46456,35 @@ dark, each section.
 
 ## Olo Rex Client (apps/rex, crates/rex, crates/rex-vt)
 
+**Experimental OTalk client.** [Launch it in a fresh OTalk profile](otalk/PILOT.md#try-olo-rex-client-in-otalk)
+or [exercise it against an isolated server](otalk/rex/README.md).
+Keep `olo-rex` available. The OTalk client composes its menus, shortcuts,
+navigation, tab strip, pane actions, status line, settings and host tools
+in `data/otalk/apps/rex`. Follow the controls from `app.otalk` into the
+other eight modules. The host binds their evaluated descriptions to
+the active window in `crates/otalk-kit/src/controls/workspace.rs`.
+Keep the live terminal, credentials, permission checks and command
+targets on the provider side. UI callbacks get the selected mode and
+available operations. They cannot read the shell or type into it.
+
+The app registers a command only where the connection supports its
+provider. Check the live action table and keymap together. The fixture
+compares a private client with the Mac reference. `tools/dev/rex-check
+--strict -j 3 --jobs 2` runs the protocol, transport and recovery suites.
+`-j` limits compiler jobs. `--jobs` limits concurrent test processes.
+For a pinned build, set `OLO_REX_TEST_BIN` to the absolute program path
+and keep its network plugins beside it. Set `OLO_REX_LINK_BIN` to the
+matching Olo helper built with QUIC and screens. Never point the
+fixture at a running desktop or an account.
+
+**App icons in Deskbar.** A native app can publish
+`olo_deskbar_item::DeskbarItem` on the desktop bus. Its activation
+callback posts to the application looper. Keep the handle as long as
+the application wants the item. Deskbar uses the bus owner's process
+ID to match the app's windows. It retains the running list entry when
+a tray-only icon cannot be shown. No preference file or process scan
+is needed for the icon to change.
+
 **Its name, wherever a person reads it, is "Olo Rex Client"** (Ben,
 2026-12-01: "rename the user visible name of \"Rex\" app everywhere to be
 \"Olo Rex Client\" because we don't want people to think we're saying
@@ -46480,7 +46509,7 @@ it, not what a person reads.
 
 
 Native Olo desktop client (`olo-rex`, `app_id: "olo.rex"`) for local and
-remote Rex workspaces (Rex API rev 19), alongside Terminal.
+remote Rex workspaces, alongside Terminal.
 
 - **`crates/rex-vt` (`olo-rex-vt`)** wraps the vendored MIT static
   `libghostty-vt.a` (`vendor/ghostty-vt`, rebuilt with
@@ -46495,8 +46524,8 @@ remote Rex workspaces (Rex API rev 19), alongside Terminal.
   whole pages, so it is about that many lines, and fewer than a
   terminal holds removes the oldest at once. A snapshot carries its
   terminal's limits, so a client that decodes one keeps the sender's.
-- **`crates/rex` (`olo-rex-client` + `olo-rex-glance`)** speaks Rex API
-  rev 19 (`rex.control.v1`, `rex.data.terminal.v1`, `rex.data.bytes.v1`,
+- **`crates/rex` (`olo-rex-client` + `olo-rex-glance`)** negotiates up
+  to API 75 on each connection (`rex.control.v1`, `rex.data.terminal.v1`, `rex.data.bytes.v1`,
   `rex.data.tcp.v1`) over local Unix sockets, HTTP/HTTPS/Tailscale, and
   native in-process Rust SSH (`russh` + `ssh2-config` + Olo Passwords
   `SSH_AUTH_SOCK` + native askpass sheets + `direct-streamlocal@openssh.com`
