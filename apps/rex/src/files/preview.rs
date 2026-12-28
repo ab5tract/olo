@@ -13,6 +13,7 @@ pub(crate) struct CacheKey {
     instance: u64,
     server: String,
     host: String,
+    account: Option<String>,
     path: String,
 }
 
@@ -41,7 +42,30 @@ impl Stamp {
 
 impl CacheEntry {
     async fn valid(&self) -> bool {
-        self.used.elapsed() < KEEP && tokio::fs::symlink_metadata(&self.local).await.is_ok_and(|m| Stamp::of(&m) == Some(self.stamp))
+        self.validate(false).await
+    }
+
+    async fn validate(&self, reuse: bool) -> bool {
+        if self.used.elapsed() >= KEEP {
+            return false;
+        }
+        let (path, stamp) = (self.local.clone(), self.stamp);
+        tokio::task::spawn_blocking(move || {
+            if !std::fs::symlink_metadata(&path).is_ok_and(|m| Stamp::of(&m) == Some(stamp)) {
+                return false;
+            }
+            // The cache sweep uses the folder's date even after Rex restarts.
+            // Refresh it on a confirmed hit without changing the document.
+            if reuse && let Some(dir) = path.parent().filter(|dir| view_folder(dir)) {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                if let Ok(f) = std::fs::File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir) {
+                    let _ = f.set_modified(SystemTime::now());
+                }
+            }
+            true
+        })
+        .await
+        .unwrap_or(false)
     }
 }
 
@@ -61,16 +85,26 @@ impl Drop for Stage {
     }
 }
 
+fn view_folder(path: &Path) -> bool {
+    path.file_name().and_then(|name| name.to_str()).and_then(|s| s.strip_prefix("view-")).is_some_and(|id| Uuid::parse_str(id).is_ok())
+}
+
+fn expired(metadata: &Metadata) -> bool {
+    metadata.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > KEEP)
+}
+
 impl Stage {
     pub(super) fn preview() -> std::io::Result<Self> {
         let dir = olo_xdg::cache_dir().join("rex-quicklook");
         crate::files_sock::ensure_private_dir_sync(&dir)?;
         for entry in std::fs::read_dir(&dir)?.flatten() {
-            if entry.file_name().to_str().is_some_and(|s| s.strip_prefix("view-").is_some_and(|id| Uuid::parse_str(id).is_ok()))
-                && entry.file_type().is_ok_and(|t| t.is_dir())
-                && entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > KEEP)
+            let path = entry.path();
+            if view_folder(&path)
+                && entry.metadata().is_ok_and(|m| m.is_dir() && expired(&m))
+                // An in-place save changes only the document's date.
+                && path.read_dir().is_ok_and(|mut files| files.all(|f| f.and_then(|e| e.metadata()).is_ok_and(|m| m.is_file() && expired(&m))))
             {
-                let _ = std::fs::remove_dir_all(entry.path());
+                let _ = std::fs::remove_dir_all(path);
             }
         }
         crate::files_sock::create_private_stage_dir(&dir, "view-").map(Self)
@@ -99,13 +133,24 @@ pub(super) fn resolve(path: &str, pwd: &str, home: Option<&str>) -> Result<Strin
 
 impl Pane {
     fn cache_key(&self, path: &str) -> CacheKey {
-        CacheKey { endpoint: self.key.host_key.clone(), instance: self.instance, server: self.server.clone(), host: self.info.host_id.clone(), path: path.into() }
+        let auth = self.ctrl.capabilities();
+        CacheKey {
+            endpoint: self.key.host_key.clone(),
+            instance: self.instance,
+            server: self.server.clone(),
+            host: if self.info.host_id.is_empty() { auth.host_id().unwrap_or_default() } else { self.info.host_id.clone() },
+            account: auth.account(),
+            path: path.into(),
+        }
     }
 
     async fn download(&self, path: &str) -> Result<PathBuf, String> {
         self.shell_method("download_begin")?;
         let key = self.cache_key(path);
-        let mut cached = self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).quick_look_cache.get(&key).cloned();
+        // A forwarded host name can point to a different machine later.
+        // Only its host ID identifies the machine and account behind the relay.
+        let cacheable = self.on_server || !self.info.host_id.is_empty();
+        let mut cached = if cacheable { self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).quick_look_cache.get(&key).cloned() } else { None };
         if let Some(e) = &cached
             && !e.valid().await
         {
@@ -120,7 +165,7 @@ impl Pane {
         }
         if resp.not_modified {
             let e = cached.ok_or(INVALID)?;
-            if resp.ticket.is_some() || resp.version.as_ref().is_some_and(|v| v != &e.version) || !e.valid().await {
+            if resp.ticket.is_some() || resp.version.as_ref().is_some_and(|v| v != &e.version) || !e.validate(true).await {
                 return Err(INVALID.into());
             }
             self.check()?;
@@ -159,6 +204,10 @@ impl Pane {
         file.flush().await.map_err(message)?;
         let stamp = Stamp::of(&file.metadata().await.map_err(message)?).filter(|s| s.size == got).ok_or(INVALID)?;
         self.check()?;
+        if !cacheable {
+            stage.0.clear();
+            return Ok(local);
+        }
         if let Some(version) = resp.version.filter(|v| !v.is_empty() && v.len() <= 4096) {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             let cache = &mut st.quick_look_cache;
@@ -272,8 +321,11 @@ mod tests {
     #[test]
     fn a_not_modified_reply_requires_the_exact_cached_file_on_this_host() {
         let dir = tempfile::tempdir().unwrap();
-        let original = dir.path().join("meeting notes.txt");
+        let view = crate::files_sock::create_private_stage_dir(dir.path(), "view-").unwrap();
+        let original = view.join("meeting notes.txt");
         std::fs::write(&original, b"today").unwrap();
+        let age = SystemTime::now() - KEEP - Duration::from_secs(60);
+        std::fs::File::open(&view).unwrap().set_modified(age).unwrap();
         let stamp = Stamp::of(&std::fs::metadata(&original).unwrap()).unwrap();
         let hub = RexHub::test_offline(|_| {});
         hub.rt.block_on(async {
@@ -300,8 +352,42 @@ mod tests {
                     assert_eq!(outcome.unwrap_err(), INVALID);
                 } else {
                     assert_eq!(outcome.unwrap(), original);
+                    assert!(view.metadata().unwrap().modified().unwrap().elapsed().unwrap() < KEEP);
                 }
             }
+        });
+    }
+
+    #[test]
+    fn a_forwarded_pane_without_a_machine_id_never_borrows_the_relays_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("notes");
+        std::fs::write(&local, b"local").unwrap();
+        let stamp = Stamp::of(&std::fs::metadata(&local).unwrap()).unwrap();
+        let hub = RexHub::test_offline(|_| {});
+        hub.rt.block_on(async {
+            let (ctrl, mut peer) = hub.test_requests().await;
+            let key = super::super::tests::install(&hub, ctrl);
+            let direct = hub.file_pane(&key).unwrap();
+            let path = "/work/notes";
+            let entry = CacheEntry { version: "relay".into(), local, stamp, used: Instant::now() };
+            {
+                let mut st = hub.state.lock().unwrap();
+                st.quick_look_cache.insert(direct.cache_key(path), entry);
+                let host = st.hosts.get_mut("work").unwrap();
+                host.sessions.get_mut("S").unwrap().windows[0].layers[0].blocks[0].host = Some("Studio".into());
+            }
+            let forwarded = hub.file_pane(&key).unwrap();
+            assert!(!forwarded.on_server && forwarded.info.host_id.is_empty());
+            let answer = async {
+                let (req, reply) = peer.recv().await.unwrap();
+                assert_eq!(req["method"], "com.superlogical.terminal.download_begin");
+                assert_eq!(req["payload"]["args"]["path"], path);
+                assert!(req["payload"]["args"].get("if_none_match").is_none());
+                reply.send(json!({"path":path,"name":"notes","size":5,"not_modified":true,"version":"relay"})).unwrap();
+            };
+            let (result, _) = tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(forwarded.download(path), answer) }).await.unwrap();
+            assert_eq!(result.unwrap_err(), INVALID);
         });
     }
 

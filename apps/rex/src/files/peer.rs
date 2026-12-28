@@ -143,9 +143,19 @@ async fn transfers(hub: &RexHub, root: &Path, binary: PathBuf) -> scratch::Resul
     assert_eq!(downloaded.symlink_metadata()?.mode() & 0o077, 0);
     assert_eq!(fs::read(&downloaded)?, payload);
     // A locally edited preview must survive opening the same remote name again.
+    let old = SystemTime::now() - KEEP - Duration::from_secs(60);
+    let expired = crate::files_sock::create_private_stage_dir(&cache, "view-")?;
+    let unused = expired.join("Unused");
+    fs::write(&unused, b"Old preview")?;
+    fs::File::open(&unused)?.set_modified(old)?;
+    fs::File::open(&expired)?.set_modified(old)?;
+    fs::File::open(downloaded.parent().unwrap())?.set_modified(old)?;
+    // Editing the same inode refreshes the file but leaves its folder old.
     fs::write(&downloaded, b"Edited locally")?;
     let next = pane.transfer(pane.download(path)).await?;
     assert_ne!(next, downloaded);
+    assert!(!expired.try_exists()?, "the unused preview should expire");
+    assert!(downloaded.try_exists()?, "a recent local edit disappeared");
     assert_eq!(fs::read(downloaded)?, b"Edited locally");
     assert_eq!(fs::read(next)?, payload);
     assert!(pane.block.lock().unwrap().upload_progress.is_none());

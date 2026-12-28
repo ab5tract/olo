@@ -3410,7 +3410,7 @@ impl RexWindow {
             let (columns, rows) = g.terminal.size();
             let home = if local { crate::hub::local_home() } else { None };
             let home = g.process.as_ref().and_then(|p| p.home.clone()).or(home);
-            let folder = crate::hub::folder_said(&g.pwd, home.as_deref());
+            let folder = crate::hub::folder_said(g.folder_label(), home.as_deref());
             let size = olo_kit::tr!("{} × {}", columns, rows).to_string();
             return status.text(&far, &folder, &size);
         }

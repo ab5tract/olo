@@ -9,6 +9,7 @@ pub(super) struct Metadata {
     title_owner: Option<ProcessOwner>,
     pwd_seq: u64,
     pwd_owner: Option<ProcessOwner>,
+    folder_label: Option<String>,
     modes: Option<RpcResult<TerminalModes>>,
     input_seq: u64,
     process_generation: Option<u64>,
@@ -44,7 +45,30 @@ impl Snapshot {
     }
 }
 
+// The file browser reports its working folder as a file URI. Keep the
+// original for the provider and decode a copy only for the labels.
+fn browser_folder_label(raw: &str) -> Option<String> {
+    if !raw.starts_with("file://") || raw.chars().any(char::is_control) || raw.contains('\\') {
+        return None;
+    }
+    let mut uri = url::Url::parse(raw).ok()?;
+    if uri.query().is_some() || uri.fragment().is_some() || uri.path().as_bytes().windows(3).any(|p| p.eq_ignore_ascii_case(b"%2f")) {
+        return None;
+    }
+    // The status line already identifies the connection. Its saved name
+    // is more useful than the server's machine name in the URI.
+    if uri.has_host() {
+        uri.set_host(Some("localhost")).ok()?;
+    }
+    let path = uri.to_file_path().ok()?.into_os_string().into_string().ok()?;
+    (!path.chars().any(char::is_control)).then_some(path)
+}
+
 impl BlockRuntime {
+    pub(crate) fn folder_label(&self) -> &str {
+        if self.creator_name == "com.superlogical.fs" { self.metadata.folder_label.as_deref().unwrap_or(&self.pwd) } else { &self.pwd }
+    }
+
     pub(super) fn shell_provider(&self) -> bool {
         self.is_terminal && matches!(self.creator_name.as_str(), "com.superlogical.terminal" | "")
     }
@@ -71,6 +95,7 @@ impl BlockRuntime {
             self.metadata.pwd_seq = pwd.seq;
             self.metadata.pwd_owner = pwd.payload.owner;
             self.pwd = pwd.payload.pwd.unwrap_or_else(|| self.process.as_ref().and_then(|p| p.foreground.as_ref().or(p.child.as_ref())).and_then(|p| p.cwd.clone()).unwrap_or_default());
+            self.metadata.folder_label = browser_folder_label(&self.pwd);
         }
         if let Some(modes) = update.modes
             && self.metadata.modes.as_ref().is_none_or(|old| old.seq <= modes.seq)
@@ -111,6 +136,7 @@ impl BlockRuntime {
             self.metadata.pwd_seq = seq;
             self.metadata.pwd_owner = None;
             self.pwd = cwd;
+            self.metadata.folder_label = None;
         }
     }
 
@@ -361,6 +387,22 @@ mod tests {
         assert!(grant.current(&hub.state));
         hub.state.lock().unwrap().blocks.insert(key, Arc::new(Mutex::new(block())));
         assert!(!grant.current(&hub.state));
+    }
+
+    #[test]
+    fn browser_location_displays_the_path_and_keeps_the_original_file_uri() {
+        let mut block = block();
+        block.creator_name = "com.superlogical.fs".into();
+        let uri = "file://fedora/work/Term%20Project/Caf%C3%A9%20%2520";
+        block.metadata_event(11, "pwd_changed", &json!({"pwd":uri}));
+        block.metadata_event(10, "pwd_changed", &json!({"pwd":"file:///old"}));
+        assert_eq!(block.folder_label(), "/work/Term Project/Café %20");
+        assert_eq!(block.pwd, uri);
+        block.process_folder(12, "/plain/%20".into());
+        assert_eq!(block.folder_label(), "/plain/%20");
+        for uri in ["file:///tmp/a%0Aline", "file://host/a%2Fb", "file:///tmp/a?x", "file:///tmp/%ff", "https://example.org/"] {
+            assert_eq!(browser_folder_label(uri), None, "{uri}");
+        }
     }
 
     #[test]
