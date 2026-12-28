@@ -42711,3 +42711,12 @@ An agent is waiting for you here
 
 An agent stopped on an error here
 Здесь агент остановился из-за ошибки
+
+Reduce motion
+Уменьшить движение
+
+Reduce motion is on in Appearance.
+В разделе «Внешний вид» включено «Уменьшить движение».
+
+Return edits the shortcut for the desktop’s Rex profile.
+Нажмите Enter, чтобы изменить сочетание клавиш для профиля Rex на рабочем столе.

@@ -49,6 +49,7 @@ impl Selection {
         }
         window.message(WinMsg::Said(olo_kit::words::tr("Copied to the clipboard.").to_owned()), cx);
         if !self.yank
+            && !olo_kit::reduce_motion()
             && let Some(duration) = settings.animation_time()
             && let Some(visual) = cx.window_state::<PaneVisuals>().0.get(&self.key)
         {

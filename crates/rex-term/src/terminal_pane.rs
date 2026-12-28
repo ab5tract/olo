@@ -192,7 +192,7 @@ impl SmoothScroll {
 pub struct CursorLook {
     pub thickness: Option<f32>,
     pub rounded: bool,
-    pub glide: Option<std::time::Duration>,
+    pub glide: Option<crate::settings::MotionStyle>,
 }
 
 impl CursorLook {
@@ -501,6 +501,8 @@ fn paint_terminal(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
     let (cw, ch) = m.cell;
     let line_px = (1.0 / m.scale).max(0.5);
 
+    // A desktop change can reach a pane with the same cached metrics.
+    let reduced = olo_kit::reduce_motion();
     let background_opacity = if focused { 1.0 } else { m.style.inactive_background };
     let content_opacity = (!focused && m.style.inactive_content < 1.0).then_some(m.style.inactive_content);
     let Some((colors, cursor)) = &frame.header else {
@@ -594,6 +596,7 @@ fn paint_terminal(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         let mut cache = visual.rows.borrow_mut();
         let rebuild = cache.owner != frame.owner || !cache.key.as_ref().is_some_and(|k| k.matches(m, default_fg, default_bg, selection_bg, selection_fg, &palette));
         let animate = m.style.smooth_resize
+            && !reduced
             && m.style.resize_motion.is_some()
             && window_active
             && !cursor.password_input
@@ -683,7 +686,7 @@ fn paint_terminal(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
                         g.paint_quad(quad);
                     }
                 }
-                visual.copy_pulse.paint(g, frame, focused && window_active && !caret.password_input, origin, m, hsla(selection_fg.unwrap_or(default_fg)));
+                visual.copy_pulse.paint(g, frame, !reduced && focused && window_active && !caret.password_input, origin, m, hsla(selection_fg.unwrap_or(default_fg)));
                 // Kitty graphics BelowText (above cell backgrounds, under glyphs).
                 paint_kitty_layer(g, frame, ImageLayer::BelowText, origin, (cw, ch), m.scale);
 
@@ -799,7 +802,9 @@ fn paint_terminal(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
 
         // 8. Cursor (Copy Mode cursor takes precedence when active; else live terminal cursor).
         let look = visual.cursor_look.get();
-        let animate = m.style.blink_ms.is_some() || m.style.cursor_effect.is_some() || look.glide.is_some();
+        let effect = m.style.cursor_effect.filter(|_| !reduced);
+        let glide = look.glide.filter(|_| !reduced);
+        let animate = m.style.blink_ms.is_some() || effect.is_some() || glide.is_some();
         let position = if animate && focused && window_active && caret.visible && copy_mode.is_none() && preedit_advance == 0.0 {
             caret.viewport_pos.filter(|&(col, row)| {
                 let at = point(px(origin.0 + f32::from(col) * cw), px(origin.1 + f32::from(row) * ch));
@@ -816,12 +821,12 @@ fn paint_terminal(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         } else {
             std::time::Duration::ZERO
         };
-        let motion = if m.style.cursor_effect.is_some() || look.glide.is_some() { cursor_motion_at(position, m.style.smooth_resize, frame, term) } else { None };
+        let motion = if effect.is_some() || glide.is_some() { cursor_motion_at(position, m.style.smooth_resize, frame, term) } else { None };
         let arrival = visual.focus_trail.as_ref().and_then(|trail| {
             if !focused {
                 return None;
             }
-            if let Some(at) = motion.filter(|_| m.style.cursor_effect.is_some() && !caret.password_input) {
+            if let Some(at) = motion.filter(|_| effect.is_some() && !caret.password_input) {
                 trail.arrival(frame.owner, at, origin, (cw, ch))
             } else {
                 trail.clear();
@@ -833,16 +838,17 @@ fn paint_terminal(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
             g.paint_again_within(delay);
         }
         let at = motion.filter(|_| caret.visible && !caret.password_input);
-        if let Some(step) = visual.motion.step(now, frame.owner, at, m.style.cursor_effect, arrival) {
+        if let Some(step) = visual.motion.step(now, frame.owner, at, effect, arrival) {
             step.paint(g, origin, m, cursor_color, &palette.ansi);
         }
         let mut caret_origin = origin;
-        if let Some(offset) = visual.glide.offset(now, frame.owner, at, (cw, ch), look.glide) {
+        if let Some(offset) = visual.glide.offset(now, frame.owner, at, (cw, ch), glide) {
             let device_offset = (offset * m.scale).round();
             if device_offset != 0.0 {
                 caret_origin.0 += device_offset / m.scale;
-                g.paint_again_within(0.);
             }
+            // The spring crosses zero before it settles.
+            g.paint_again_within(0.);
         }
         if let Some(cm) = copy_mode {
             let x = origin.0 + cm.col as f32 * cw;

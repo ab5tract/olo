@@ -2,7 +2,7 @@
 //! moving the pointer never changes the terminal's row count.
 
 use super::*;
-use olo_rex_term::settings::{PaddingFill, PaneStyle};
+use olo_rex_term::settings::{MotionStyle, PaddingFill, PaneStyle};
 use olo_rex_vt::Rgb;
 
 #[derive(Default)]
@@ -204,11 +204,11 @@ mod tests {
         focus.select("local", "s", &view, "a", fade, start + ms(60));
         assert!(focus.transfer.is_none());
         view.focused_block_id = Some("b".into());
-        focus.select("local", "s", &view, "b", Motion::Move(ms(100)), start + ms(70));
+        focus.select("local", "s", &view, "b", Motion::Move(MotionStyle::Snappy), start + ms(70));
         assert!(focus.transfer_for("a").is_none());
         assert!(focus.transfer_for("b").is_some());
         view.layers[0].blocks.remove(0);
-        focus.select("local", "s", &view, "b", Motion::Move(ms(100)), start + ms(80));
+        focus.select("local", "s", &view, "b", Motion::Move(MotionStyle::Snappy), start + ms(80));
         assert!(focus.transfer.is_none());
     }
 
@@ -234,24 +234,89 @@ mod tests {
     }
 
     #[test]
+    fn natural_overshoots_once_inside_the_split_and_snappy_never_does() {
+        let glide = Glide::default();
+        let rect = |x, w| Bounds::new(point(px(x), px(0.)), olo_kit::size(px(w), px(200.)));
+        let start = Instant::now();
+        for width in [400., 9.] {
+            let a = rect(0., 600.);
+            let b = rect(601., width);
+            for (from, to) in [(a, b), (b, a)] {
+                glide.from.set(Some(from));
+                glide.to.set(Some(to));
+                for style in [MotionStyle::Snappy, MotionStyle::Natural] {
+                    let transfer = Transfer { start, motion: Motion::Move(style), reversed: false };
+                    let mut past = false;
+                    let mut last = 0.;
+                    for i in 0..=100 {
+                        let at = start + style.duration() * i / 100;
+                        let distance = transfer.distance(transfer.progress(at));
+                        let bounds = glide.frame(distance).unwrap();
+                        assert!(bounds.left() >= a.left() && bounds.right() <= b.right());
+                        assert!(bounds.size.width > px(0.) && distance <= 1.044);
+                        if past {
+                            assert!(distance >= 1.);
+                        } else {
+                            assert!(distance >= last);
+                        }
+                        if distance > 1.02 {
+                            assert_ne!(bounds, to);
+                            past = true;
+                        }
+                        last = distance;
+                    }
+                    assert_eq!(last, 1.);
+                    assert_eq!(past, style == MotionStyle::Natural);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reversing_a_move_reuses_the_intermediate_position() {
         let mut view = split();
         let mut focus = Focus::default();
         let now = Instant::now();
         let ms = Duration::from_millis;
-        let motion = Motion::Move(ms(200));
+        let motion = Motion::Move(MotionStyle::Natural);
         focus.select("local", "s", &view, "a", motion, now);
         view.focused_block_id = Some("b".into());
         focus.select("local", "s", &view, "b", motion, now);
         let turn = now + ms(50);
-        let outward = focus.transfer_for("b").unwrap().progress(turn);
+        let forward = focus.transfer_for("b").unwrap();
+        let outward = forward.progress(turn);
         focus.glide = Some(Rc::default());
         view.focused_block_id = Some("a".into());
         focus.select("local", "s", &view, "a", motion, turn);
         assert!(focus.glide.is_none());
         let back = focus.transfer_for("a").unwrap();
         assert_eq!(back.progress(turn), 1. - outward);
+        assert_eq!(back.distance(back.progress(turn)), 1. - forward.distance(outward));
         assert_eq!(back.progress(turn + ms(50)), 1.);
+    }
+
+    #[test]
+    fn reduce_motion_overrides_both_border_styles_without_changing_the_book() {
+        let test = "ui::preferences::appearance::tests::reduce_motion_overrides_both_border_styles_without_changing_the_book";
+        if !crate::ui::client_tests::isolated(test, false) {
+            return;
+        }
+        let mut model = SettingsModel::from_native(&Settings::default());
+        let style = "client.setting.interface.animation.style";
+        let outline = "client.setting.interface.active_panes.active_border_animation";
+        for animation in ["snappy", "natural"] {
+            model.apply(style, &serde_json::json!({"value":animation})).unwrap();
+            for choice in ["move", "fade"] {
+                model.apply(outline, &serde_json::json!({"value":choice})).unwrap();
+                let selected = Motion::read(&model).unwrap();
+                olo_kit::set_reduce_motion(true);
+                assert_eq!(Motion::read(&model), None);
+                assert_eq!(model.text(style), animation);
+                assert_eq!(model.text(outline), choice);
+                olo_kit::set_reduce_motion(false);
+                assert_eq!(Motion::read(&model), Some(selected));
+            }
+        }
     }
 
     #[test]
@@ -269,7 +334,7 @@ mod tests {
         model.apply(outline, &serde_json::json!({"value":"off"})).unwrap();
         assert_eq!(Motion::read(&model), None);
         model.apply(outline, &serde_json::json!({"value":"move"})).unwrap();
-        assert_eq!(Motion::read(&model), Some(Motion::Move(Duration::from_millis(200))));
+        assert_eq!(Motion::read(&model), Some(Motion::Move(MotionStyle::Natural)));
         model.apply("client.setting.interface.active_panes.active_border_opacity", &serde_json::json!({"value":0.0})).unwrap();
         assert_eq!(Motion::read(&model), None);
     }
@@ -425,25 +490,29 @@ impl Bars {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Motion {
     Fade(Duration),
-    Move(Duration),
+    Move(MotionStyle),
 }
 
 impl Motion {
     fn read(model: &SettingsModel) -> Option<Self> {
-        let duration = model.animation_time()?;
+        if olo_kit::reduce_motion() {
+            return None;
+        }
+        let style = model.animation_style()?;
         if !model.flag("client.setting.interface.active_panes.active_border") || model.number("client.setting.interface.active_panes.active_border_opacity") == 0. {
             return None;
         }
         match model.text("client.setting.interface.active_panes.active_border_animation") {
-            "fade" => Some(Self::Fade(duration)),
-            "move" => Some(Self::Move(duration)),
+            "fade" => Some(Self::Fade(style.duration())),
+            "move" => Some(Self::Move(style)),
             _ => None,
         }
     }
 
     fn duration(self) -> Duration {
         match self {
-            Self::Move(d) | Self::Fade(d) => d,
+            Self::Move(style) => style.duration(),
+            Self::Fade(d) => d,
         }
     }
 }
@@ -452,9 +521,15 @@ impl Motion {
 struct Transfer {
     start: Instant,
     motion: Motion,
+    reversed: bool,
 }
 
 impl Transfer {
+    fn distance(self, progress: f32) -> f32 {
+        let Motion::Move(style) = self.motion else { return progress };
+        if self.reversed { 1. - style.travel(1. - progress) } else { style.travel(progress) }
+    }
+
     fn progress(self, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.start);
         (elapsed.as_secs_f32() / self.motion.duration().as_secs_f32()).min(1.)
@@ -493,18 +568,18 @@ impl Focus {
             return;
         }
         // A reversal continues from the visible position or opacity.
-        let start = match self.transfer {
+        let (start, reversed) = match self.transfer {
             Some(t) if self.previous == id => {
                 let remaining = motion.duration().saturating_sub(now.saturating_duration_since(t.start));
-                now.checked_sub(remaining).unwrap_or(now)
+                (now.checked_sub(remaining).unwrap_or(now), !t.reversed)
             }
-            _ => now,
+            _ => (now, false),
         };
         std::mem::swap(&mut self.previous, &mut self.selected);
         self.selected.clear();
         self.selected.push_str(id);
         self.glide = None;
-        self.transfer = Some(Transfer { start, motion });
+        self.transfer = Some(Transfer { start, motion, reversed });
     }
 
     fn transfer_for(&self, id: &str) -> Option<Transfer> {
@@ -540,15 +615,23 @@ impl Glide {
         })
     }
 
-    fn frame(&self, progress: f32) -> Option<Bounds<Pixels>> {
+    fn frame(&self, distance: f32) -> Option<Bounds<Pixels>> {
         let to = self.to.get()?;
         let Some(from) = self.from.get() else { return Some(to) };
-        if progress >= 1. {
+        if distance == 1. {
             return Some(to);
         }
-        let t = progress * progress * (3. - 2. * progress);
-        let edge = |a: Pixels, b: Pixels| a + (b - a) * t;
-        Some(Bounds::from_corners(point(edge(from.left(), to.left()), edge(from.top(), to.top())), point(edge(from.right(), to.right()), edge(from.bottom(), to.bottom()))))
+        // The inner edge can spring past the divider. Keep the outside
+        // edge on the split, even when the destination is a narrow sliver.
+        let t = distance.clamp(0., 1.);
+        let end = if distance > 1. { to } else { from };
+        let edge = |a: Pixels, b: Pixels, span: Pixels| {
+            let limit = (span * 0.2).min(px(12.));
+            a + (b - a) * t + ((b - a) * (distance - t)).clamp(-limit, limit)
+        };
+        let top = point(edge(from.left(), to.left(), end.size.width), edge(from.top(), to.top(), end.size.height));
+        let bottom = point(edge(from.right(), to.right(), end.size.width), edge(from.bottom(), to.bottom(), end.size.height));
+        Some(Bounds::from_corners(top, bottom).intersect(&from.union(&to)))
     }
 }
 
@@ -569,7 +652,7 @@ pub(in crate::ui) fn glide(layer: &str, fits: bool, theme: &TerminalTheme, cx: &
     Some(
         canvas(move |g, _| {
             let progress = transfer.progress(Instant::now());
-            let Some(frame) = glide.frame(progress) else { return };
+            let Some(frame) = glide.frame(transfer.distance(progress)) else { return };
             style::frame_rect(g, frame, color);
             if progress < 1. && glide.from.get().is_some() {
                 g.paint_again_within(0.);

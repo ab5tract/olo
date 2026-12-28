@@ -41610,3 +41610,12 @@ An agent is waiting for you here
 
 An agent stopped on an error here
 ここでエージェントがエラーで停止しました
+
+Reduce motion
+視差効果を減らす
+
+Reduce motion is on in Appearance.
+「外観」で「視差効果を減らす」がオンです。
+
+Return edits the shortcut for the desktop’s Rex profile.
+Return キーでデスクトップの Rex プロファイル用のショートカットを変更します。

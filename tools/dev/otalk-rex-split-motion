@@ -214,29 +214,40 @@ def exercise(session, title, owner, pad, *, screen, focus, grid, send, setting,
             sides.append((lo, hi + 1))
         return sides[0] if sides.count(sides[0]) == 3 else None
 
-    def check_glide(label, samples, areas, index):
+    def check_glide(label, samples, areas, index, animation):
         def bounds(pane):
             x, _, width, _ = areas[pane]
             return round(x * scale), round((x + width) * scale)
         origin, goal = bounds(1 - index), bounds(index)
         positions = []
+        # At the outside of a split, only the inner edge has room
+        # beyond its target. The outer edge must stay on the split.
+        inner, outer = 1 - index, index
+        distance_px = goal[inner] - origin[inner]
+        peak = 0
         for sample in samples:
             if not (pair := sample["box"]):
                 continue
-            progress = (pair[0] - origin[0]) / (goal[0] - origin[0])
-            right = origin[1] + progress * (goal[1] - origin[1])
-            if abs(pair[1] - right) > 2:
+            progress = (pair[inner] - origin[inner]) / distance_px
+            other = origin[outer] + min(1., progress) * (goal[outer] - origin[outer])
+            if abs(pair[outer] - other) > 2:
                 problems.append(f"{label} moved only one side of the outline.")
                 return
             if .04 < progress < .96:
                 positions.append(progress)
+            if progress > 1:
+                peak = max(peak, abs(pair[inner] - goal[inner]))
+        record(label + " travel", start=origin, end=goal, overshoot_px=peak, intermediate=positions)
         if not positions or positions != sorted(positions):
             problems.append(f"{label} did not glide between the two panes in order.")
+        if (peak > 2) != (animation == "natural") or peak > min(12 * scale, .044 * abs(distance_px)) + 2:
+            problems.append(f"{label} moved {peak} px beyond the divider with {animation} motion.")
 
-    def study(label, style, animation, index, areas, endpoints):
-        if label != "reopened fade":
+    def study(label, style, animation, index, areas, endpoints, *, stored=False, reduced=False):
+        if not stored:
             setting(ANIMATION, animation)
             setting(OUTLINE, style)
+        check(measure(ANIMATION) == animation and measure(OUTLINE) == style, "The saved transition changed.")
         focus(1 - index)
         time.sleep(.27)
         before = edges(present(), areas)
@@ -279,14 +290,14 @@ def exercise(session, title, owner, pad, *, screen, focus, grid, send, setting,
         record(label, samples=samples, paints=total, after=idle, active=index)
         if idle:
             problems.append(f"{label} still painted {idle} frames after settling.")
-        if style == "off" or animation == "off":
-            if partial:
+        if style == "off" or animation == "off" or reduced:
+            if any(not ((s["old"] >= 98 and s["new"] <= 2) or (s["new"] >= 98 and s["old"] <= 2)) for s in samples):
                 problems.append(f"{label} still animated the border.")
         elif style == "fade":
             if not any(4 < s["old"] < 96 for s in partial):
                 problems.append(f"{label} did not crossfade the previous and new outlines.")
         elif style == "move":
-            check_glide(label, samples, areas, index)
+            check_glide(label, samples, areas, index, animation)
 
     def reference(*, reopened=False):
         _, _, current = screen()
@@ -303,7 +314,7 @@ def exercise(session, title, owner, pad, *, screen, focus, grid, send, setting,
 
     # Exercise the saved choice before writing either animation setting.
     areas, ends = reference(reopened=True)
-    study("reopened fade", "fade", "natural", 1, areas, ends)
+    study("reopened fade", "fade", "natural", 1, areas, ends, stored=True)
     for name, style, animation, index in [
         ("steady", "off", "natural", 0),
         ("motion disabled", "fade", "off", 1),
@@ -322,3 +333,8 @@ def exercise(session, title, owner, pad, *, screen, focus, grid, send, setting,
     check(after[0][2] > areas[0][2] and after[1][2] < areas[1][2], "The split edges did not move together.")
     study("resized fade", "fade", "natural", 0, after, ends)
     study("resized move", "move", "natural", 1, after, ends)
+    with effects["reduce_motion"](session, frames, wait_for, check):
+        study("desktop skips move", "move", "natural", 0, after, ends, stored=True, reduced=True)
+        study("desktop skips fade", "fade", "natural", 1, after, ends, reduced=True)
+    study("desktop restores fade", "fade", "natural", 0, after, ends, stored=True)
+    study("snappy move", "move", "snappy", 1, after, ends)

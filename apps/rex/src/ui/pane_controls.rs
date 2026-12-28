@@ -4,6 +4,7 @@
 use super::*;
 use crate::settings::otalk::SettingsModel;
 use olo_rex_client::SessionView;
+use olo_rex_term::settings::MotionStyle;
 
 mod taskbar;
 pub(super) use taskbar::{Corner, Dock, GridBounds, TabTarget};
@@ -173,7 +174,7 @@ struct CursorOptions {
 }
 
 impl CursorOptions {
-    fn look(self, motion: Option<Duration>) -> terminal_pane::CursorLook {
+    fn look(self, motion: Option<MotionStyle>) -> terminal_pane::CursorLook {
         terminal_pane::CursorLook { thickness: self.hundredths.map(|n| f32::from(n) / 100.0), rounded: self.rounded, glide: motion.filter(|_| self.glide) }
     }
 }
@@ -293,7 +294,7 @@ impl WorkspaceArea {
     }
 
     fn install(self, preferences: Option<&SettingsModel>, child: Option<&Child<PanesView>>, cx: &mut olo_kit::Cx<RexWindow>) {
-        let cursor = self.cursor.look(preferences.and_then(SettingsModel::animation_time));
+        let cursor = self.cursor.look(preferences.and_then(SettingsModel::animation_style));
         let dock = cx.window_state::<Option<Dock>>();
         let moved = *dock != self.dock;
         *dock = self.dock;
@@ -688,13 +689,13 @@ mod tests {
     #[test]
     fn the_workspace_validates_cursor_width_and_respects_reduced_motion() {
         let panes = WorkspaceArea::default();
-        assert_eq!(panes.cursor.look(Some(Duration::from_millis(100))), terminal_pane::CursorLook::default());
+        assert_eq!(panes.cursor.look(Some(MotionStyle::Snappy)), terminal_pane::CursorLook::default());
         for bad in [f64::NAN, f64::INFINITY, 0.49, 3.01] {
             assert!(panes.with_cursor(Some(bad), true, true).is_err());
         }
         for width in [0.5, 1.5, 3.0] {
             let cursor = panes.with_cursor(Some(width), true, true).unwrap().cursor;
-            let configured = cursor.look(Some(Duration::from_millis(100)));
+            let configured = cursor.look(Some(MotionStyle::Snappy));
             assert_eq!(configured.thickness, Some(width as f32));
             assert!(configured.rounded && configured.glide.is_some());
             assert_eq!(cursor.look(None).glide, None);

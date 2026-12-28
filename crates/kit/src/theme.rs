@@ -19,6 +19,8 @@ use olo_protocol::{Appearance, Client, ClientError, Event, EventKind, OutputInfo
 use olo_sync::RwLock;
 use olo_theme::{Palette, ThemeMode};
 
+pub use olo_interface::reduce_motion;
+
 static PALETTE: RwLock<Option<Arc<Palette>>> = RwLock::new(None);
 static INITIAL_SETTINGS: olo_sync::Mutex<()> = olo_sync::Mutex::new(());
 
@@ -176,6 +178,7 @@ fn initial(settings: Option<Settings>, language: Option<PreparedLanguage>) -> Ap
         crate::when::set_twenty_four_hour(s.clock.twenty_four_hour);
         olo_interface::set_natural_swiping(s.touchpad.natural_swiping());
         olo_interface::set_wheel_speed(s.wheel_speed);
+        olo_interface::set_reduce_motion(s.appearance.reduce_motion());
         crate::widgets::strip::set_dot_fade(s.unread_dot_fade());
     }
     // (The words' language with the look: before any window is made.)
@@ -310,6 +313,7 @@ fn look(settings: Settings) {
     // (And which way a swipe goes Back: the touchpad's natural swiping.)
     olo_interface::set_natural_swiping(settings.touchpad.natural_swiping());
     olo_interface::set_wheel_speed(settings.wheel_speed);
+    let motion_changed = olo_interface::set_reduce_motion(settings.appearance.reduce_motion());
     // (And whether a tab's red dot fades once read, and over how long.)
     crate::widgets::strip::set_dot_fade(settings.unread_dot_fade());
     // (And the clock's 12 or 24 hours: every time said again in them.)
@@ -321,7 +325,7 @@ fn look(settings: Settings) {
     let (colours, icons) = (set_palette(Arc::new(a.palette())), olo_xdg::themes::set(a.icons()));
     // (Another language: every window says its words again.)
     let words = std::env::var_os("OLO_LANGUAGE").is_none_or(|v| v.is_empty()) && olo_kit_base::words::set(&settings.language);
-    if colours || icons || words || clock || apps_changed || keys != olo_kit_base::keys::generation() {
+    if colours || icons || words || clock || apps_changed || motion_changed || keys != olo_kit_base::keys::generation() {
         olo_interface::refresh_all_windows();
     }
 }
@@ -593,6 +597,50 @@ mod tests {
             assert_eq!(startup, ("fr", true, olo_protocol::CommandKey::Alt));
             assert_eq!(mode, ThemeMode::Dark);
             assert_eq!(after, startup, "the cold palette reply restored older settings");
+        });
+    }
+
+    #[test]
+    fn motion_follows_appearance_without_a_palette_change() {
+        in_private_session(&["motion"], |_, _| {
+            let mut settings = tell_settings("en", ThemeMode::Light);
+            assert!(!reduce_motion());
+            settings.appearance.reduce_motion = Some(true);
+            initial(Some(settings.clone()), None);
+            assert!(reduce_motion());
+            settings.appearance.reduce_motion = Some(false);
+            look(settings.clone());
+            assert!(!reduce_motion());
+            settings.appearance.reduce_motion = Some(true);
+            look(settings);
+            assert!(reduce_motion());
+        });
+    }
+
+    #[test]
+    fn reduce_motion_keeps_direct_and_momentum_scroll_but_stops_the_bounce() {
+        use olo_interface::{Elastic, ScrollKind, TouchPhase};
+        in_private_session(&["bounce"], |_, _| {
+            let mut scroll = Elastic::default();
+            let mut at = point(px(0.), px(0.));
+            scroll.set_extent(size(px(50.), px(100.)), size(px(100.), px(100.)));
+            let outside = point(px(30.), px(15.));
+            scroll.scroll(&mut at, outside, ScrollKind::Fingers, TouchPhase::Moved);
+            assert!(scroll.stretched());
+            let mut settings = tell_settings("en", ThemeMode::Light);
+            settings.appearance.reduce_motion = Some(true);
+            look(settings.clone());
+            assert_eq!(scroll.offset(at), (at, false));
+            assert!(!scroll.stretched());
+            assert!(!scroll.scroll(&mut at, outside, ScrollKind::Fingers, TouchPhase::Moved));
+            assert!(scroll.scroll(&mut at, point(px(-10.), px(-15.)), ScrollKind::Fingers, TouchPhase::Moved));
+            assert_eq!(at, point(px(-10.), px(-15.)));
+            assert!(scroll.scroll(&mut at, point(px(-100.), px(-200.)), ScrollKind::Glide, TouchPhase::Moved));
+            assert_eq!(at, point(px(-50.), px(-100.)));
+            settings.appearance.reduce_motion = Some(false);
+            look(settings);
+            assert_eq!(scroll.offset(at), (at, false));
+            assert!(!scroll.stretched());
         });
     }
 

@@ -354,12 +354,17 @@ impl SettingsModel {
         }
     }
 
-    pub fn animation_time(&self) -> Option<std::time::Duration> {
+    pub fn animation_style(&self) -> Option<olo_rex_term::settings::MotionStyle> {
+        use olo_rex_term::settings::MotionStyle;
         match self.text("client.setting.interface.animation.style") {
-            "snappy" => Some(std::time::Duration::from_millis(100)),
-            "natural" => Some(std::time::Duration::from_millis(200)),
+            "snappy" => Some(MotionStyle::Snappy),
+            "natural" => Some(MotionStyle::Natural),
             _ => None,
         }
+    }
+
+    pub fn animation_time(&self) -> Option<std::time::Duration> {
+        self.animation_style().map(|style| style.duration())
     }
 
     pub fn new_quick_switcher(&self) -> bool {

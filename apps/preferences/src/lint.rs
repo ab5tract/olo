@@ -1510,7 +1510,7 @@ fn generic_group(group: &str, name: &str) -> String {
 /// What the palette finds of Preferences: every control of every panel
 /// (each of its tabs too) and of every app's own sections of its pane,
 /// drawn headlessly as it shows, with the box it's in, written to
-/// `olo_xdg::settings` (`OLO_WRITE_SETTINGS=1 cargo ui-lint` to write it
+/// `olo_preferences_index` (`OLO_WRITE_SETTINGS=1 cargo ui-lint` to write it
 /// again). Fails when the panels have a setting it lacks or one they
 /// don't, so a new one is found without listing it. A pane's section that
 /// is one of the desktop's pages is indexed there, once, and not again
@@ -1736,12 +1736,12 @@ fn ui_lint_settings_index() {
         let _ = writeln!(out, "    Setting {{ panel: {}, tab: {}, group: {}, name: {}, role: {} }},", q(panel), q(tab), q(group), q(name), q(role));
     }
     out.push_str("];\n");
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/xdg/src/settings.rs");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/preferences-index/src/lib.rs");
     let now = std::fs::read_to_string(&path).unwrap_or_default();
     if std::env::var_os("OLO_WRITE_SETTINGS").is_some() {
         std::fs::write(&path, &out).unwrap();
     } else {
-        assert!(now == out, "crates/xdg/src/settings.rs isn't the panels' settings as drawn now: OLO_WRITE_SETTINGS=1 cargo ui-lint writes it again");
+        assert!(now == out, "crates/preferences-index/src/lib.rs isn't the panels' settings as drawn now: OLO_WRITE_SETTINGS=1 cargo ui-lint writes it again");
     }
 }
 

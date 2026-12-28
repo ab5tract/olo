@@ -41976,3 +41976,12 @@ Hier wacht een agent op u
 
 An agent stopped on an error here
 Hier is een agent gestopt door een fout
+
+Reduce motion
+Beweging verminderen
+
+Reduce motion is on in Appearance.
+‘Beweging verminderen’ staat aan bij Uiterlijk.
+
+Return edits the shortcut for the desktop’s Rex profile.
+Druk op Return om de sneltoets voor het Rex-profiel van het bureaublad te wijzigen.

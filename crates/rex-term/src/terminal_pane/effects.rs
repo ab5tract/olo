@@ -2,7 +2,7 @@
 //! The live cursor always stays over the cell that accepts input.
 
 use super::{Bounds, Hsla, Metrics, Painter, Rgb, hsla, point, px, size};
-use crate::settings::CursorEffect;
+use crate::settings::{CursorEffect, MotionStyle};
 use std::{
     cell::Cell,
     time::{Duration, Instant},
@@ -87,20 +87,22 @@ struct Slide {
     cell: (f32, f32),
     since: Duration,
     offset: f32,
+    style: MotionStyle,
 }
 
 impl Glide {
-    pub(super) fn offset(&self, now: Duration, owner: u64, at: Option<Position>, cell: (f32, f32), duration: Option<Duration>) -> Option<f32> {
-        let Some((at, duration)) = at.zip(duration).filter(|(_, d)| !d.is_zero()) else {
+    pub(super) fn offset(&self, now: Duration, owner: u64, at: Option<Position>, cell: (f32, f32), style: Option<MotionStyle>) -> Option<f32> {
+        let Some((at, style)) = at.zip(style) else {
             self.0.set(None);
             return None;
         };
-        let previous = self.0.get().filter(|s| s.owner == owner && s.cell == cell && s.at.1 == at.1 && s.at.0.abs_diff(at.0) <= 3);
+        let duration = style.duration();
+        let previous = self.0.get().filter(|s| s.owner == owner && s.style == style && s.cell == cell && s.at.1 == at.1 && s.at.0.abs_diff(at.0) <= 3);
         let slide = match previous {
             Some(old) if old.at == at => old,
             _ => {
                 let offset = previous.map_or(0., |s| (f32::from(s.at.0) - f32::from(at.0)) * cell.0);
-                Slide { owner, at, cell, since: now, offset }
+                Slide { owner, at, cell, since: now, offset, style }
             }
         };
         self.0.set(Some(slide));
@@ -111,8 +113,7 @@ impl Glide {
         if elapsed >= duration {
             return None;
         }
-        let remaining = 1. - elapsed.as_secs_f32() / duration.as_secs_f32();
-        Some(slide.offset * remaining * remaining)
+        Some(slide.offset * (1. - style.travel(elapsed.as_secs_f32() / duration.as_secs_f32())))
     }
 }
 
@@ -241,9 +242,26 @@ mod tests {
     }
 
     #[test]
+    fn a_cursor_springs_once_and_cannot_resume_a_suppressed_move() {
+        let glide = Glide::default();
+        let natural = Some(MotionStyle::Natural);
+        let step = |ms, col, style| glide.offset(Duration::from_millis(ms), 1, Some((col, 0)), (10., 18.), style);
+        assert_eq!(step(0, 1, natural), None);
+        assert_eq!(step(1, 4, natural), Some(-30.));
+        let peak = step(115, 4, natural).unwrap();
+        assert!(peak > 1. && peak < 1.4);
+        assert_eq!(step(201, 4, natural), None);
+        assert_eq!(step(210, 2, natural), Some(20.));
+        assert_eq!(step(230, 2, None), None);
+        assert_eq!(step(240, 2, natural), None);
+        assert_eq!(step(250, 3, natural), Some(-10.));
+        assert_eq!(step(260, 3, Some(MotionStyle::Snappy)), None);
+    }
+
+    #[test]
     fn glide_has_a_deadline_and_never_crosses_a_wrap_blur_or_new_grid() {
         let glide = Glide::default();
-        let step = |ms, owner, at, width| glide.offset(Duration::from_millis(ms), owner, at, (width, 16.), Some(Duration::from_millis(100)));
+        let step = |ms, owner, at, width| glide.offset(Duration::from_millis(ms), owner, at, (width, 16.), Some(MotionStyle::Snappy));
         assert_eq!(step(0, 1, Some((3, 0)), 8.), None);
         assert_eq!(step(1, 1, Some((4, 0)), 8.), Some(-8.));
         assert_eq!(step(51, 1, Some((4, 0)), 8.), Some(-2.));

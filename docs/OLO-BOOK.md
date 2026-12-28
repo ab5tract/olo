@@ -1123,7 +1123,7 @@ program a Preferences… or Settings… of its own, wherever its author put
 it; a Mac has one Settings… per app and one System Settings beside
 them. Olo keeps BeOS's small panels and puts each app's settings among
 them, so there is one program to learn and an agent finds every setting
-through one index (`olo_xdg::settings`). To give your app settings:
+through one index (`olo_preferences_index`). To give your app settings:
 
 1. Keep them in the desktop's settings (`olo_protocol::Settings`, a
    struct of your app's), not in a file of the app's own: Preferences

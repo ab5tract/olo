@@ -41981,3 +41981,12 @@ Aquí un agente espera tu respuesta
 
 An agent stopped on an error here
 Un agente se detuvo aquí por un error
+
+Reduce motion
+Reducir el movimiento
+
+Reduce motion is on in Appearance.
+«Reducir el movimiento» está activo en Apariencia.
+
+Return edits the shortcut for the desktop’s Rex profile.
+Pulsa Intro para editar el atajo del perfil de Rex del escritorio.

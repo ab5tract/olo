@@ -41610,3 +41610,12 @@ An agent is waiting for you here
 
 An agent stopped on an error here
 这里有智能体因出错而停止
+
+Reduce motion
+减弱动态效果
+
+Reduce motion is on in Appearance.
+已在“外观”中开启“减弱动态效果”。
+
+Return edits the shortcut for the desktop’s Rex profile.
+按回车键更改桌面 Rex 配置的快捷键。

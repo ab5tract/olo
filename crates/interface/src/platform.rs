@@ -64,6 +64,18 @@ pub(crate) fn note_protocol_error(what: String) {
     *PROTOCOL_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = Some(what);
 }
 
+static REDUCE_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Update the desktop motion preference. Returns true when a repaint is needed.
+pub fn set_reduce_motion(on: bool) -> bool {
+    REDUCE_MOTION.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
+/// Whether to skip nonessential motion, as chosen in Preferences ▸ Appearance.
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Olo: whether touchpad swipes go with the fingers (the desktop's
 /// natural swiping, `TouchpadSettings::natural_swipe`, which the kit
 /// follows): fingers to the right go Back then, to the left otherwise.

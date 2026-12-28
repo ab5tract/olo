@@ -402,7 +402,7 @@ impl Prefs {
     }
 
     pub(crate) fn handle_args(&mut self, args: &[String]) {
-        // A setting to show (the command palette's, `olo_xdg::settings`):
+        // A setting to show (the command palette's, `olo_preferences_index`):
         // its panel opens with it lit, on its tab, in its box.
         let (mut show, mut tab, mut group, mut rest) = (None, None, None, Vec::new());
         // (Mail's Add an Account…: the IMAP tab, and its dialog over it.)
@@ -973,7 +973,7 @@ struct Destination {
     name: SharedString,
     location: SharedString,
     panel: &'static str,
-    setting: Option<&'static olo_xdg::settings::Setting>,
+    setting: Option<&'static olo_preferences_index::Setting>,
 }
 
 impl Destination {
@@ -1007,7 +1007,7 @@ fn destinations(query: &str, otalk_enabled: bool) -> Vec<Destination> {
             }
         }
     }
-    for s in olo_xdg::settings::PREFERENCE_SETTINGS {
+    for s in olo_preferences_index::PREFERENCE_SETTINGS {
         let Some(panel) = Panel::from_arg(s.panel) else { continue };
         if !otalk_enabled && panel == Panel::Experimental && s.name == "Enable OTalk" {
             continue;

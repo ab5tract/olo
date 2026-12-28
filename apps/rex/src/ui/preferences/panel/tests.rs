@@ -26,6 +26,38 @@ fn fixture() -> Book {
 }
 
 #[test]
+fn reduce_motion_explains_the_override_at_both_panel_sizes() {
+    let test = "ui::preferences::panel::tests::reduce_motion_explains_the_override_at_both_panel_sizes";
+    if !crate::ui::client_tests::isolated(test, false) {
+        return;
+    }
+    let _lint = lint::Lint::new();
+    let layout = Arc::new(Layout::new(fixture()).unwrap());
+    let spec = options(&layout);
+    let index = layout.entries.iter().position(|e| e.setting.id == "client.setting.interface.animation.style").unwrap();
+    for (width, height) in [spec.size, spec.min_size.unwrap()] {
+        let layout = layout.clone();
+        let window = olo_kit::open_window(WindowOptions::new("Preferences", width, height), move |cx| Panel::new(layout, Some(index), cx));
+        let mut value = None;
+        for reduced in [false, true, false] {
+            olo_kit::set_reduce_motion(reduced);
+            olo_kit::refresh_all_windows();
+            let nodes = lint::drawn(&window, |cx| agent::tree(cx).nodes);
+            let warning = nodes.iter().find(|n| n.role == "Label" && n.name.as_deref() == Some(words::tr("Reduce motion is on in Appearance.")) && !n.offscreen);
+            assert_eq!(warning.is_some(), reduced, "{width} × {height}: {nodes:?}");
+            let row = nodes.iter().find(|n| n.role == "Row" && n.selected == Some(true) && !n.offscreen).unwrap();
+            let editor = nodes.iter().find(|n| n.role == "ComboBox" && n.name.as_deref() == Some(words::tr("Animation")) && !n.offscreen).unwrap();
+            assert!(editor.enabled && row.height > 0. && row.y + row.height <= editor.y);
+            assert_eq!(&editor.value, &*value.get_or_insert_with(|| editor.value.clone()));
+            if let Some(warning) = warning {
+                assert!(row.y + row.height <= warning.y && warning.y + warning.height <= editor.y);
+            }
+        }
+        window.close();
+    }
+}
+
+#[test]
 fn search_leaves_room_for_the_selected_row_and_its_editor() {
     let test = "ui::preferences::panel::tests::search_leaves_room_for_the_selected_row_and_its_editor";
     if !crate::ui::client_tests::isolated(test, false) {

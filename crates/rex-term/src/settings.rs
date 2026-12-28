@@ -42,6 +42,41 @@ pub enum PaddingFill {
     Always,
 }
 
+/// The saved style of a cursor or focus move. The desktop can suspend
+/// both without replacing the style in the terminal's cached metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionStyle {
+    Snappy,
+    Natural,
+}
+
+impl MotionStyle {
+    pub fn duration(self) -> std::time::Duration {
+        std::time::Duration::from_millis(match self {
+            Self::Snappy => 100,
+            Self::Natural => 200,
+        })
+    }
+
+    /// Distance travelled at a fraction of the duration. Opacity and
+    /// deadlines use elapsed time because the spring passes its target.
+    pub fn travel(self, t: f32) -> f32 {
+        if t >= 1. {
+            return 1.;
+        }
+        match self {
+            Self::Snappy => 1. - (1. - t) * (1. - t),
+            Self::Natural => {
+                // A damped spring, stopped at its second crossing. Its
+                // only overshoot is exp(-π), about 4.3% of the distance.
+                let phase = t * (7. * std::f32::consts::FRAC_PI_4);
+                let (sin, cos) = phase.sin_cos();
+                1. - (-phase).exp() * (sin + cos)
+            }
+        }
+    }
+}
+
 /// Built-in cursor effects drawn by the terminal. No shader files are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorEffect {

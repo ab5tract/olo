@@ -41977,3 +41977,12 @@ An agent is waiting for you here
 
 An agent stopped on an error here
 यहाँ एक एजेंट त्रुटि के कारण रुक गया
+
+Reduce motion
+गति कम करें
+
+Reduce motion is on in Appearance.
+दिखावट में “गति कम करें” चालू है।
+
+Return edits the shortcut for the desktop’s Rex profile.
+डेस्कटॉप की Rex प्रोफ़ाइल का शॉर्टकट बदलने के लिए Return दबाएँ।

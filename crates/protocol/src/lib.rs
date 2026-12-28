@@ -2609,6 +2609,7 @@ pub struct Settings {
     /// is taken for the one once ([`Settings::migrate`]); five chosen
     /// after that stays.
     pub unread_dot_fade_read: bool,
+    #[serde(default = "Appearance::omitted")]
     pub appearance: Appearance,
     /// The language Olo's own words are in ("de", "pt-BR": one of
     /// `olo_kit_base::words::LANGUAGES`; empty: English). Every running
@@ -4507,6 +4508,9 @@ pub struct Appearance {
     /// never written.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub colors: String,
+    /// Skip automatic movement. An older client leaves this out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduce_motion: Option<bool>,
     /// A new window glows for a moment, to draw the eye to it.
     pub glow_new_windows: bool,
     /// For how long (seconds).
@@ -4526,6 +4530,15 @@ fn omitted_pointer() -> Option<String> {
 }
 
 impl Appearance {
+    fn omitted() -> Self {
+        Self { reduce_motion: None, ..Self::default() }
+    }
+
+    /// Whether the desktop should place windows and controls without animation.
+    pub fn reduce_motion(&self) -> bool {
+        self.reduce_motion == Some(true)
+    }
+
     /// The cursor theme chosen ([`Self::pointer`]): empty for Olo's own.
     pub fn pointer(&self) -> &str {
         self.pointer.as_deref().unwrap_or_default()
@@ -4647,6 +4660,7 @@ impl Default for Appearance {
             look: olo_theme::looks::DEFAULT.into(),
             custom: BTreeMap::new(),
             colors: String::new(),
+            reduce_motion: Some(false),
             glow_new_windows: false,
             glow_seconds: 5,
             pointer: Some(String::new()),

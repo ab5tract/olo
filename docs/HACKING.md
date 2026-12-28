@@ -4969,6 +4969,21 @@ An app whose instance ID includes a profile can call
 The About item then shows the app name while another launch can still
 find the right profile by ID.
 
+**Reduce motion.** Read `olo_kit::reduce_motion()` when starting or
+drawing a transition. Preferences ▸ Appearance sets it for the desktop.
+The kit follows the settings stream and refreshes open windows when it
+changes. Keep the user's chosen effects. While Reduce motion is on,
+draw the final state, discard any transition in progress and stop
+requesting frames for it.
+
+The window manager skips intermediate positions when placing windows,
+zooming or opening Overview. Workspace swipes follow the fingers and
+settle on release. Kit scrollers stop at the edge without a bounce.
+Olo Rex Client keeps its cursor blink interval and skips cursor trails,
+glide, the copy sheen, resize animation and focus transitions. The
+desktop switch leaves window glow, unread indicators, scrolling speed
+and programs outside the kit to their own controls.
+
 When a view keeps an existing `TextField` through a change, update its
 accessible name with `set_name`, face and size with `set_font`, and
 Return policy with `set_keeps_enter`. Reuse the child so its selection,
@@ -12692,13 +12707,13 @@ lint at a time).
   made-up apps and one made-up kind, so the lint and the settings index
   don't depend on the computer (the person's kinds' rows aren't
   settings: the index leaves out what's in "Your Kinds").
-* **Every setting, findable** (`olo_xdg::settings::PREFERENCE_SETTINGS`):
+* **Every setting, findable** (`olo_preferences_index::PREFERENCE_SETTINGS`):
   each control in every panel (check box, radio button, slider, pop-up
   menu, text field, colour well, button) with its panel, tab and box,
   made from the panels as they're drawn (`Lint::trees`) by the
   `ui_lint_settings_index` test, which fails when a panel's controls
   change and the index wasn't remade: `OLO_WRITE_SETTINGS=1 cargo
-  ui-lint` writes `crates/xdg/src/settings.rs`. Left out: a list's rows,
+  ui-lint` writes `crates/preferences-index/src/lib.rs`. Left out: a list's rows,
   scroll arrows, Defaults and Revert, a state shown as a button, a
   problem's fix, the made-up displays and devices (by their names;
   `generic_group` names their boxes as on any computer). The command
@@ -26953,7 +26968,7 @@ profile"). Three parts, each knowing only its own:
   runs `olo-doctor --fans WORD` on a thread ("Setting it: an
   administrator's password is asked…", the menu dimmed); refused or
   failed, the menu is back on the profile in force with why in red.
-  It's in the settings index (`olo_xdg::settings`: "Fan profile").
+  It's in the settings index (`olo_preferences_index`: "Fan profile").
 
 `OLO_FANS_ROOT=DIR` puts every one of those places under DIR, for
 tests: a made-up ThinkPad is two files (`proc/acpi/ibm/fan`,

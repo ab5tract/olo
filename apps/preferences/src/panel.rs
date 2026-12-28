@@ -925,6 +925,7 @@ impl Panel {
                 settings.tab_font_size = from.tab_font_size;
                 settings.tab_title_chars = from.tab_title_chars;
                 settings.appearance.menu_icons = from.appearance.menu_icons;
+                settings.appearance.reduce_motion = Some(from.appearance.reduce_motion());
             }
             Panel::Backgrounds => {
                 settings.workspace_colors = from.workspace_colors.clone();
@@ -1340,6 +1341,22 @@ pub fn render(v: &mut PanelView, cx: &mut Cx<PanelView>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_resets_motion_without_changing_other_panels() {
+        let page = Page::Whole(Panel::Appearance);
+        let defaults = Settings::default();
+        let mut opened = defaults.clone();
+        opened.appearance.reduce_motion = Some(true);
+        let mut now = opened.clone();
+        now.workspace_count += 1;
+        let edited = now.clone();
+        page.reset(&mut now, &defaults, true);
+        assert_eq!(now.appearance.reduce_motion, Some(false));
+        assert_eq!(now.workspace_count, edited.workspace_count);
+        page.reset(&mut now, &opened, false);
+        assert_eq!(now, edited);
+    }
 
     #[test]
     fn experimental_defaults_and_revert_change_only_otalk() {

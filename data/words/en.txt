@@ -13869,3 +13869,6 @@ agent socket path 1Password Bitwarden YubiKey GnuPG GPG
 An agent has finished here
 An agent is waiting for you here
 An agent stopped on an error here
+Reduce motion
+Reduce motion is on in Appearance.
+Return edits the shortcut for the desktop’s Rex profile.

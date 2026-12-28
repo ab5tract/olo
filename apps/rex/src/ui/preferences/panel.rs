@@ -144,6 +144,19 @@ const DEVELOPER: &str = "client.setting.developer.mode.enabled";
 const EXPERIMENTS: &str = "client.setting.developer.experimental.";
 const NEEDS_DEVELOPER: &str = "Turn on Developer mode to see experimental settings.";
 
+fn motion_paused(id: &str) -> bool {
+    olo_kit::reduce_motion()
+        && matches!(
+            id,
+            "client.setting.interface.animation.style"
+                | "client.setting.interface.active_panes.active_border_animation"
+                | "client.setting.terminal.cursor.shaders"
+                | "client.setting.terminal.cursor.shader"
+                | "client.setting.terminal.selection.play_animation_on_copy"
+                | "client.setting.terminal.resizing.smooth"
+        )
+}
+
 struct Panel {
     developer: bool,
     restricted: bool,
@@ -647,17 +660,22 @@ impl View for Panel {
             let s = self.layout.entries[index].setting;
             let group = of_text(&self.layout.section(index).title);
             let value = model.read(s.id).unwrap();
+            let paused = !self.restricted && motion_paused(s.id);
             if !compact {
                 let item = self.layout.item(index);
                 let path = if self.layout.section(index).category.is_empty() { group.to_string() } else { format!("{} / {}", of_text(&self.layout.section(index).category), group) };
                 panel = panel.child(StringView::new(format!("{} / {}", path, of_text(&item.label))).bold(true).cut(true));
-                if self.restricted || !item.detail.is_empty() {
+                if self.restricted || !item.detail.is_empty() && !paused {
                     let hint = if self.restricted { StringView::new(NEEDS_DEVELOPER) } else { StringView::new(of_text(&item.detail)) }.dim(true);
                     // Keep short hints on their usual baseline. A tall panel
                     // can spare another line without crowding the list.
                     let wrap = height >= DETAILS + m::CONTROL_HEIGHT && hint.lines_at(inside) > 1;
                     panel = panel.child(if wrap { hint.lines(2) } else { hint.cut(true) });
                 }
+            }
+            if paused {
+                let hint = StringView::new("Reduce motion is on in Appearance.").dim(true);
+                panel = panel.child(if hint.lines_at(inside) > 1 { hint.lines(2) } else { hint.cut(true) });
             }
             panel = panel.child(self.editor(&model, index, &value, cx));
             if self.layout.item(index).editor == Editor::TabIcons {

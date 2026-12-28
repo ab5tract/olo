@@ -1562,6 +1562,7 @@ fn normalize_loaded_settings(settings: &mut Settings) {
     settings.terminal.tint_chosen_tab.get_or_insert(true);
     settings.check_for_system_updates.get_or_insert(true);
     settings.otalk_enabled.get_or_insert(false);
+    settings.appearance.reduce_motion.get_or_insert(false);
     settings.headphones_pause.get_or_insert(true);
     settings.hot_corners.get_or_insert_with(Default::default);
     settings.reconcile_saver_corners();
@@ -1818,6 +1819,7 @@ fn keep_omitted_rex_settings(settings: &mut Settings, current: &Settings) {
         settings.check_for_system_updates = current.check_for_system_updates;
     }
     settings.otalk_enabled.get_or_insert_with(|| current.otalk_enabled());
+    settings.appearance.reduce_motion.get_or_insert_with(|| current.appearance.reduce_motion());
     if settings.headphones_pause.is_none() {
         settings.headphones_pause = current.headphones_pause;
     }
@@ -6349,6 +6351,25 @@ mod settings_tests {
             assert_eq!(rig.state.settings.display.scale_for(later, "DP-2"), 1.5, "and Rescue shows the display at it");
             rig.state.leave_rescue();
         });
+    }
+
+    #[test]
+    fn reduce_motion_survives_an_older_settings_client() {
+        let old = serde_json::json!({"appearance":{"glow_seconds":8}});
+        let mut current: Settings = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(current.appearance.reduce_motion, None);
+        normalize_loaded_settings(&mut current);
+        assert_eq!(current.appearance.reduce_motion, Some(false));
+        let on = serde_json::json!({"appearance":{"reduce_motion":true}});
+        let reset = serde_json::to_value(Settings::default()).unwrap();
+        for (wire, expected) in [(on, true), (old, true), (serde_json::json!({"language":"de"}), true), (reset, false)] {
+            let mut next: Settings = serde_json::from_value(wire).unwrap();
+            keep_omitted_rex_settings(&mut next, &current);
+            let saved = serde_json::to_value(&next).unwrap();
+            assert_eq!(saved["appearance"]["reduce_motion"], expected);
+            current = serde_json::from_value(saved).unwrap();
+            assert_eq!(current.appearance.reduce_motion(), expected);
+        }
     }
 
     #[test]

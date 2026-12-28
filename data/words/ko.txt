@@ -41610,3 +41610,12 @@ An agent is waiting for you here
 
 An agent stopped on an error here
 여기서 에이전트가 오류로 중지되었습니다
+
+Reduce motion
+동작 줄이기
+
+Reduce motion is on in Appearance.
+모양에서 ‘동작 줄이기’가 켜져 있습니다.
+
+Return edits the shortcut for the desktop’s Rex profile.
+데스크톱의 Rex 프로필 단축키를 변경하려면 Return 키를 누르세요.

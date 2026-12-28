@@ -41610,3 +41610,12 @@ An agent is waiting for you here
 
 An agent stopped on an error here
 這裡有代理程式因錯誤而停止
+
+Reduce motion
+減少動態效果
+
+Reduce motion is on in Appearance.
+已在「外觀」中開啟「減少動態效果」。
+
+Return edits the shortcut for the desktop’s Rex profile.
+按下 Return 鍵來更改桌面 Rex 設定檔的快速鍵。

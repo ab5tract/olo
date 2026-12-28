@@ -41980,3 +41980,12 @@ Un agent vous attend ici
 
 An agent stopped on an error here
 Un agent s’est arrêté ici à cause d’une erreur
+
+Reduce motion
+Réduire les animations
+
+Reduce motion is on in Appearance.
+« Réduire les animations » est activé dans Apparence.
+
+Return edits the shortcut for the desktop’s Rex profile.
+Appuyez sur Retour pour modifier le raccourci du profil Rex du bureau.

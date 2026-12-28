@@ -608,6 +608,7 @@ pub fn ui(ui: &mut Ui, server: &Server, st: &mut State, changes: u64) {
         (None, _, Some(note)) => note.text.clone(),
         (None, _, None) => match selected.map(|i| &st.rows[i]) {
             Some(Row::Shortcut(e)) if e.id == RELEASE => tr("Return edits these keys. They take the keyboard back from an app that captured it."),
+            Some(Row::Shortcut(e)) if e.id == shortcuts::QUICK_TERMINAL => tr("Return edits the shortcut for the desktop’s Rex profile."),
             Some(Row::Fixed(_)) => tr(FIXED_KEYS),
             _ => tr("Return edits the selected shortcut."),
         },
@@ -1043,6 +1044,9 @@ mod tests {
             window.update(move |v, cx| keyboard::state_of(v).unwrap().shortcuts.search.update(cx, |search, cx| search.choose(title, cx)));
             lint::until_drawn(&window, "the shortcut", move |v, _| keyboard::state_of(v).unwrap().shortcuts.shown_for.as_ref().is_some_and(|(text, ..)| text == title));
             crate::lint::click(&window, "Row", title);
+            if title == "Show or Hide Quick Terminal" {
+                assert!(shows("Return edits the shortcut for the desktop’s Rex profile."));
+            }
             let (tx, rx) = mpsc::channel();
             window.update(move |_, cx| tx.send(cx.headless_key_event(KeyDownEvent { keystroke: Keystroke { key: "enter".into(), ..Default::default() }, is_held: false })).unwrap());
             rx.recv_timeout(lint::HANG_GUARD).unwrap().recv_timeout(lint::HANG_GUARD).unwrap();

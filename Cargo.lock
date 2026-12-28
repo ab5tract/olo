@@ -9585,6 +9585,7 @@ dependencies = [
  "olo-keychain",
  "olo-kit",
  "olo-kit-base",
+ "olo-preferences-index",
  "olo-protocol",
  "olo-todo",
  "olo-xdg",
@@ -9820,6 +9821,7 @@ dependencies = [
  "olo-net",
  "olo-palm",
  "olo-pqc",
+ "olo-preferences-index",
  "olo-protocol",
  "olo-release",
  "olo-rex-client",
@@ -9846,6 +9848,10 @@ dependencies = [
  "zeroize",
  "zstd 0.14.3",
 ]
+
+[[package]]
+name = "olo-preferences-index"
+version = "0.1.0"
 
 [[package]]
 name = "olo-preview"
