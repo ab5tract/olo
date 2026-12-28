@@ -191,12 +191,13 @@ def exercise(session, title, target, intent, *, check, wait_for, save_report, vi
         cw, ch = size.get("cell_width_px", 0), size.get("cell_height_px", 0)
         px, py = (values[PREFIX + "interface.pane_padding." + axis] for axis in ("horizontal", "vertical"))
         dx = (pane["width"] - 2 * px) * scale - nx * cw
-        dy = (pane["height"] - 2 * py) * scale - ny * ch
+        above = 0 if split else py
+        dy = (pane["height"] - py - above) * scale - ny * ch
         if (size.get("owner") not in (None, current) or cw <= 0 or ch <= 0
                 or not (-.01 <= dx < cw + .01 and -.01 <= dy < ch + .01)
                 or shown and (nx, ny) != tuple(map(int, sizes[0].groups()))):
             return
-        return dict(grid=[nx, ny], cell=[cw, ch], origin=[pane["x"]+px, pane["y"]+py],
+        return dict(grid=[nx, ny], cell=[cw, ch], origin=[pane["x"]+px, pane["y"]+above],
                     bounds=[[p[k] for k in ("x", "y", "width", "height")] for p in panes],
                     sidebar=side, rail=max((n["y"]+n["height"] for n in tabs), default=0))
 
@@ -413,11 +414,18 @@ def exercise(session, title, target, intent, *, check, wait_for, save_report, vi
     setting(TINT, True)
     tinted = wait_for("the two tinted bars", lambda: (c := bars("tinted")) and c["header"] == c["status"]
                       and c["header"] != plain["header"] and c["terminal"] == plain["terminal"] and c, 8)
+    # Keep the light desktop and the tint setting. Only the terminal palette changes.
+    setting(DARK, "dracula-dark")
+    alternate = wait_for("the bars to follow the selected terminal palette",
+                         lambda: (c := bars("alternate")) and c["header"] == c["status"] and c["header"] != tinted["header"]
+                         and max(abs(a-b) for a, b in zip(c["terminal"], (40,42,54), strict=True)) <= 3 and c, 8)
+    setting(DARK, "beos-dark")
+    wait_for("the original terminal tint", lambda: bars("original-tint") == tinted, 8)
     reopen("shown", paired, pair, split=right)
     # No further appearance choice or resize before the first settled picture.
     restored = bars("reopened")
     check(restored == tinted, f"Expected the selected theme and both tinted bars. Got {restored}, expected {tinted}.")
-    record("colors", popup=labels[goal], preset="beos-dark", plain=plain, tinted=tinted, reopened=restored)
+    record("colors", popup=labels[goal], preset="beos-dark", plain=plain, tinted=tinted, alternate=alternate, reopened=restored)
     setting(TINT, False)
     wait_for("both original bar colors", lambda: bars("untinted") == plain, 6)
     for key in (DARK, SCHEME):

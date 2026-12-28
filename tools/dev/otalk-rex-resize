@@ -71,7 +71,7 @@ def exercise(session, pad, *, check, wait_for, record, action, profile, restart,
         cols, rows, cw, ch = first
         check(cols >= 28 and rows >= 12, "The test needs room to fold each line once.")
         x = round((start_pane["x"] + pad[0]) * scale)
-        y = round((start_pane["y"] + pad[1]) * scale)
+        y = round(start_pane["y"] * scale)
         box = x, y, x + cols*cw, y + 10*ch
         middle = cols // 2
         delta = min(10, cols // 3) * cw / scale
@@ -114,7 +114,7 @@ def exercise(session, pad, *, check, wait_for, record, action, profile, restart,
         def input_at(column, row):
             check(guard()[0] == 0, "Input would reach the wrong test pane.")
             px = w["content"]["x"] + start_pane["x"] + pad[0] + (column - .5)*cw/scale
-            py = w["content"]["y"] + start_pane["y"] + pad[1] + (row - .5)*ch/scale
+            py = w["content"]["y"] + start_pane["y"] + (row - .5)*ch/scale
             session.kit("click", px, py)
             observe(f"{column} {row} M", f"{column} {row} m")
             session.kit("key", 37)
@@ -262,7 +262,7 @@ def exercise(session, pad, *, check, wait_for, record, action, profile, restart,
         first = wait_for("the grid before blending", lambda: grid(pane), 8)
         cols, rows, cw, ch = first
         x = round((pane["x"] + pad[0])*scale)
-        y = round((pane["y"] + pad[1])*scale)
+        y = round(pane["y"]*scale)
         path = scratch / "motion.rgba"
 
         def capture():
@@ -317,9 +317,9 @@ def exercise(session, pad, *, check, wait_for, record, action, profile, restart,
         w, pane, gx, gy = grip()
         first = wait_for("the bottom-aligned terminal", lambda: grid(pane), 8)
         cols, rows, cw, ch = first
-        spare = round((pane["height"] - 2*pad[1])*scale - rows*ch)
+        spare = round((pane["height"] - pad[1])*scale - rows*ch)
         x = round((pane["x"] + pad[0])*scale)
-        y = round((pane["y"] + pad[1])*scale)
+        y = round(pane["y"]*scale)
         path = scratch / "bottom.rgba"
 
         def snapshot():

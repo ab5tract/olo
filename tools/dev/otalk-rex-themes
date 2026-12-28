@@ -253,7 +253,7 @@ def exercise_themes(session, title, target, intent, *, check, wait_for, save_rep
     proposed = "#284365" if dark else "#caeacf"
     rgb = list(bytes.fromhex(proposed[1:]))
     check(not settings[slot] and not initial.get("custom_themes") and not initial.get("palettes")
-          and settings["client.setting.terminal.colors.palette"], "Start the theme case with a fresh profile.")
+          and not settings["client.setting.terminal.colors.palette"], "Start the theme case with a fresh profile.")
     check(attached(first["pid"]), "Studio needs its private terminal.")
 
 
@@ -709,7 +709,7 @@ def exercise_themes(session, title, target, intent, *, check, wait_for, save_rep
     import plistlib
 
     scheme_id = "client.setting.interface.appearance.scheme"
-    use_palette = "client.setting.terminal.colors.palette"
+    force_palette = "client.setting.terminal.colors.palette"
     day = "client.setting.themes.light.palette"
     night = "client.setting.themes.dark.palette"
     day_ext = "client.setting.themes.light.extended_palette"
@@ -839,10 +839,10 @@ def exercise_themes(session, title, target, intent, *, check, wait_for, save_rep
     setting(day_ext, False)
     basic = swatches()
     check(basic[0] == light_inks[0] and basic[1] != light_inks[1], "Disabling extended colors changed an ANSI entry or kept an override.")
-    setting(use_palette, False)
-    unthemed = swatches()
-    check(unthemed[0] != basic[0] and unthemed[1] == basic[1], "The terminal palette switch did not restore the standard colors.")
-    setting(use_palette, True)
+    setting(force_palette, True)
+    forced = swatches()
+    check(forced == basic, "Forcing text colors changed the theme's indexed palette.")
+    setting(force_palette, False)
     setting(day_ext, True)
     check(swatches() == light_inks, "Restoring the light palette lost the extended entry.")
     setting(scheme_id, "dark")
@@ -853,7 +853,7 @@ def exercise_themes(session, title, target, intent, *, check, wait_for, save_rep
     check(generated[0] == dark_inks[0] and generated[1] != dark_inks[1], "Generating extended colors changed the ANSI palette.")
     setting(night_ext, False)
     check(swatches() == dark_inks, "Disabling generation lost an imported color.")
-    evidence("palette-switches", light=light_inks, dark=dark_inks, standard=unthemed, generated=generated, panes=both(ink))
+    evidence("palette-switches", light=light_inks, dark=dark_inks, standard=basic, forced=forced, generated=generated, panes=both(ink))
     session.snapshot("theme-two-panes-dark", title)
 
     expected = profile()

@@ -252,6 +252,22 @@ def exercise_owners(session, title, target, sample, intent, invoke, *, check, wa
         left = wait_for("the first client on Studio", lambda: attached(target, first))
         right = wait_for("the second client on the new session", lambda: attached(sid, other_client))
         check(left != right, "Both windows share a Rex connection.")
+        # OTalk derives the application ID from the profile. These windows
+        # share a title and executable but belong to different clients.
+        check(first["app_id"] != other_client["app_id"] and first["pid"] != other_client["pid"]
+              and all(w["app_id"].startswith("olo.otalk.") and w["title"] == title
+                      and Path(f"/proc/{w['pid']}/exe").samefile(session.program) for w in (first, other_client)),
+              "The two profiles need independent OTalk windows.")
+        activate(other_client)
+        check(selected(send) == sid and selected() == target, "Activating the second client switched sessions.")
+        for shown in (True, False, True):
+            check(action("client.visibility.toggle") == {"shown": shown}, "The other client determined visibility.")
+            wait_for("only Studio to change visibility",
+                     lambda: (a := live(first)) and (b := live(other_client))
+                     and a["minimized"] != shown and a["focused"] == shown and not b["minimized"] and b["focused"] != shown, 8)
+            check(selected(send) == sid and selected() == target, "Toggling one process changed a selected session.")
+        activate(other_client)
+        record("visibility", separate_profiles=True, other_client_visible=True, same_selections=True)
         trace = []
 
         def status(w, name):
@@ -303,6 +319,17 @@ def exercise_owners(session, title, target, sample, intent, invoke, *, check, wa
             return editor
 
         left = draft()
+        try:
+            action("client.visibility.toggle")
+        except RuntimeError as error:
+            check("Answer the prompt first." in str(error), "An unrelated error blocked the visibility command.")
+        else:
+            raise RuntimeError("Visibility hid a pending shortcut decision.")
+        field(left, f"Save again to take this shortcut from {EXIT}.")
+        field(left, "Shortcut", "TextInput", value="outer/j")
+        check(live(left)["focused"] and not live(first)["minimized"] and not os.path.lexists(shortcut),
+              "The pending shortcut, focus or workspace changed.")
+        record("pending shortcut", visibility_refused=True, selected=True, unsaved=True)
         right = draft()
         changed = script(file, CLEAR)
         check(changed > original_generation, "The server did not advance its keymap.")

@@ -249,8 +249,9 @@ def exercise(session, title, target, intent, *, check, wait_for, save_report, vi
 
         # Make the first alert after a restart audible except for the saved volume.
         setting("system_notifications", True)
-        setting("sounds", True)
-        setting("status_error", dict(tabs=True, dock_badge=True, notifications=True, sound=True, sound_name="error"))
+        check(initial[ACTIVITY + "sounds"] is False and action(ACTIVITY + "sounds") is True,
+              "The sound switch did not turn on from its default.")
+        changed.add("sounds")
         setting("sound_volume", 0)
         setting("terminal", False)
         silent = saved()
@@ -300,6 +301,15 @@ def exercise(session, title, target, intent, *, check, wait_for, save_report, vi
                 hide()
                 try:
                     observe("Restarted", "7501;id=build:state=error:msg=Restarted", state="error", cue=CUES["error"])
+                    # Check the stock status rules before changing any channel.
+                    level = initial[ACTIVITY + "sound_volume"]
+                    setting("sound_volume", level)
+                    check(all(initial[ACTIVITY + "status_" + state] == saved()[ACTIVITY + "status_" + state]
+                              for state in STATUS), "The master switch changed a status rule.")
+                    for state, sound in (("working", None), ("blocked", "attention"), ("error", "error"), ("done", "success")):
+                        stage = "Default" + state.title()
+                        observe(stage, f"7501;id=build:state={state}:msg={stage}", state=state, delivered=bool(sound),
+                                cue=CUES[sound] if sound else None, volume=level if sound else 0)
                     status("Compiling", "working", "loading")
                     # Neither the tab indicator nor the position of a copy notice
                     # controls a desktop banner. Keep terminal alerts disabled.

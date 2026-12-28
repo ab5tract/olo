@@ -14,7 +14,9 @@ Run --client-case close alone to answer protected questions for new
 private shells and verify Undo. The starting Studio tabs stay open.
 Use --client-case groups alone to repeat a protected child tab close, tear
 off the restored child and move its group between two private sessions.
-Build olo-preferences for hosts, restart and setup. Run hosts alone
+Build olo-preferences for hosts, restart, setup and open-url. The open-url
+case changes only the private host’s permissions and tests a fixed link
+receiver and a forwarded callback on its own loopback. Run hosts alone
 for saved connections with a second private server. Restart needs
 its own disposable executable and an unsupervised private desktop.
 Use --client-case update-review with olo-session, olo-preferences and
@@ -24,6 +26,8 @@ Only update-accept and update-install confirm Install & Reload, each in
 its own disposable copy on this private desktop. These use the same binaries
 as update-review. They replace the client, session and window server.
 Use --client-case host-reminders for Activity grouping and a saved host reconnect.
+Use --client-case server-restart-host with a second host selected. The
+local restart must leave that host's client and program running.
 Use --client-case server-restart alone to cancel and retry a restart on a
 private local server. The second request ends the fixture shell and checks
 the same client can open a new one after reconnecting.
@@ -43,6 +47,7 @@ Use --client-case appearance alone to check the active terminal and keyboard in 
 Use --client-case split-input for split controls, cell hits and inactive window outlines.
 Use --client-case terminal-input for Alt, AltGr, composition and pinch gestures.
 Use --client-case terminal-resize for delayed program redraws during a divider drag.
+Use --client-case terminal-marks for stacked accents and split UTF-8 writes.
 Run --client-case split-motion alone for pane opacity, images and outline transitions.
 Use --client-case appearance-restart for mouse targets and settings across four relaunches.
 Use --client-case agents alone to preview, install and undo a skill in an empty test home.
@@ -2307,10 +2312,17 @@ def exercise_activity(session, title, target, intent, observe):
               and {b["block_id"] for layer in extra["layers"] for b in layer["blocks"]} == {left, right}
               and {w["window_id"]: w["focused_block_id"] for w in live["windows"] if w != extra} == original,
               "Studio changed while checking split reminders.")
+        return extra["focused_block_id"]
 
     session.find(split_name, title, role="Tab")
-    verify_split()
-    check(action("client.tab.unread", window_id=test_tab, unread=True) is True, "Could not mark the split tab.")
+    focus = verify_split()
+    check(focus in (left, right), "The background split has no focused pane.")
+    check(action("client.tab.unread", window_id=test_tab, unread=True) is True, "Could not mark the named tab’s focused pane.")
+    observe("split-focus", 1, checked_tab=test_tab)
+    check(action("client.tab.unread", block_id=focus) is False, "The command marked another pane.")
+    observe("split-focus-cleared", 0, checked_tab=test_tab)
+    for pane in (left, right):
+        check(action("client.tab.unread", block_id=pane, unread=True) is True, "Could not mark a split pane.")
     observe("split-both", 1, checked_tab=test_tab)
     check(action("client.tab.mute", window_id=test_tab, muted=True) is True, "Could not mute the split.")
     observe("split-muted", 0, muted=True, checked_tab=test_tab)
@@ -4695,9 +4707,11 @@ def workspace(args):
                                      sessions=sessions, view=view, rpc=rpc)
             check(not session.failures, f"Review the Quick Terminal layouts in {session.failures}.")
             return
-        if args.client_case == ["server-restart"]:
+        if args.client_case in (["server-restart"], ["server-restart-host"]):
             case = runpy.run_path(str(Path(__file__).with_name("otalk-rex-restart")))
-            case["exercise"](session, title, sample, invoke, intent, check=check, wait_for=wait_for, save_report=save_report, other=rpc)
+            with contextlib.ExitStack() as resources:
+                case["exercise"](session, title, sample, invoke, intent, check=check, wait_for=wait_for,
+                                 save_report=save_report, other=rpc, resources=resources)
             return
         session.launch("open", "rex")
         active = session.front(title)
@@ -4749,7 +4763,7 @@ def workspace(args):
             case["exercise"](session, title, target, intent, check=check, wait_for=wait_for, save_report=save_report, rpc=rpc, view=view)
             check(not session.failures, f"Review the workspace layouts in {session.failures}.")
             return
-        if args.client_case in (["drag"], ["remote-drag"], ["relay"], ["remote-files"]):
+        if args.client_case in (["drag"], ["remote-drag"], ["relay"], ["remote-files"], ["open-url"]):
             check(REX == ["/usr/bin/rex", "--server=unix:///work/rex.sock", "--autostart=false"],
                   "The drag case requires the isolated Rex client.")
             drag = runpy.run_path(str(Path(__file__).with_name("otalk-rex-drag")))
@@ -4774,13 +4788,14 @@ def workspace(args):
                                 save_report=save_report, view=view, rpc=rpc, close_tab=close_tab)
             check(not session.failures, f"Review the workspace layouts in {session.failures}.")
             return
-        if args.client_case in (["theme-panes"], ["tab-marks"]):
-            themes = runpy.run_path(str(Path(__file__).with_name("otalk-rex-theme-panes")))
+        if args.client_case in (["theme-panes"], ["tab-marks"], ["theme-server"]):
+            driver = "otalk-rex-palette" if args.client_case == ["theme-server"] else "otalk-rex-theme-panes"
+            themes = runpy.run_path(str(Path(__file__).with_name(driver)))
             themes["exercise"](session, title, target, intent, sample, check=check, wait_for=wait_for,
                                save_report=save_report, view=view, rpc=rpc, close_tab=close_tab)
             check(not session.failures, f"Review the workspace layouts in {session.failures}.")
             return
-        if args.client_case in (["split-input"], ["split-motion"], ["terminal-input"], ["terminal-resize"]):
+        if args.client_case in (["split-input"], ["split-motion"], ["terminal-input"], ["terminal-resize"], ["terminal-marks"]):
             split = runpy.run_path(str(Path(__file__).with_name("otalk-rex-split-input")))
             split["exercise"](session, title, target, intent, sample, check=check, wait_for=wait_for,
                               save_report=save_report, view=view, rpc=rpc)
@@ -4910,8 +4925,9 @@ STANDALONE = {
     "split-input": ("split-input",),
     "terminal-input": ("split-input", "input"),
     "terminal-resize": ("split-input", "effects", "resize"),
+    "terminal-marks": ("split-input", "effects", "marks"),
     "split-motion": ("split-input", "effects", "split-motion"),
-    "theme-panes": ("theme-panes",), "tab-marks": ("theme-panes",),
+    "theme-panes": ("theme-panes",), "tab-marks": ("theme-panes",), "theme-server": ("palette",),
     "theme-indexed": ("themes",), "theme-roles": ("themes",),
     "close": ("close",), "close-focused": ("close",), "close-input": ("close",), "cross-host": ("hosts", "cross-host", "input"),
     "drag": ("drag",), "groups": ("close", "groups"), "hosts": ("hosts",),
@@ -4919,12 +4935,14 @@ STANDALONE = {
     "migration": ("migration",),
     "migration-agent": ("migration",), "migration-copy": ("migration",),
     "update-accept": ("update",), "update-install": ("update",),
+    "server-restart-host": ("hosts", "restart"),
     "server-restart": ("restart",),
     "update-review": ("update",),
     "quick-reload": ("quick-reload",),
     "quick-remote": ("hosts", "quick-remote"),
     "host-reminders": ("hosts", "host-reminders"),
     "quick": ("quick",), "relay": ("drag", "hosts"), "remote-drag": ("drag", "hosts"),
+    "open-url": ("drag", "hosts", "open-url", "files"),
     "remote-files": ("drag", "hosts", "remote-files", "files"), "rendering": ("rendering",),
     "notifications": ("notifications", "notification-sound"),
     "reminders": ("reminders",),
@@ -5034,7 +5052,7 @@ def sandbox(scratch, out, args):
                 programs.append("olo-tracker")
             if args.client_case == ["remote-files"]:
                 programs.append("olo-pbcopy")
-            if args.client_case in (["hosts"], ["restart"], ["quick"], ["setup"]):
+            if args.client_case in (["hosts"], ["restart"], ["quick"], ["setup"], ["open-url"]):
                 programs.append("olo-preferences")
             if "reload" in (args.client_case or ()) or args.client_case in (["sessions"], ["tab-return"], ["quick-reload"]):
                 programs.append("olo-session")

@@ -79,7 +79,7 @@ def changes(sample):
         "terminal.advanced_fonts.smoothing": False,
         "terminal.advanced_fonts.fallback_fonts": "Noto Sans, Noto Color Emoji",
         "terminal.colors.contrast": False,
-        "terminal.colors.palette": False,
+        "terminal.colors.palette": True,
         "terminal.colors.bold_bright": "dark_themes",
         "terminal.colors.display_p3": True,
         "terminal.cursor.blink": "custom",
@@ -594,6 +594,121 @@ def exercise_settings(session, title, target, intent, sample, invoke, *, check, 
                              value=edits[PREFIX + "terminal.advanced_fonts.character_spacing"])
     check(window["surface"] == panel["surface"] and profile() == changed, "A link changed another window or a value.")
     evidence["panel_reused"] = True
+
+    # A query stays in the same book as Developer mode changes.
+    developer = PREFIX + "developer.mode.enabled"
+    anchor = PREFIX + "developer.experimental.terminal_anchor"
+    combined = PREFIX + "developer.experimental.new_quick_switcher"
+    session.fill("Find a setting", PANEL, "Combined search")
+    session.find("Combined search", PANEL, role="CheckBox")
+    check(command(developer, value=False) is False, "Developer mode stayed on.")
+    session.find("Developer mode", PANEL, role="CheckBox")
+    session.find("Turn on Developer mode to see experimental settings.", PANEL, role="Label")
+    check(not session.locate("Combined search", PANEL, role="CheckBox"), "The experiment stayed in the results.")
+    session.fill("Find a setting", PANEL, "Terminal alignment")
+    session.find("Developer mode", PANEL, role="CheckBox")
+    check(not session.locate("Terminal alignment", PANEL, role="ComboBox"), "The other experiment stayed visible.")
+    session.fill("Find a setting", PANEL, anchor)
+    session.find("Terminal alignment", PANEL, role="ComboBox", value=edits[anchor])
+    check(command(combined, value=False) is False and command(combined, value=True) is True,
+          "An explicit experiment command depended on the Preferences filter.")
+    session.fill("Find a setting", PANEL, "Combined search")
+    session.click("Developer mode", PANEL, "CheckBox")
+    session.find(lambda n: n.get("name") == "Combined search" and n.get("checked"), PANEL, role="CheckBox")
+    session.find("Find a setting", PANEL, role="TextInput", value="Combined search")
+    check(profile() == changed and current() == before, "Restoring Developer mode changed the profile or workspace.")
+    evidence["developer"] = dict(hidden=2, hint=True, exact_id=True, explicit_commands=True, restored=True)
+    save_report("settings", evidence)
+    def provider_sockets():
+        import socket
+
+        path_id = PREFIX + "remote_hosts.ssh.custom_path"
+        choice = PREFIX + "remote_hosts.ssh.agent"
+        providers = {"1password": "1Password", "bitwarden": "Bitwarden", "yubikey_agent": "YubiKey Agent", "gpg_agent": "GnuPG Agent"}
+        names = ["Custom", *providers.values()]
+        mappings = {}
+
+        def pick(control, label, expected_names):
+            old = session.find(control, PANEL, role="ComboBox")[1]["value"]
+            check(old != label, "Expected to change " + control)
+            session.click(control, PANEL, "ComboBox")
+
+            def menu():
+                for tree in session.menu(tree=True):
+                    rows = [n for n in tree["nodes"] if n["role"] == "MenuItem" and n["enabled"]]
+                    if [n["name"] for n in rows] == expected_names and session.menu(window_picture=tree["surface"]).get("ready"):
+                        return next((i for i, n in enumerate(rows) if n.get("selected")), -1),
+
+            selected, = wait_for(control + " choices", menu, 5)
+            target_index = expected_names.index(label)
+            for _ in expected_names:
+                if selected == target_index:
+                    break
+                session.kit("key", 108 if selected < target_index else 103)
+                selected, = wait_for("menu highlight", lambda: (found := menu()) and found[0] != selected and found, 5)
+            check(selected == target_index, "Could not highlight " + label)
+            session.kit("key", 57)
+            session.find(control, PANEL, role="ComboBox", value=label)
+
+        def verify(active):
+            wanted = dict(changed, values=dict(changed["values"], **{choice: active}))
+            if mappings:
+                wanted["agent_sockets"] = mappings.copy()
+            check(profile() == wanted, "Changing the SSH agent changed another preference.")
+            check(json.loads(path.read_bytes())["version"] == (3 if mappings else 2), "Unexpected socket profile version.")
+
+        verify("custom")
+        for term in providers.values():
+            session.fill("Find a setting", PANEL, term)
+            session.find("Enter the agent’s absolute socket path.", PANEL, role="Label")
+            session.find("Socket for", PANEL, role="ComboBox", value="Custom")
+            session.find("Custom socket", PANEL, role="TextInput", value=edits[path_id])
+        session.fill("Find a setting", PANEL, choice)
+        session.find("Add agents under “Custom socket”.", PANEL, role="Label")
+        pick("SSH agent", "system", ["system", "custom"])
+        verify("system")
+        session.fill("Find a setting", PANEL, path_id)
+        session.find("Custom socket", PANEL, role="TextInput", value=edits[path_id])
+        # Only the node remains after bind. Nothing listens, sends or connects.
+        with tempfile.TemporaryDirectory(dir="/work", prefix="rex-paths-") as temp:
+            for token, name in providers.items():
+                location = str(Path(temp) / token)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as node:
+                    node.bind(location)
+                pick("Socket for", name, names)
+                session.find(lambda n: n.get("name") == "Custom socket" and not n.get("value"), PANEL, role="TextInput")
+                session.fill("Custom socket", PANEL, location)
+                session.click("Apply", PANEL)
+                session.find("Apply", PANEL, role="Button", enabled=False)
+                mappings[token] = location
+                verify("system")
+
+            session.fill("Find a setting", PANEL, choice)
+            pick("SSH agent", "1Password", ["system", *providers.values(), "custom"])
+            verify("1password")
+            for token in ["bitwarden", "yubikey_agent", "gpg_agent", "custom"]:
+                check(command(choice) == token, "The SSH agent command skipped " + token)
+                session.find("SSH agent", PANEL, role="ComboBox", value=providers.get(token, token))
+                verify(token)
+            check(command(choice) == "system", "The SSH agent cycle did not return to System.")
+            verify("system")
+            check(command(choice, value="custom") == "custom", "Could not select the original custom socket.")
+            verify("custom")
+
+            session.fill("Find a setting", PANEL, path_id)
+            session.find("Custom socket", PANEL, role="TextInput", value=edits[path_id])
+            for token, name in providers.items():
+                pick("Socket for", name, names)
+                session.find("Custom socket", PANEL, role="TextInput", value=mappings.pop(token))
+                session.click("Revert", PANEL)
+                session.find("Revert", PANEL, role="Button", enabled=False)
+                verify("custom")
+
+        check(current() == before and session.ipc("get_settings")["settings"]["rex"] == local, "Socket edits changed a workspace or desktop setting.")
+        evidence["agent_sockets"] = dict(configured=list(providers), versions=[2, 3, 2], menu=True, cycle=True, wrap=True, hints=True, restored=True)
+        save_report("settings", evidence)
+
+    provider_sockets()
     for key, value in edits.items():
         session.fill("Find a setting", PANEL, key)
 

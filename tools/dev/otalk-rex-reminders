@@ -119,6 +119,11 @@ def exercise(session, title, studio, intent, *, owner, observe, check, wait_for,
     observe("other-instance", 1, checked_tab=current)
     check(action(mute, window_id=other) is False, "The client lost the original tab’s mute.")
     observe("unmuted-both", 2)
+    check(action(mute) is True, "Mute did not target the selected tab.")
+    observe("muted-current", 1, muted=True, checked_tab=current)
+    check(action(mute) is False, "A second toggle did not unmute the selected tab.")
+    observe("unmuted-current", 2, checked_tab=current)
+    visible(studio, current, original[current])
     for tab in (other, current):
         check(action(unread, window_id=tab) is False, "A restored mark was lost.")
     observe("read-both", 0)

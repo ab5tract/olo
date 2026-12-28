@@ -395,6 +395,26 @@ def exercise_quick(session, title, intent, *, check, wait_for, save_report, sess
         select(owner, studio, back)
         wait_for("an inactive panel over the second workspace",
                  lambda: len(rows := layers()) == 1 and rows[0]["surface"] == layer["surface"] and not rows[0]["active"])
+        # Studio and Chart Room share the same title. Hiding them must
+        # leave the pinned layer alone and bring Studio back in front.
+        pair = {(w["id"], w["surface"]) for w in [owner, second]}
+        for show in (False, True):
+            reply = intent("RunRexActionIntent", action="client.visibility.toggle")
+            check(reply["result"] == "actions" and reply["results"] == [dict(shown=show)],
+                  "The workspace group did not change visibility.")
+
+            def visibility():
+                group = [w for w in session.screen() if w["pid"] == pid]
+                return ({(w["id"], w["surface"]) for w in group} == pair
+                        and all(w["minimized"] != show and not w.get("settling") for w in group)
+                        and [w["id"] for w in group if w["focused"]] == ([owner["id"]] if show else []))
+
+            wait_for("the original focus order on both displays", visibility, 8)
+            [retained] = layers()
+            check(retained["surface"] == layer["surface"] and not retained["active"] and identity() == shell,
+                  "Toggling the workspace group changed Quick Terminal.")
+        wait_for("the original Studio selection after showing the client", lambda: current(studio, back))
+        record("visibility", restored_studio=True, same_layer=True, same_shell=True)
         instance = rpc("server.status")["instance_id"]
         query = urlencode(dict(instance_id=instance, session_id=sid, window_id=pin["tab"], block_id=block))
         check(identity() == shell and active(owner), "The linked shell or the other workspace changed.")

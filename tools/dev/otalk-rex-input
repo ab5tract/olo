@@ -121,7 +121,7 @@ def smoothing(session, title, owner, place, *, setting, record, check, wait_for,
         if grid["columns"] < 9 or grid["rows"] < 4:
             return
         if not (-.1 <= (pane["width"] - 34) * scale - grid["columns"] * cw < cw + .1
-                and -.1 <= (pane["height"] - 22) * scale - grid["rows"] * ch < ch + .1):
+                and -.1 <= (pane["height"] - 11) * scale - grid["rows"] * ch < ch + .1):
             return
         app.wait_for_picture(w["surface"], time.monotonic() + 5, "terminal ink")
         with tempfile.TemporaryDirectory(dir=DESK) as folder:
@@ -129,7 +129,7 @@ def smoothing(session, title, owner, place, *, setting, record, check, wait_for,
             app.kit("shot", path, *(w["content"][key] for key in ("x", "y", "width", "height")))
             with Image.open(path) as frame:
                 x = round((pane["x"] + 17) * scale)
-                y = round((pane["y"] + 11) * scale)
+                y = round(pane["y"] * scale)
                 rows = [frame.crop((x, y + ch*n + 1, x + 8*cw, y + ch*(n+1) - 1)).convert("RGB") for n in (0, 1)]
         low, high = ImageStat.Stat(rows[0]).extrema[0]
         if high - low > 70 and not ImageChops.difference(*rows).getbbox():

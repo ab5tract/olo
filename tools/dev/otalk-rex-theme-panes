@@ -306,6 +306,8 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
 
             def pair(n, focused=True):
                 session.find("Pane icons per tab", panel, role="Slider", value=str(n), focused=focused)
+                session.find(str(n), panel, role="Label")
+                session.find(lambda r: r.get("selected") and str(n) in r["name"].split("  "), panel, role="Row")
                 result = []
                 for word, cap in [("Top", 5), ("Left", 3)]:
                     w, node = session.find(word, panel, role="Image", value=str(min(n, cap)))

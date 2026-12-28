@@ -55,7 +55,7 @@ def exercise(session, title, owner, pad, *, screen, focus, grid, send, setting,
         nx, ny, cw, ch = wait_for("the terminal’s cell grid", lambda: grid(index, pane), 6)
         check(nx >= 24 and ny >= 16, "The terminal is too small for the image and text sample.")
         x = round((pane["x"] + pad[0]) * scale)
-        y = round((pane["y"] + pad[1]) * scale)
+        y = round(pane["y"] * scale)
         return x, y, cw, ch
 
     cells = [anchor(i, pane) for i, pane in enumerate(panes)]

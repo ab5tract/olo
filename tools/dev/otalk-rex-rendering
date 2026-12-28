@@ -123,6 +123,7 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
     set_value(PAD + "horizontal", 19)
     set_value(PAD + "vertical", 13)
     set_value(COLOR + "contrast", False)
+    set_value(COLOR + "display_p3", False)
     set_value(SELECT + "foreground", "cell_background")
     set_value(SELECT + "background", "cell_foreground")
     set_value(CURSOR + "style", "underline")
@@ -372,7 +373,7 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
               r"\033[38;2;98;98;98;48;2;94;94;94mMMMMMMMM"
               r"\033[38;2;202;202;202;48;2;206;206;206mMMMMMMMM\033[0m\n"
               r"\033[1;31mMMMMMMMM\033[0m\n"
-              r"\033[48;5;41m        \033[0m\033[41m        \033[0m\n"
+              r"\033[48;5;41m        \033[0m\033[41m        \033[0m\033[38;2;61;198;181mMMMM\033[0m\n"
               r"\033[38;2;246;202;66;48;2;23;74;101m  gel-box  \033[0m\n"
               r"finished\n\033[6 q'")
     write(script + "\r")
@@ -404,8 +405,8 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
     def slot(expected):
         return observe("indexed background", lambda im: median(cell(im, 6)), expected)
 
-    def ink(image, row, color):
-        patch = cell(image, row)
+    def ink(image, row, color, start=0, count=8):
+        patch = cell(image, row, start, count)
         pixels = patch.get_flattened_data() if hasattr(patch, "get_flattened_data") else patch.getdata()
         return sum(distance(p, color) <= 8 for p in pixels)
 
@@ -427,10 +428,10 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
             target_ink = (243, 124, 47) if bright else (8, 115, 147)
             observe(choice + " on " + mode, lambda im: ink(im, 5, target_ink), lambda n: n >= 8)
         record(mode, background=bg, custom=custom, standard=standard, bold_choices=4)
-    set_value(COLOR + "palette", False)
-    slot(lambda rgb: distance(rgb, standard) <= 3)
-    # A foreground on a pale cell must get darker even when a custom
-    # palette is off. Exclude one boundary pixel at fractional origins.
+    check(not profile()["values"][PREFIX + COLOR + "palette"], "The client forced text colors without a request.")
+    slot(lambda rgb: distance(rgb, CUSTOM) <= 3)
+    # Manual contrast can darken ink without forcing the text palette.
+    # Exclude one boundary pixel at fractional origins.
     def pale(im):
         patch = cell(im, 4, 8, 8)
         return ImageStat.Stat(patch.crop((1, 1, patch.width - 1, patch.height - 1))).extrema[0][0]
@@ -442,28 +443,37 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
     corrected = observe("darker ink on the pale cell", pale, lambda value: value < 170)
     set_value(COLOR + "contrast", False)
     observe("restored light ink", pale, lambda value: value == original)
-    record("contrast_without_palette", light=[original, corrected], restored=True)
+    record("manual-contrast", light=[original, corrected], restored=True)
     set_value(palette, "dark")
     background(DARK)
     set_value(COLOR + "palette", True)
     slot(lambda rgb: distance(rgb, CUSTOM) <= 3)
+    check(not profile()["values"][PREFIX + COLOR + "contrast"], "Automatic contrast changed the manual choice.")
+    set_value(COLOR + "palette", False)
     set_value(COLOR + "contrast", True)
     raised = observe("increased contrast", lambda im: ImageStat.Stat(cell(im, 4)).extrema[0][1], lambda v: v >= 130)
     set_value(COLOR + "contrast", False)
     low = observe("original contrast", lambda im: ImageStat.Stat(cell(im, 4)).extrema[0][1], lambda v: 95 <= v <= 103)
     record("palette", restored=True, contrast=[low, raised])
 
-    # These swatches are authored in sRGB. A surface may decline P3.
-    # Change the palette after each request to observe a fresh frame.
+    # The desktop returns sRGB pixels even for a P3 swapchain. The enabled
+    # values below are Display P3 converted to sRGB with Olo's 2.2 curve.
     samples = []
     for p3 in (True, False):
         set_value(COLOR + "display_p3", p3)
-        set_value(COLOR + "palette", False)
-        plain = slot(lambda rgb: distance(rgb, standard) <= 4)
-        set_value(COLOR + "palette", True)
-        authored = slot(lambda rgb: distance(rgb, CUSTOM) <= 4)
-        background(DARK)
-        samples.append(dict(requested_p3=p3, standard=plain, custom=authored))
+        normal, custom = ((0, 219, 77), (224, 0, 163)) if p3 else (standard, CUSTOM)
+        paper, target_ink = ((0, 75, 104), (0, 201, 181)) if p3 else (INK, (61, 198, 181))
+        # Toggling the source alone must update the same cached glyphs.
+        count = observe("program ink after a gamut switch", lambda im: ink(im, 6, target_ink, 16, 4), lambda n: n >= 8)
+        ground = observe("program background after a gamut switch", lambda im: median(cell(im, 7, 0, 2)),
+                         lambda rgb: distance(rgb, paper) <= 4)
+        set_value("themes.dark.extended_palette", False)
+        plain = slot(lambda rgb: distance(rgb, normal) <= 4)
+        set_value("themes.dark.extended_palette", True)
+        authored = slot(lambda rgb: distance(rgb, custom) <= 4)
+        base = background((10, 24, 35) if p3 else DARK)
+        samples.append(dict(requested_p3=p3, standard=plain, custom=authored, background=base,
+                            program_background=ground, ink_target=target_ink, ink_pixels=count))
     # The renderer reports the swapchain it obtained independently of
     # the saved preference and the screenshot's sRGB encoding.
     log = desk / "desks" / session.name / "otalk.log"
@@ -658,9 +668,9 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
     write(r"printf '\033]11;#721f53\007'" + "\r")
     fills = dict(automatic=padding("program padding", program))
     set_value(PAD + "program_background", False)
-    fills["theme"] = padding("theme padding", DARK)
+    fills["without_header"] = padding("program padding with header tint off", program)
     set_value(PAD + "program_background", True)
-    for option, expected in (("always", DARK), ("off", None), ("automatic", program)):
+    for option, expected in (("always", program), ("off", None), ("automatic", program)):
         set_value(PAD + "color", option)
         fills[option] = padding(option, expected)
     write(r"printf '\033]111\007\033[0 q'" + "\r")
@@ -704,7 +714,8 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
         if not w or w.get("surface") != owner["surface"] or w["pid"] != owner["pid"]:
             return
         panes = sorted((n for n in nodes if n["role"] == "Terminal" and not n.get("offscreen")), key=lambda n: n["x"])
-        if len(panes) == 2:
+        headers = [n for n in nodes if n["role"] == "Button" and n.get("name") == "Close Pane" and not n.get("offscreen")]
+        if len(panes) == len(headers) == 2:
             return panes
 
     wait_for("both Studio panes", both_panes, 8)
@@ -734,7 +745,7 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
             if grid["columns"] < 10 or grid["rows"] < 4:
                 return
             x0 = round((pane["x"] + 19) * scale)
-            y0 = round((pane["y"] + pad) * scale)
+            y0 = round(pane["y"] * scale)
             rows = [image.crop((x0, y0 + n * line + 1, x0 + advance * 8, y0 + (n + 1) * line - 1)) for n in (0, 1)]
             lo, hi = ImageStat.Stat(rows[0]).extrema[0]
             if hi - lo < 36 or changed(*rows):
@@ -768,7 +779,7 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
     set_value(family, before[PREFIX + family])
     check(difference == [0, 0], "An unavailable face changed the selected family or left stale glyphs.")
 
-    for path in (ALIGN, SELECT+"background", SELECT+"foreground", SELECT+"corners", COLOR+"contrast",
+    for path in (ALIGN, SELECT+"background", SELECT+"foreground", SELECT+"corners", COLOR+"contrast", COLOR+"display_p3",
                  "themes.dark.palette", "themes.light.palette", "themes.dark.extended_palette",
                  "themes.light.extended_palette", palette, PAD+"horizontal", PAD+"vertical", "terminal.typography.size"):
         set_value(path, before[PREFIX+path])

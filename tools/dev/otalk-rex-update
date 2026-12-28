@@ -239,6 +239,35 @@ def exercise(session, title, studio, intent, *, check, wait_for, save_report, rp
 
     confirm = {"update-accept": "accept", "update-install": "install"}.get(session.args.client_case[0])
     progress = {"programs": NEWER, "local_build": True}
+    if not confirm:
+        # Asking for the status returns data. Choosing it from the palette
+        # must give the person a window with the matching offer.
+        name = "status"
+        unchanged()
+        check(action("status") == before and session.front(title)["pid"] == pid,
+              "Reading the update status changed the workspace.")
+        palette = "Olo Rex Client Command Palette"
+        intent("RunRexActionIntent", action="client.palette.toggle")
+        window, _ = session.find("Filter commands", palette, role="TextInput", focused=True)
+        check(window["pid"] == pid, "Expected the private workspace palette.")
+        session.fill("Filter commands", palette, "client.update.status")
+        session.find("client.update.status", palette, role="Label")
+        session.click("Run", palette)
+        session.gone(palette)
+        about = session.front(ABOUT)
+        check(running(about["pid"], "olo-preferences"), "Another process opened Software Update.")
+        session.find("A new build of Olo is ready.", ABOUT, role="Label")
+        session.find("Review & Install…", ABOUT, role="Button", enabled=True)
+        session.find("Includes the window server, the session and OTalk. Your windows stay open.", ABOUT, role="Label")
+        check(owner.get("kept"), "The compositor reported that the private client would close.")
+        check(not any(w["title"] == DIALOG for w in session.screen()), "Showing the status requested installation.")
+        session.snapshot("update-status", ABOUT)
+        session.ipc("close", id=about["id"])
+        session.gone(ABOUT)
+        session.front(title)
+        unchanged()
+        progress["status"] = dict(palette=True, offer=True, shell_unchanged=True, install_requested=False)
+        save_report("update-review", progress)
     for name in ((confirm,) if confirm else ("accept", "install")):
         unchanged()
         check(action(name) == dict(before, review_requested=True, install_requested=False),

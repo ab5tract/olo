@@ -252,7 +252,49 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
         guard_local()
         saved = settings()["rex"]
         check(invoke("inventory")["current"]["host"] == host, "The selected host changed before Permissions.")
-        check(client("client.permissions") is None, "Unexpected Permissions response.")
+        before = settings()
+        if hold:
+            check(client("host.permissions") is None, "The direct inspector returned an unexpected result.")
+        else:
+            check(client("client.permissions") is None, "Unexpected Permissions response.")
+
+            def page():
+                workspace()
+                session.find("Host tools", title, role="ComboBox", value="Permissions")
+                for label in ("Host Permissions…", "Device Access…", "Sound Preferences…", "Notifications…"):
+                    session.find(label, title, role="Button", enabled=True)
+                check(settings() == before and invoke("inventory")["current"]["host"] == host,
+                      "The Permissions page changed a setting or switched hosts.")
+
+            page()
+            if host != "local":
+                log = Path("/out/host-server.log")
+                offset = log.stat().st_size
+                session.click("Device Access…", title)
+                access = wait_for("the protected device report", lambda: window("Device Access"), 8)
+                wait_for("the remote access policy", lambda: b"netapi_method=server.status rpc_status=200"
+                         in log.read_bytes()[offset:], 8)
+                check(not any(t.get("surface") == access["surface"] for t in session.menu(tree=True))
+                      and same(window("Device Access") or {}, access), "The private report changed or exposed its contents.")
+                session.ipc("close", id=access["id"])
+                session.gone("Device Access")
+                page()
+                for label, caption, tab in (("Sound Preferences…", "Sound", "Devices"),
+                                            ("Notifications…", "Notifications Preferences", "Applications")):
+                    session.click(label, title)
+                    pane = wait_for(caption, lambda: window(caption, None), 8)
+                    check(pane["pid"] != owner["pid"]
+                          and Path(f"/proc/{pane['pid']}/exe").samefile("/target/debug/olo-preferences"),
+                          "A device shortcut left private desktop Preferences.")
+                    session.pid = pane["pid"]
+                    shown, _ = session.find(lambda n: n.get("name") == tab and n.get("selected"), caption, role="Tab")
+                    check(same(shown, pane) and same(window(caption, pane["pid"]) or {}, pane),
+                          "The device shortcut opened another window or tab.")
+                    session.ipc("close", id=pane["id"])
+                    session.gone(caption)
+                    page()
+                record("permissions page", device_access=True, sound="Devices", notifications="Applications", settings_unchanged=True)
+            session.click("Host Permissions…", title)
         caption = name + " · Olo Rex Client"
         panel = wait_for(caption, lambda: window(caption, None), 10)
         check(panel["pid"] != owner["pid"] and Path(f"/proc/{panel['pid']}/exe").samefile("/target/debug/olo-preferences"),
@@ -272,7 +314,10 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
         session.ipc("close", id=panel["id"])
         session.gone(caption)
         workspace()
-        check(settings()["rex"] == saved, "Closing Permissions changed a host or grant.")
+        page()
+        session.click("Done", title)
+        wait_for("Permissions to close", lambda: not session.locate("Host tools", title, role="ComboBox"))
+        check(settings() == before and settings()["rex"] == saved, "Closing Permissions changed a setting, host or grant.")
         record("client.permissions", local=local_host, matched=True, unchanged=True)
 
     def tools(address, revision):
@@ -290,6 +335,10 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
         for name in ("Edit Host…", "Remove Host…"):
             session.find(name, title, role="Button", enabled=True)
 
+        choose("Host tools", title, "Recovery")
+        session.find("Diagnostics…", title, role="Button", enabled=True)
+        check(not session.locate("Restart Rex Server…", title, role="Button"),
+              "Host Tools offered a managed restart on an HTTP host.")
         choose("Host tools", title, "Server")
         session.find("Device Access…", title, role="Button", enabled=True)
         # The report is protected. Verify the fresh request on our second
@@ -736,15 +785,17 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
             selected(KEY, fresh[0]["id"], fresh[0]["window_id"])
             permissions(KEY, "Harbor", edited[0]["grants"])
             selected(KEY, fresh[0]["id"], fresh[0]["window_id"])
-            # This server is the second fixture on private loopback. An
-            # HTTP endpoint has no managed restart or confirmation path.
+            # The command always targets this computer. This client
+            # uses an explicit Unix socket that it must not manage.
             check(address == f"http://127.0.0.1:{listener.server_address[1]}"
                   and again["endpoint"] == address and remote("server.status")["instance_id"] == instance,
                   "The test endpoint changed before the restart refusal.")
             refused(lambda: client("client.server.restart"), "Ask this server’s administrator to restart it.")
             check(programs() == original and remote("server.status")["instance_id"] == instance,
                   "A refused restart affected a server or one of its jobs.")
-            record("client.server.restart", endpoint="http", refused=True, kept_programs=len(original))
+            guard_local()
+            selected(KEY, fresh[0]["id"], fresh[0]["window_id"])
+            record("client.server.restart", active="http", target="custom unix", refused=True, kept_programs=len(original))
 
             # Both ends of this forward are new Unix sockets in the same
             # private fixture. No desktop grants or external ports change.
@@ -1023,7 +1074,7 @@ def exercise_hosts(session, title, studio, intent, invoke, client_id, *, check, 
             clean([])
             session.ipc("close", id=panel["id"])
             wait_for("the inspector to close", lambda: not any(w["id"] == panel["id"] for w in session.screen()))
-            record("client.permissions", removed=True, host_list=True, local_unchanged=True)
+            record("host.permissions", removed=True, host_list=True, local_unchanged=True)
 
             for active in (owner, extra):
                 session.ipc("activate", id=active["id"])

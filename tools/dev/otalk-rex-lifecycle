@@ -165,11 +165,15 @@ def exercise(session, title, studio, intent, sample, client, revision, *, check,
     def add(sid, known, label, program="bash", status=None):
         guard(sid, known)
         if status:
-            check(program == "bash" and status in ("working", "blocked", "done"), "Unknown private report.")
-            # Publish one job report and keep the shell alive to preserve
-            # the same program and record through cancellation and Undo.
+            check(program == "bash" and status in ("working", "blocked", "done", "reports"), "Unknown private report.")
+            # Keep the reporter alive while choosing a result, cancelling or undoing a close.
             job = r"""printf '\033]7501;id=fixture:state=%s\007' "$1"; IFS= read -r line"""
-            options = dict(command=["/bin/bash", "--noprofile", "--norc", "-c", job, "test", status],
+            args = [status]
+            if status == "reports":
+                import base64
+                job = r"""printf '\033]7501;id=lint:state=working:title=%s\007\033]7501;id=pack:state=working:title=%s\007' "$1" "$2"; IFS= read -r line"""
+                args = [base64.b64encode(name).decode() for name in (b"KilnCheck", b"KilnBuild")]
+            options = dict(command=["/bin/bash", "--noprofile", "--norc", "-c", job, "test", *args],
                            shell="none", cwd=str(sample), exit={"on_completion": True})
             result = rpc("session.new_window", session_id=sid, focus=True,
                          layout={"block": {"flavor": "com.superlogical.terminal.shell", "options": options}})
@@ -859,7 +863,40 @@ def exercise(session, title, studio, intent, sample, client, revision, *, check,
         shown(sid, second, 1, b)
         with setting("client.setting.developer.experimental.new_quick_switcher", True):
             choose("Go to Anything", "sleep", third, c)
-        record("process-search", tab=third, block=c)
+            record("process-search", tab=third, block=c)
+            report_tab, reporter = add(sid, known, "Two reports", status="reports")
+
+            def both_reports():
+                jobs = rpc("com.superlogical.terminal.program_status", session_id=sid, block_id=reporter).get("records") or []
+                return sorted((job["id"], job.get("title"), job["state"]) for job in jobs) == [
+                    ("lint", "KilnCheck", "working"), ("pack", "KilnBuild", "working")]
+
+            wait_for("two public titles from one terminal", both_reports, 6)
+            panel = "Go to Anything"
+            address = " · ".join(("local", sid, report_tab, reporter))
+            for command, section, query in (("pane.go_to", "All", "KilnCheck"), ("pane.view_activity", "Activity", "KilnBuild")):
+                action("session.select", session_id=sid, window_id=second)
+                shown(sid, second, 1, b)
+                guard(sid, known)
+
+                def only_report():
+                    win, nodes = session.inspect()
+                    if not win or win["title"] != panel or not win["focused"]:
+                        return
+                    visible = [n for n in nodes if not n.get("offscreen")]
+                    matches = [n for n in visible if n["role"] == "Row"]
+                    scopes = [n.get("name") for n in visible if n["role"] == "Segment" and n.get("selected")]
+                    return (scopes == [section] and len(matches) == 1 and matches[0].get("selected")
+                            and query in matches[0].get("name", "")
+                            and any(n["role"] == "Label" and n.get("name") == address for n in visible))
+
+                reply = ask(command, panel, "Search", query, "Switch", lambda: wait_for(query, only_report, 6))
+                check((reply["session_id"], reply["window_id"], reply["block_id"]) == (sid, report_tab, reporter),
+                      "The report selected a different terminal.")
+                shown(sid, report_tab, 1, reporter)
+                guard(sid, known)
+                check(both_reports(), "Searching changed a report.")
+                record("report-search", action=command, scope=section, query=query, tab=report_tab, block=reporter)
 
 
     def floating_tabs():

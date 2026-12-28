@@ -174,17 +174,17 @@ def exercise_peers(session, owner, sample, studio, originals, *, intent, action,
         wait_for("both resized windows", lambda: all((w := locate(i)) and not w.get("settling")
                  and all(w["frame"][k] == pair[i][k] for k in ("width", "height")) for i in (0, 1)), 8)
 
-    def matches(n, grid):
+    def matches(n, grid, headers):
         cw = grid["cell_width_px"] / session.args.scale
         ch = grid["cell_height_px"] / session.args.scale
         return (cw > 0 and ch > 0 and -.01 <= n["width"] - 2 * padx - grid["columns"] * cw < cw + .01
-                and -.01 <= n["height"] - 2 * pady - grid["rows"] * ch < ch + .01)
+                and -.01 <= n["height"] - (1 if headers else 2) * pady - grid["rows"] * ch < ch + .01)
 
     def grids():
         return {p: {k: v for k, v in size(p).items() if k in ("owner", "columns", "rows", "cell_width_px", "cell_height_px")}
                 for p in processes}
 
-    def observe(stage, front, order, focus, hidden=None, *, ratios=()):
+    def observe(stage, front, order, focus, hidden=None, *, ratios=(), headers=True):
         seen = dict(stage=stage, front=front, expected=order, focused=focus)
 
         def settled():
@@ -210,7 +210,7 @@ def exercise_peers(session, owner, sample, studio, originals, *, intent, action,
             seen.update(sizes=sizes)
             if hidden:
                 check(all(sizes[p] == value for p, value in hidden.items()), "A hidden terminal changed owner or size.")
-            if all(sizes[p]["owner"] == clients[front] and matches(n, sizes[p]) for p, n in zip(order, nodes[front])):
+            if all(sizes[p]["owner"] == clients[front] and matches(n, sizes[p], headers) for p, n in zip(order, nodes[front])):
                 return sizes
 
         try:
@@ -277,7 +277,7 @@ def exercise_peers(session, owner, sample, studio, originals, *, intent, action,
         try:
             check(action(setting, value="hidden") == "hidden", "Could not hide the first client’s pane headers.")
             expect([0, 0], b, "hidden in the first client")
-            previous = observe("headers-hidden", 0, [a, b], b)
+            previous = observe("headers-hidden", 0, [a, b], b, headers=False)
             shortcut(0, "p")
             expect([0, 1], b, "reveal on right")
             shortcut(0, "h")

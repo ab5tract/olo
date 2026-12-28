@@ -44,6 +44,17 @@ def receiver():
             elif command in (b"p", b"n"):
                 os.write(1, (purple if command == b"p" else normal) + b"\x1b[2J\x1b[HStudio")
                 print(command.decode(), file=out, flush=True)
+            elif command == b"f":
+                cols, rows = os.get_terminal_size(0)
+                if not 12 <= cols <= 500 or not 8 <= rows <= 300:
+                    raise RuntimeError("Unexpected receiver grid.")
+                # Fill the alternate screen with explicit cells, keeping OSC 11 unset.
+                band = b"\x1b[48;2;114;31;83m" + b" " * cols
+                os.write(1, b"\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[H" + b"\r\n".join([band] * rows) + b"\x1b[0m\x1b[?7h")
+                print(command.decode(), file=out, flush=True)
+            elif command == b"q":
+                os.write(1, b"\x1b[?1049l\x1b[?25l")
+                print(command.decode(), file=out, flush=True)
             elif command in (b"v", b"w", b"z"):
                 # Each line ends three cells short of wrapping. Stay silent
                 # on SIGWINCH so the client has to reflow the old rows first.
@@ -77,6 +88,16 @@ def receiver():
                          b"\x1b[4;2HSelect these cells\x1b[6;2H"
                          b"\x1b_Ga=T,f=24,q=2,t=d,s=1,v=1,c=5,r=2,i=7;" + image + b"\x1b\\")
                 print("i", file=out, flush=True)
+            elif command == b"u":
+                # Leave the cursor just after x on the fourth row. The
+                # next two writes each contain a single combining mark.
+                lines = [b"    x" + b"\xcc\x81" * n + b"   Z" for n in (0, 1, 2, 0)]
+                lines.extend(f"    {cluster}   Z".encode() for cluster in ("x\u0323", "q", "q\u0323", "\u00e9", "e\u0301"))
+                os.write(1, b"\x1b[?25l\x1b[2J\x1b[H" + b"\r\n".join(lines) + b"\x1b[4;6H")
+                print("u", file=out, flush=True)
+            elif command == b"a":
+                os.write(1, b"\xcc\x81")
+                print("a", file=out, flush=True)
             elif command == b"k":
                 print("key", file=out, flush=True)
             elif command == b"\x1b":
@@ -92,7 +113,7 @@ def receiver():
 
 def exercise(session, title, target, intent, sample, *, check, wait_for, save_report, view, rpc):
     env = session.desktop()
-    check(session.args.client_case in (["split-input"], ["split-motion"], ["terminal-input"], ["terminal-resize"]) and os.getuid() != 0 and SELF.samefile(__file__)
+    check(session.args.client_case in (["split-input"], ["split-motion"], ["terminal-input"], ["terminal-resize"], ["terminal-marks"]) and os.getuid() != 0 and SELF.samefile(__file__)
           and sample.resolve(strict=True) == sample == SAMPLE and Path.cwd() == ROOT
           and session.scratch == DESK and session.profile.resolve(strict=True) == session.profile == DESK / "profile"
           and env["OLO_TEST_DESKTOP"] == session.name and env.get("OLO_TEST_DESKTOP_ID")
@@ -270,12 +291,12 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
         here(place, ref, index)
         guard(place)
 
-    def grid(place, index, pane):
+    def grid(place, index, pane, heads=2):
         size = terminal(place[2][index], "size")
         cw, ch = size["cell_width_px"], size["cell_height_px"]
         nx, ny = size["columns"], size["rows"]
         sx = (pane["width"] - 2 * pad[0]) * scale - nx * cw
-        sy = (pane["height"] - 2 * pad[1]) * scale - ny * ch
+        sy = (pane["height"] - (1 if heads else 2) * pad[1]) * scale - ny * ch
         if cw > 0 and ch > 0 and -.1 <= sx < cw + .1 and -.1 <= sy < ch + .1 and nx >= 8 and ny >= 8:
             return nx, ny, cw, ch
 
@@ -285,7 +306,7 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
             focus(place, owner, index)
             w, _, panes = here(place, owner, index, heads)
             pane = panes[index]
-            nx, ny, cw, ch = wait_for("the resized cell grid", lambda: grid(place, index, pane), 6)
+            nx, ny, cw, ch = wait_for("the resized cell grid", lambda: grid(place, index, pane, heads), 6)
             locations = ((1, 1), (nx, 1), (1, ny), (nx, ny))
             for col, row in locations:
                 screen_state = tree(owner, selected=index, heads=heads)
@@ -293,7 +314,7 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
                       and bounds(screen_state[2]) == bounds(panes) and source(place)[0] == index,
                       "The pane moved before the click.")
                 x = w["content"]["x"] + pane["x"] + pad[0] + (col - .5) * cw / scale
-                y = w["content"]["y"] + pane["y"] + pad[1] + (row - .5) * ch / scale
+                y = w["content"]["y"] + pane["y"] + (0 if heads else pad[1]) + (row - .5) * ch / scale
                 session.kit("click", x, y)
                 observe(block, f"{col} {row} M", f"{col} {row} m")
             guard(place)
@@ -347,12 +368,13 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
     place = pair(target, "")
     screen(owner, heads=2)
     guard(place)
-    if session.args.client_case == ["terminal-resize"]:
+    if session.args.client_case in (["terminal-resize"], ["terminal-marks"]):
         import runpy
-        driver = runpy.run_path(str(SELF.with_name("otalk-rex-resize")))
+        driver = runpy.run_path(str(SELF.with_name("otalk-rex-" + session.args.client_case[0].removeprefix("terminal-"))))
         pad = (17, 11)
         return driver["exercise"](session, pad, check=check, wait_for=wait_for, record=record, action=action, profile=profile,
-                                  restart=restart, focus=lambda: focus(place, owner, 0), guard=lambda: guard(place),
+                                  **({"restart": restart} if session.args.client_case == ["terminal-resize"] else {}),
+                                  focus=lambda: focus(place, owner, 0), guard=lambda: guard(place),
                                   screen=lambda: screen(owner, heads=2, selected=0), grid=lambda pane: grid(place, 0, pane),
                                   terminal=lambda op, **args: terminal(place[2][0], op, **args),
                                   observe=lambda *args: observe(place[2][0], *args))
@@ -626,10 +648,20 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
         setting(PANES + "headers", "hidden")
         screen(owner, heads=0)
         corners(mode + " hidden", 0)
+        zoom = mode == "compact"
+        if zoom:
+            action("pane.zoom")
+            wait_for("the right pane to zoom", lambda: source(place)[2] == place[2][1])
+        visible = dict(count=1 if zoom else 2, selected=0 if zoom else 1)
+        _, _, before = screen(owner, heads=0, **visible)
         session.kit("key", 56, 42, 125, 20)
-        here(place, owner, 1, 1)
-        screen(owner, heads=0)
-        record(mode + " reveal", via_shortcut=True, expired=True)
+        _, _, revealed = screen(owner, heads=1, **visible)
+        _, _, after = screen(owner, heads=0, **visible)
+        check(bounds(before) == bounds(revealed) == bounds(after), "A temporary header moved the terminal.")
+        if zoom:
+            action("pane.zoom")
+            here(place, owner, 1, 0)
+        record(mode + " reveal", via_shortcut=True, expired=True, zoom=zoom)
         setting(PANES + "headers", "always_show")
         screen(owner, heads=2)
     check(sizes[0] > sizes[1], "Comfortable and Compact have the same header height.")
@@ -694,7 +726,7 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
         return rows
 
     def program(key):
-        check(guard(place)[0] == 1 and key in ("p", "n", "b", "r"), "The fixture lost focus.")
+        check(guard(place)[0] == 1 and key in ("p", "n", "b", "r", "f", "q"), "The fixture lost focus.")
         block = place[2][1]
         check(terminal(block, "write", data=key)["bytes_written"] == 1, "The color sample did not run.")
         observe(block, key)
@@ -709,22 +741,43 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
                        and all(contrast(s[1][key], PROGRAM) <= 3 for key in ("center", "padding"))
                        and contrast(s[1]["header"], base[1]["header"]) >= 8 and s, 6)
     setting(PAD + "program_background", False)
-    no_fill = wait_for("ordinary padding", lambda: (s := header_sample("plain")) and
-                       s[1]["padding"] == base[1]["padding"] and contrast(s[1]["center"], PROGRAM) <= 3 and s, 6)
+    plain = wait_for("a plain header above the same program color", lambda: (s := header_sample("plain")) and
+                     s[1]["header"] == base[1]["header"] and s[1]["padding"] == colored[1]["padding"]
+                     and s[1]["center"] == colored[1]["center"] and s, 6)
+    setting(PAD + "color", "always")
+    wait_for("Always without header tint", lambda: header_sample("always-plain") == plain, 6)
     setting(PAD + "program_background", True)
+    wait_for("Always with header tint", lambda: header_sample("always-tinted") == colored, 6)
+    setting(PAD + "color", "automatic")
     wait_for("the restored program fill", lambda: header_sample("program-again") == colored, 6)
     program("n")
     wait_for("the original terminal color", lambda: header_sample("default-again") == base, 6)
-    check(base[0] == colored[0] == no_fill[0], "A program in the right pane repainted its neighbor.")
+    check(base[0] == colored[0] == plain[0], "A program in the right pane repainted its neighbor.")
     # Now change and reset the background with no cell edits or cursor motion.
     program("b")
     wait_for("a color-only program update", lambda: header_sample("osc11") == colored, 6)
     program("r")
     wait_for("a color-only program reset", lambda: header_sample("osc111") == base, 6)
-    record("program", before=base, filled=colored, disabled=no_fill, restored=True, color_only=True)
+    record("program", before=base, filled=colored, disabled=plain, restored=True, color_only=True)
     if (contrast(base[1]["header"], colored[1]["header"]) < 8 or
-            no_fill[1]["header"] != base[1]["header"] or colored[1]["title_range"] < 65):
+            plain[1]["header"] != base[1]["header"] or colored[1]["title_range"] < 65):
         problems.append("The program color did not reach the active header with readable text.")
+
+    program("f")
+    cells = wait_for("the alternate grid with ordinary margins", lambda: (s := header_sample("cells"))
+                     and contrast(s[1]["center"], PROGRAM) <= 3 and s[1]["padding"] == base[1]["padding"] and s, 6)
+    setting(PAD + "color", "always")
+    edges = wait_for("the alternate grid color in the margin", lambda: (s := header_sample("edges"))
+                     and s[1]["padding"] == colored[1]["padding"] and s[1]["header"] == colored[1]["header"] and s, 6)
+    setting(PAD + "program_background", False)
+    bare = wait_for("the original header above the painted margins", lambda: (s := header_sample("bare"))
+                    and s[1]["padding"] == edges[1]["padding"] and s[1]["header"] == base[1]["header"] and s, 6)
+    check(base[0] == cells[0] == edges[0] == bare[0], "The other pane changed with the alternate screen.")
+    program("q")
+    setting(PAD + "program_background", True)
+    setting(PAD + "color", "automatic")
+    wait_for("the original colors after the alternate screen", lambda: header_sample("after-cells") == base, 6)
+    record("alternate", automatic=cells, always=edges, plain_header=bare, restored=True)
 
     setting("appearance.style", "glass")
     restart("glass")

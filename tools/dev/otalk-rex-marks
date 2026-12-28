@@ -1,0 +1,111 @@
+"""Compare stacked marks and split writes in a private OTalk terminal."""
+
+from pathlib import Path
+import runpy
+import tempfile
+
+from PIL import ImageStat
+
+
+def exercise(session, pad, *, check, wait_for, record, action, profile, focus, guard, screen, grid, terminal, observe):
+    root = Path("/work/desk")
+    check(session.args.client_case == ["terminal-marks"] and session.scratch == root
+          and Path.cwd() == root.parent and session.private_socket().is_socket(), "Use the isolated Studio split.")
+    effects = runpy.run_path(str(Path(__file__).with_name("otalk-rex-effects")))
+    original = profile()
+    touched = []
+    scale = session.args.scale
+    size = 22
+
+    def set_value(path, value):
+        id = "client.setting." + path
+        if id not in touched:
+            touched.append(id)
+        check(action(id, value=value) == value and profile()["values"][id] == value, f"Could not change {path}.")
+
+    def issue(key):
+        check(guard()[0] == 0 and terminal("write", data=key)["bytes_written"] == 1, "Studio lost the test receiver.")
+        observe(key)
+
+    def measure(ligatures):
+        label = "joined" if ligatures else "plain"
+        set_value("terminal.advanced_fonts.ligatures", ligatures)
+        focus()
+        cols, rows, cw, ch = wait_for("the grid with the test font", lambda: grid(screen()[2][0]), 8)
+        check(cols >= 12 and rows >= 9, "The test pane needs nine sample rows.")
+        w, _, panes = screen()
+        pane = panes[0]
+        x = round((pane["x"] + pad[0])*scale)
+        y = round(pane["y"]*scale)
+
+        def sample():
+            with tempfile.TemporaryDirectory(dir=root) as tmp:
+                path = Path(tmp) / "cells.rgba"
+                session.ipc("screenshot", window=w["id"], border=False, path=str(path), format="rgba")
+                image = effects["pixels"](path, (x, y, x+10*cw, y+9*ch))
+            def cell(row, left=2, right=7):
+                return image.crop((left*cw, row*ch+1, right*cw, (row+1)*ch-1))
+            marker = cell(0, 7, 10)
+            lo, hi = ImageStat.Stat(marker).extrema[0]
+            if hi-lo < 40 or any(effects["changed"](marker, cell(row, 7, 10)) for row in range(1, 9)):
+                return
+            return [cell(i) for i in range(9)]
+
+        def different(a, b):
+            return effects["difference"](a, b).getbbox()
+
+        issue("u")
+        # On the second pass, wait for the program to clear both marks
+        # left on the fourth row before checking the next font choice.
+        def ready():
+            cells = sample()
+            if cells and not different(cells[0], cells[3]):
+                return cells
+        original = wait_for("the fresh marked rows", ready, 6)
+        base, once, twice, _, dotted_x, q, dotted_q, composed, combined = original
+        first = different(base, once)
+        second = different(once, twice)
+        # The bundled Noto Sans Mono positions the second acute 230
+        # units above the first for a 1000-unit em. Both share one x.
+        rise = .23*size*scale
+        # The acute starts at the base’s 300-unit anchor. Its ink extends
+        # 41 units left and 160 right. A second centering shifts it by 150.
+        center = 2*cw + .3595*size*scale
+        record(label + " ink", first=first, second=second, expected_rise=rise, expected_center=center, cell=[cw, ch])
+        check(first and second and abs((first[0]+first[2])/2-center) <= 1.5
+              and abs(first[1]-second[1]-rise) <= 1.5 and abs(first[0]-second[0]) <= 1
+              and 2*cw-1 <= first[0] < first[2] <= 3*cw+1,
+              "The second accent did not stay over the first at the shaped height.")
+        # The same dot moves down 240 units to clear the tail of q.
+        dot = different(base, dotted_x)
+        lower = different(q, dotted_q)
+        drop = .24*size*scale
+        record(label + " below", dot=dot, lower=lower, expected_drop=drop,
+               equivalent=not different(composed, combined))
+        check(dot and lower and abs(lower[1]-dot[1]-drop) <= 1.5
+              and 2*cw-1 <= lower[0] < lower[2] <= 3*cw+1, "A dot collided with the descender.")
+        check(not different(composed, combined), "Precomposed and decomposed accents drew different glyphs.")
+        for expected in (once, twice):
+            issue("a")
+            def arrived():
+                now = sample()
+                if now and not different(expected, now[3]):
+                    return all(not different(a, b) for i, (a, b) in enumerate(zip(now, original, strict=True)) if i != 3)
+            wait_for("the delayed accent before any further output", arrived, 6)
+        check(grid(screen()[2][0]) == (cols, rows, cw, ch) and guard()[0] == 0, "A zero-width mark moved the terminal.")
+        record(label + " split", late_marks=2, neighbor_unchanged=True, same_pixels=True)
+
+    try:
+        for path, value in (("interface.pane_padding.horizontal", pad[0]), ("interface.pane_padding.vertical", pad[1]),
+                            ("developer.experimental.terminal_anchor", "top"), ("terminal.typography.font", "Noto Sans Mono"),
+                            ("terminal.typography.style", "Regular"), ("terminal.typography.size", size),
+                            ("terminal.typography.line_height", 1.5)):
+            set_value(path, value)
+        measure(False)
+        measure(True)
+    finally:
+        for id in reversed(touched):
+            action(id, value=original["values"][id])
+    check(profile() == original, "The test changed a saved font or layout.")
+    guard()
+    record("restored", choices=True, processes=True)

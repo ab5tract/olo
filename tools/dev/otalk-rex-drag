@@ -17,7 +17,7 @@ def exercise_drag(session, title, target, intent, sample, identifier, *, invoke,
     desktop = session.desktop()
     home = root / "desks" / session.name / "home"
     owner = session.front(title)
-    check(session.args.client and session.args.client_case in (["drag"], ["remote-drag"], ["relay"], ["remote-files"]) and os.getuid() != 0
+    check(session.args.client and session.args.client_case in (["drag"], ["remote-drag"], ["relay"], ["remote-files"], ["open-url"]) and os.getuid() != 0
           and Path.cwd() == work and session.scratch == root and os.getenv("HOME") == "/work/home"
           and session.profile.resolve(strict=True) == root / "profile"
           and sample.resolve(strict=True) == sample == work / "home/Term Project"
@@ -57,6 +57,7 @@ def exercise_drag(session, title, target, intent, sample, identifier, *, invoke,
         with shadow.open("xb") as f:
             f.write(b"Local Studio only.")
         files = session.args.client_case == ["remote-files"]
+        links = session.args.client_case == ["open-url"]
         options = dict(cwd=str(project))
         if not files:
             options.update(shell="none", command=["/usr/bin/sleep", "300"])
@@ -89,7 +90,11 @@ def exercise_drag(session, title, target, intent, sample, identifier, *, invoke,
         check(peer["principal"]["pid"] == os.getpid(), "Expected the bridge owned by the test driver.")
         opened = intent("OpenRexSessionIntent", session=dict(host=key, id=sid))["session"]
         check(opened["host"] == key and opened["id"] == sid and opened["remote"], "Selected the wrong session.")
-        if files:
+        if links:
+            driver = runpy.run_path(str(Path(__file__).with_name("otalk-rex-open-url")))
+            driver["exercise"](session, title, intent, key, sid, remote, peer["client_id"], listener.server_address,
+                               invoke=invoke, check=check, wait_for=wait_for, save_report=save_report)
+        elif files:
             driver = runpy.run_path(str(Path(__file__).with_name("otalk-rex-remote-files")))
             driver["exercise_files"](session, title, intent, target, sample, rpc, key, sid, project, remote,
                                      inventory=lambda: invoke("inventory"), connect=lambda: host_action("connect"),
@@ -105,7 +110,11 @@ def exercise_drag(session, title, target, intent, sample, identifier, *, invoke,
         session.ipc("set_settings", settings=dict(settings, rex=initial))
         receipt = dict(remote=True, isolated_bridge=True, revision=connected["api_revision"],
                        local_source_unchanged=True, no_grants=True)
-        save_report("remote-files-host" if files else "remote-drop", receipt)
+        if links:
+            receipt["permissions_restored"] = receipt.pop("no_grants")
+            save_report("open-url-host", receipt)
+        else:
+            save_report("remote-files-host" if files else "remote-drop", receipt)
 
 
 def browser_drag(session, title, owner, home, target, intent, sample, identifier, grants, rpc, check, wait_for, save_report, relay):
