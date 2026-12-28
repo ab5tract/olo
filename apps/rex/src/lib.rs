@@ -38,6 +38,7 @@ mod otalk_tabs;
 mod overlays;
 mod panels;
 mod pool;
+pub mod program_ui;
 mod screens_sock;
 mod server;
 mod settings;
@@ -119,6 +120,7 @@ fn parse_args(args: &[String]) -> CliArgs {
 }
 
 pub use alternate::{HostedRex, NewWorkspace, ShowWorkspace};
+pub use hub::program_panels::ProgramOrigin;
 pub use keymap::{CommandBrowser, CommandPage, WorkspaceKey, command_report, set_command_browser, set_workspace_keys};
 pub use ui::automation;
 pub use ui::menu_provider::{MenuEntry, MenuRole, WorkspaceMenu};

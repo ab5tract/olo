@@ -26,6 +26,7 @@ pub(super) struct Calls {
     results: Option<oneshot::Receiver<()>>,
     revocations: u64,
     pub(super) clipboard_revocations: u64,
+    pub(super) program_panels: program_panels::Watches,
 }
 
 struct Pending {
@@ -69,6 +70,7 @@ impl Calls {
     pub(super) fn revoke(&mut self) {
         self.revocations = self.revocations.wrapping_add(1);
         self.scripts.clear();
+        self.program_panels.end();
         for (_, p) in self.pending.drain() {
             p.open.store(false, Ordering::Release);
             // A dropped sender tells the worker to refuse an outstanding request.
@@ -86,6 +88,7 @@ impl HostRuntime {
     // Every hosted control connection has its own lifetime. Agent Screens
     // still receives a separate pin only after SSH verification.
     pub(super) fn publish_control(&mut self, control: &ControlClient, hosted: bool) {
+        self.client_calls.program_panels.end();
         self.client_calls.generation = hosted.then(crate::screens_sock::next_conn_id);
         self.control = Some(control.clone());
     }

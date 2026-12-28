@@ -74,6 +74,9 @@ pub(super) fn presentation(runtime: &mut BlockRuntime, stream: bool) {
         runtime.file_stop.take();
     }
     runtime.is_terminal = stream;
+    if !runtime.shell_provider() {
+        runtime.program_panels.end();
+    }
 }
 
 impl RexHubInner {

@@ -18,6 +18,10 @@ pub struct ActionSpec {
 /// client hasn't said it offers; not commands of the person's, and in
 /// no palette.
 pub fn bridge_catalog() -> Vec<ActionSpec> {
+    catalog_with_panels(crate::program_ui::available())
+}
+
+pub(super) fn catalog_with_panels(panels: bool) -> Vec<ActionSpec> {
     // (`args`: the command's own arguments, in order; omitted when empty because
     // Rex's Lua 5.1 encodes an empty table as `{}` rather than `[]`.)
     let command = || Some(json!({"type":"object","properties":{"args":{"type":"array","items":{"type":"string"}}}}));
@@ -84,7 +88,7 @@ pub fn bridge_catalog() -> Vec<ActionSpec> {
         props.insert("worktree".into(), json!({}));
         json!({ "type": "object", "properties": props })
     };
-    vec![
+    let mut commands = vec![
         ActionSpec {
             id: "olo.agent.start",
             title: "Launch a Native Nested Subagent Tab in Olo Rex Client",
@@ -268,5 +272,15 @@ pub fn bridge_catalog() -> Vec<ActionSpec> {
             args_schema: Some(json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"]})),
         },
         ActionSpec { id: "olo.clipboard.get", title: "Read Olo Clipboard", category: "Olo Bridge", keywords: &["paste", "clipboard"], args_schema: Some(json!({"type":"object","properties":{}})) },
-    ]
+    ];
+    if panels {
+        commands.push(ActionSpec {
+            id: "olo.ui",
+            title: "Show a Program Panel",
+            category: "Olo Bridge",
+            keywords: &["panel", "otalk"],
+            args_schema: Some(json!({"type":"object","properties":{"request":{"type":"string"}},"required":["request"]})),
+        });
+    }
+    commands
 }

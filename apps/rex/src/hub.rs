@@ -51,6 +51,7 @@ pub(crate) mod listeners;
 mod manual_marks;
 mod move_reports;
 mod placement;
+pub(crate) mod program_panels;
 pub(crate) mod routes;
 mod stream_routes;
 mod terminal_metadata;
@@ -323,6 +324,7 @@ pub struct BlockRuntime {
     snapshot_seq: u64,
     pub ports: PortsSnapshot,
     pub process: Option<TerminalProcessSnapshot>,
+    program_panels: program_panels::Watches,
     process_seq: u64,
     ports_seq: u64,
     metadata: terminal_metadata::Metadata,
@@ -497,6 +499,12 @@ fn merge_process(current: &mut Option<TerminalProcessSnapshot>, payload: &Value)
     let change: TerminalProcessSnapshot = serde_json::from_value(payload.clone()).ok()?;
     let stored = current.get_or_insert_with(Default::default);
     if payload.get("foreground").is_some() {
+        // A new foreground process cannot inherit the previous command's
+        // ancestors when the server omits that list.
+        let same = stored.foreground.as_ref().zip(change.foreground.as_ref()).is_some_and(|(old, new)| old.pid == new.pid && old.user_id == new.user_id && old.name == new.name);
+        if !same {
+            stored.ancestors = None;
+        }
         stored.foreground = change.foreground;
     }
     if payload.get("ancestors").is_some() {
@@ -740,6 +748,7 @@ impl BlockRuntime {
             snapshot_seq: 0,
             ports: PortsSnapshot::default(),
             process: None,
+            program_panels: Default::default(),
             ended: false,
             process_seq: 0,
             ports_seq: 0,
@@ -876,6 +885,7 @@ impl BlockRuntime {
                 self.input_ready = false;
                 if !self.ended {
                     self.ended = true;
+                    self.program_panels.end();
                     return Ok(Some(exited));
                 }
             }
@@ -1134,6 +1144,7 @@ impl BlockRuntime {
             self.process_folder(result.seq, cwd);
         }
         self.process = Some(snapshot);
+        self.program_panels.process(self.process.as_ref());
         self.recompute_activity();
     }
     fn set_ports(&mut self, seq: u64, ports: PortsSnapshot) {
@@ -3985,6 +3996,7 @@ impl HubState {
             }
             let mut block = b.lock().unwrap_or_else(|e| e.into_inner());
             block.file_stop.take();
+            block.program_panels.end();
             if let Some(cancel) = block.data_cancel.take() {
                 let _ = cancel.send(());
             }
@@ -14147,7 +14159,9 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
     fn handle_inline_apc(self: &Arc<Self>, bk: &BlockKey, apc: InlineApc) {
         if matches!(apc, InlineApc::ChildExited { .. }) {
             if let Some(br) = self.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(bk).cloned() {
-                br.lock().unwrap_or_else(|e| e.into_inner()).ended = true;
+                let mut block = br.lock().unwrap_or_else(|e| e.into_inner());
+                block.ended = true;
+                block.program_panels.end();
             }
             self.close_tab_if_ended(bk);
             // An exit on the data stream can precede the last process update.
@@ -14657,6 +14671,12 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         let current = |state: &HubState| state.hosts.get(host_key).and_then(|host| host.control.as_ref()).is_some_and(|active| active.same_connection(ctrl));
         if crate::alternate::profile().is_some() {
             self.lost_listener(host_key, ctrl, seq, &ev);
+            if let ControlEvent::BlockClosed { session_id, block_id, .. } = &ev {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if current(&state) {
+                    state.hosts.get_mut(host_key).unwrap().client_calls.program_panels.closed(session_id, block_id);
+                }
+            }
         }
         if matches!(
             &ev,
@@ -14857,7 +14877,8 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 let notice = crate::alternate::profile().is_some() && (is_status || matches!(name.as_str(), "bell" | "desktop_notification"));
                 let (br_opt, rules) = {
                     let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if (is_resume || notice) && !current(&st) {
+                    let program = matches!(name.as_str(), "child_exited" | "process_changed");
+                    if (is_resume || notice || program) && !current(&st) {
                         return;
                     }
                     (st.blocks.get(&bk).cloned(), if is_status { st.settings.notices } else { crate::settings::Notices::default() })
@@ -15027,6 +15048,13 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             ControlEvent::ClientPromptRequested(req) => self.show_prompt(host_key, ctrl, req),
             ControlEvent::ClientPromptEnded(end) => self.end_prompt(host_key, ctrl, &end.call_id),
             ControlEvent::ClientPerformRequested(req) => {
+                if req.action == "olo.ui" {
+                    // Pin the caller before yielding. Opening a new panel
+                    // also requires visibility at the time of presentation.
+                    let source = self.program_origin(ctrl, host_key, &req, false);
+                    crate::program_ui::receive(ctrl.clone(), req, source);
+                    return;
+                }
                 if !req.action.starts_with("olo.") {
                     self.perform_ui(host_key, ctrl, req);
                     return;
@@ -15661,6 +15689,10 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     st.subagents.entries.retain(|e| !(e.host_key == host_key && e.id == id));
                     st.agent_states.remove(&(host_key.to_owned(), id));
                 }
+            }
+            let state = &mut *st;
+            if let Some(host) = state.hosts.get_mut(host_key) {
+                host.client_calls.program_panels.agents(&state.subagents);
             }
             st.update_links(host_key, None);
             st.bump_topology();

@@ -25,6 +25,10 @@ use olo_rex_client::{KeymapAction, KeymapBinding, KeymapDiagnostic, KeymapMode};
 use serde_json::{Value, json};
 
 pub use bridge::bridge_catalog;
+#[cfg(test)]
+pub(crate) fn all_bridge_commands() -> Vec<bridge::ActionSpec> {
+    bridge::catalog_with_panels(true)
+}
 pub use catalog::{CommandSpec, Permission, Scope, action_catalog, action_spec, register_actions_for};
 pub use command::{Command, decode_action};
 pub use editor::{CommandBrowser, CommandPage, set_command_browser};

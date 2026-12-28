@@ -120,6 +120,7 @@ fn what_a_host_is_offered_of_the_keys_is_said() {
 use super::*;
 
 mod alert_focus;
+mod program_panels;
 
 #[test]
 fn companion_streams_follow_the_socket_chosen_for_this_control_connection() {

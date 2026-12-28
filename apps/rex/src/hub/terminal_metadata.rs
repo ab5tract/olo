@@ -239,6 +239,7 @@ impl BlockRuntime {
         if let Some(cwd) = merge_process(&mut self.process, payload) {
             self.process_folder(seq, cwd);
         }
+        self.program_panels.process(self.process.as_ref());
         self.recompute_activity();
     }
 
@@ -281,6 +282,7 @@ impl BlockRuntime {
                 process.foreground = None;
                 process.ancestors = None;
                 process.last_exit = Some(exit);
+                self.program_panels.end();
                 self.input_ready = false;
                 // The data stream still owns the visible final frame and the exit notification.
                 self.recompute_activity();

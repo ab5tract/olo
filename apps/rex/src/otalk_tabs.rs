@@ -93,7 +93,7 @@ impl Harness {
         self.executable().is_some()
     }
 
-    fn identify(p: &ProcessInfo) -> Option<Self> {
+    pub(crate) fn identify(p: &ProcessInfo) -> Option<Self> {
         let path = p.path.as_deref().unwrap_or_default();
         let args: Vec<String> = [&p.argv0, &p.script, &p.invoked_path].into_iter().flatten().cloned().collect();
         let mut names = [path, p.name.as_str()].into_iter().chain(args.iter().map(String::as_str)).map(|s| s.rsplit('/').next().unwrap_or_default());
