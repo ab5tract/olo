@@ -11,6 +11,32 @@ const IDLE: &str = "client.setting.notifications.activity.idle_in_activity";
 const LIGHT: &str = "client.setting.themes.light.palette";
 
 #[test]
+fn undo_close_is_an_independent_limit_and_old_profiles_keep_the_previous_minute() {
+    const TIME: &str = "client.setting.interface.undo_close.seconds";
+    let profile = crate::test_dir::new("rex-close-seconds-");
+    let native = Settings::default();
+    let mut legacy = SettingsModel::from_native(&native);
+    legacy.apply("client.setting.interface.undo_close.confirm", &json!({"value":"always"})).unwrap();
+    legacy.choices.values.remove(TIME);
+    legacy.save(profile.path()).unwrap();
+    let mut model = SettingsModel::load(profile.path(), &native).unwrap();
+    assert_eq!(model.read(TIME), Some(json!(60.)));
+    for n in [0, 1, 37, 600] {
+        model.apply(TIME, &json!({"value":n})).unwrap();
+        model.save(profile.path()).unwrap();
+        model = SettingsModel::load(profile.path(), &native).unwrap();
+        assert_eq!(model.read(TIME), Some(json!(f64::from(n))));
+        assert_eq!(model.workspace().confirm, Confirm::Always);
+    }
+    for value in [json!(-1), json!(601), json!(1.5), json!("off")] {
+        assert!(model.apply(TIME, &json!({"value":value})).is_err());
+        assert_eq!(model.read(TIME), Some(json!(600.)));
+    }
+    model.apply(TIME, &json!({"reset":true})).unwrap();
+    assert_eq!(model.read(TIME), Some(json!(60.)));
+}
+
+#[test]
 fn every_setting_has_a_unique_id_and_validates_its_arguments() {
     let mut ids = HashSet::new();
     for s in SETTINGS {
@@ -62,6 +88,7 @@ fn every_setting_has_a_unique_id_and_validates_its_arguments() {
             }
         }
     }
+    assert!(ids.remove(UNDO_LIMIT));
     assert_eq!(ids.len(), 88);
     assert!(spec("client.setting.unknown").is_none());
 }
@@ -132,6 +159,59 @@ fn direct_upgrade_keeps_each_header_choice_and_defaults_an_absent_sidebar_size()
         assert_eq!(fs::read_to_string(&native).unwrap(), original);
         assert_eq!(fs::read_to_string(&copy).unwrap(), original);
     }
+}
+
+#[test]
+fn saved_sidebar_sizes_stay_explicit_until_an_individual_reset() {
+    let sidebar = "client.setting.interface.window.sidebar_text_size";
+    let spec = setting(sidebar).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("preferences.json");
+    let native = Settings::default();
+    for version in [1, 2, 3] {
+        for size in [None, Some(12.), Some(17.5), Some(32.)] {
+            let mut values = json!({(SIZE):14., (TABS):"left"});
+            if let Some(size) = size {
+                values[sidebar] = json!(size);
+            }
+            let old = json!({"version":version,"choices":{"values":values}}).to_string();
+            fs::write(&file, &old).unwrap();
+            let mut model = SettingsModel::load(root.path(), &native).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), old);
+            assert_eq!(model.at_default(spec), size.is_none(), "version {version}, size {size:?}");
+            assert_eq!(model.read(sidebar), Some(json!(size.unwrap_or(12.))));
+            assert!(!model.changed(sidebar));
+            model.apply(sidebar, &json!({"reset":true})).unwrap();
+            assert!(model.at_default(spec));
+            assert_eq!(model.changed(sidebar), size.is_some());
+            model.save(root.path()).unwrap();
+            let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert!(saved["choices"]["values"].get(sidebar).is_none());
+            let reopened = SettingsModel::load(root.path(), &native).unwrap();
+            assert!(reopened.at_default(spec));
+            assert_eq!(reopened.number(SIZE), 14.);
+            assert_eq!(reopened.text(TABS), "left");
+            model.revert(sidebar).unwrap();
+            assert_eq!(model.at_default(spec), size.is_none());
+            assert_eq!(model.read(sidebar), Some(json!(size.unwrap_or(12.))));
+            assert!(!model.changed(sidebar));
+        }
+    }
+}
+
+#[test]
+fn picking_the_desktop_sidebar_size_is_still_a_choice() {
+    let sidebar = "client.setting.interface.window.sidebar_text_size";
+    let spec = setting(sidebar).unwrap();
+    let mut model = SettingsModel::from_native(&Settings::default());
+    model.apply(sidebar, &json!({"value":olo_kit::style::PLAIN_SIZE})).unwrap();
+    assert!(!model.at_default(spec));
+    assert!(model.changed(sidebar));
+    assert!(model.apply(sidebar, &json!({"reset":"true"})).is_err());
+    assert!(!model.at_default(spec));
+    assert_eq!(model.defaults(sidebar).unwrap(), [Effect::Layout]);
+    assert!(model.at_default(spec));
+    assert!(!model.changed(sidebar));
 }
 
 #[test]
@@ -463,6 +543,36 @@ fn forcing_text_keeps_the_indexed_palette_and_the_manual_contrast_choice() {
         assert_eq!(model.preview(&native, &look), palette);
         assert!(!model.flag(contrast));
         assert_eq!(native.minimum_contrast(), if on { olo_rex_term::settings::MINIMUM_CONTRAST } else { 1. });
+    }
+}
+
+#[test]
+fn old_profiles_keep_the_session_folder_and_path_history_choice_on_upgrade() {
+    const FOLDER: &str = "client.setting.terminal.new_sessions.default_folder";
+    const RECENT: &str = "client.setting.terminal.path_browser.recent_paths";
+    let native = Settings::default();
+    for version in [1, 2, 3] {
+        for (folder, keep) in [(None, false), (Some("/work/Jo's 資料"), true)] {
+            let root = tempfile::tempdir().unwrap();
+            let mut values = json!({});
+            if let Some(path) = folder {
+                values[FOLDER] = json!(path);
+                values[RECENT] = json!(keep);
+            }
+            let file = root.path().join("preferences.json");
+            fs::write(&file, json!({"version":version,"choices":{"values":values}}).to_string()).unwrap();
+            let mut model = SettingsModel::load(root.path(), &native).unwrap();
+            assert_eq!(model.workspace().default_folder.as_deref(), folder);
+            assert_eq!(model.recent_paths(), keep);
+            model.defaults(FOLDER).unwrap();
+            assert!(model.workspace().default_folder.is_none());
+            assert_eq!(model.recent_paths(), keep);
+            model.revert(FOLDER).unwrap();
+            model.save(root.path()).unwrap();
+            let reopened = SettingsModel::load(root.path(), &native).unwrap();
+            assert_eq!(reopened.workspace().default_folder.as_deref(), folder);
+            assert_eq!(reopened.recent_paths(), keep);
+        }
     }
 }
 

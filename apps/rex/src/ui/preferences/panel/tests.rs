@@ -354,9 +354,23 @@ fn a_late_import_keeps_the_active_edit_and_clears_only_its_own_error() {
 }
 
 #[test]
+fn old_books_can_omit_the_new_time_limit_but_must_keep_the_confirmation_choice() {
+    let mut legacy = fixture();
+    for section in &mut legacy.sections {
+        section.items.retain(|row| row.id != crate::settings::otalk::UNDO_LIMIT);
+    }
+    legacy.validate().unwrap();
+    for section in &mut legacy.sections {
+        section.items.retain(|row| row.id != "client.setting.interface.undo_close.confirm");
+    }
+    assert!(legacy.validate().is_err());
+}
+
+#[test]
 fn searching_by_public_id_selects_the_corresponding_setting_first() {
     let layout = Layout::new(fixture()).unwrap();
-    assert_eq!(layout.entries.len(), 88);
+    assert_eq!(layout.entries.iter().filter(|row| row.setting.id != crate::settings::otalk::UNDO_LIMIT).count(), 88);
+    assert!(layout.position(crate::settings::otalk::UNDO_LIMIT).is_some());
     let mut search = Index::new(&layout);
     for item in SETTINGS {
         let found = search.matches(&layout, None, item.id);

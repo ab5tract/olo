@@ -405,6 +405,120 @@ fn close_policy_distinguishes_running_work_from_explicit_and_bulk_requests() {
 }
 
 #[test]
+fn automatic_close_protects_a_report_after_the_process_exits() {
+    use olo_kit::lint::drawn;
+    use std::task::{Context, Waker};
+
+    let Some(desk) = super::client_tests::Desk::open_otalk("ui::workspace_actions::automatic_close_protects_a_report_after_the_process_exits") else { return };
+    let (control, _wire) = desk.hub.rt.block_on(desk.hub.test_requests_at(Some(75)));
+    let key = BlockKey { host_key: "local".into(), session_id: "work".into(), block_id: "result".into() };
+    let pane = Arc::new(Mutex::new(crate::hub::BlockRuntime::new(48, 12, &TerminalTheme::default())));
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        state.hosts.get_mut("local").unwrap().control = Some(control);
+        state.blocks.insert(key, pane.clone());
+    }
+    for report in ["working", "blocked", "done", "error"] {
+        {
+            let mut block = pane.lock().unwrap();
+            block.ended = true;
+            block.program_statuses = vec![olo_rex_client::ProgramStatusRecord { state: report.into(), ..Default::default() }];
+            assert!(!block.unread);
+        }
+        let request = drawn(&desk.window, |_| {
+            let view = serde_json::from_value(json!({
+                "session_id":"work","revision":1,"active_window_id":"done","windows":[
+                    {"window_id":"done","layers":[{"layer_id":"grid","kind":"tiled","blocks":[{"block_id":"result"}]}]}
+                ]
+            }))
+            .unwrap();
+            let plan = workspace::Closing::at(&view, Some("done"), None, false).unwrap();
+            confirm("local", &view, plan, None, false)
+        });
+        let mut answer = Box::pin(request.finish());
+        assert!(answer.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending(), "Automatic skipped {report}");
+        cancel_close_tab();
+        let error = desk.hub.rt.block_on(async { tokio::time::timeout(Duration::from_secs(3), answer).await.unwrap().unwrap_err() });
+        assert_eq!(error.message, "The action was canceled.");
+        assert_eq!(pane.lock().unwrap().program_statuses[0].state, report);
+    }
+}
+
+#[cfg(test)]
+fn cancel_close_tab() {
+    let wait = Duration::from_secs(3);
+    let end = Instant::now() + wait;
+    loop {
+        let canceled = olo_kit::ask_windows(wait, |cx| {
+            if cx.window_title().as_ref() != olo_kit::words::tr("Close Tab") {
+                return None;
+            }
+            let protected = olo_kit::agent::tree(cx).nodes.is_empty();
+            cx.request_close();
+            Some(protected)
+        });
+        if !canceled.is_empty() {
+            assert_eq!(canceled, [true]);
+            break;
+        }
+        assert!(Instant::now() < end, "Close Tab did not appear");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_shared_result_and_an_unavailable_time_limit_require_local_review() {
+    use crate::settings::otalk;
+    use olo_kit::lint::drawn;
+
+    let Some(desk) = super::client_tests::Desk::open_otalk("ui::workspace_actions::a_shared_result_and_an_unavailable_time_limit_require_local_review") else { return };
+    let key = BlockKey { host_key: "local".into(), session_id: "work".into(), block_id: "result".into() };
+    let pane = Arc::new(Mutex::new(crate::hub::BlockRuntime::new(48, 12, &TerminalTheme::default())));
+    pane.lock().unwrap().ended = true;
+    desk.hub.state.lock().unwrap().blocks.insert(key, pane);
+    for api in [19, 31, 75] {
+        let policy = if api < 33 { "never" } else { "automatic" };
+        otalk::update(|model| {
+            model.apply("client.setting.interface.undo_close.confirm", &json!({"value":policy}))?;
+            model.apply(otalk::UNDO_LIMIT, &json!({"value":37}))
+        })
+        .unwrap();
+        let (control, mut peer) = desk.hub.rt.block_on(desk.hub.test_requests_at(Some(api)));
+        let empty = {
+            let mut state = desk.hub.state.lock().unwrap();
+            let local = state.hosts.get_mut("local").unwrap();
+            local.control = Some(control);
+            local.test_close_queue()
+        };
+        let run = drawn(&desk.window, |_| {
+            let view = serde_json::from_value(json!({
+                "session_id":"work","revision":1,"active_window_id":"done","windows":[
+                    {"window_id":"done","layers":[{"layer_id":"grid","kind":"tiled","blocks":[{"block_id":"result"}]}]}
+                ]
+            }))
+            .unwrap();
+            let plan = workspace::Closing::at(&view, Some("done"), None, false).unwrap();
+            confirm("local", &view, plan, None, false)
+        });
+        desk.hub.rt.block_on(async {
+            let replies = async {
+                if api >= 33 {
+                    let (call, reply) = peer.recv().await.unwrap();
+                    assert_eq!(call["method"], "session.list_clients");
+                    assert_eq!(call["payload"], json!({"session_id":"work"}));
+                    reply.send(json!({"clients":[{"client_id":"fixture"},{"client_id":"another"}]})).unwrap();
+                }
+            };
+            let cancel = tokio::task::spawn_blocking(cancel_close_tab);
+            let (result, _, dismissed) = tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(run.finish(), replies, cancel) }).await.unwrap();
+            dismissed.unwrap();
+            assert_eq!(result.unwrap_err().message, "The action was canceled.");
+        });
+        assert!(empty() && peer.try_recv().is_err());
+    }
+}
+
+#[test]
 fn automatic_close_protects_unread_output_after_the_program_exits() {
     use olo_kit::lint::drawn;
     use std::task::{Context, Poll, Waker};
@@ -470,28 +584,47 @@ fn confirm(host: &str, session: &SessionView, plan: workspace::Closing, remote: 
     use workspace::Close;
     let prefs = workspace::preferences();
     let hub = the_hub();
-    let (host_name, running, unread, hold) = {
+    let (host_name, running, unread, attention, shell, control) = {
         let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(server) = state.hosts.get(host) else { return ProviderRun::refused("The host is disconnected.") };
         let mut running = Vec::new();
         let mut unread = 0u64;
+        let mut attention = false;
+        let mut shell = false;
         for id in &plan.panes {
             let key = BlockKey { host_key: host.to_owned(), session_id: session.session_id.clone(), block_id: id.clone() };
             if let Some(block) = state.blocks.get(&key) {
                 let block = block.lock().unwrap_or_else(|e| e.into_inner());
                 if !block.has_ended() {
                     running.push(block.program_title().unwrap_or_else(|| block.label.clone()));
-                } else if block.unread {
+                    // A matching process name is a reason to explain
+                    // the question. It cannot authorize a close.
+                    shell |= block.process.as_ref().is_some_and(|p| {
+                        matches!((&p.child, &p.foreground), (Some(child), Some(front)) if child.pid != 0 && child.pid == front.pid
+                            && matches!(front.name.as_str(), "sh" | "bash" | "zsh" | "dash" | "fish" | "ksh" | "tcsh" | "nu"))
+                    });
+                } else if block.unread || block.explicit_unread {
                     unread += 1;
+                } else if !workspace::Closing::quiet(&block) {
+                    attention = true;
                 }
             } else {
                 running.push(olo_kit::words::tr("Unknown program").to_owned());
             }
         }
-        (server.label.clone(), running, unread, server.control.as_ref().is_some_and(|c| c.supports("client.undo_close")))
+        (server.label.clone(), running, unread, attention, shell, server.close_control().cloned())
     };
-    let ask = confirm_close(prefs.confirm, plan.scope, !running.is_empty() || unread != 0, requested);
-    let submission = if ask {
+    let hold = control.as_ref().map(|c| workspace::Closing::retention(prefs.undo_seconds, c));
+    let seconds = hold.unwrap_or(0);
+    let different = hold.is_some() && seconds != prefs.undo_seconds && crate::alternate::profile().is_some();
+    let permit = crate::ui::automation::Permit::current();
+    let requested = requested || remote.is_some() || permit.is_some();
+    let ask = different || confirm_close(prefs.confirm, plan.scope, attention || !running.is_empty() || unread != 0, requested);
+    if !ask && control.is_none() {
+        return ProviderRun::failed("The host is disconnected.");
+    }
+    let check = control.as_ref().filter(|_| !ask && prefs.confirm == crate::settings::otalk::Confirm::Automatic);
+    let submission = if ask || check.is_some() {
         let title = match plan.scope {
             Close::Session => "Close Session",
             Close::Tab => "Close Tab",
@@ -511,34 +644,69 @@ fn confirm(host: &str, session: &SessionView, plan: workspace::Closing, remote: 
                 message.push('…');
             }
         }
+        if shell {
+            message.push('\n');
+            message.push_str(olo_kit::words::tr("The shell may be waiting for input or have an unfinished command."));
+        }
+        if attention {
+            message.push('\n');
+            message.push_str(olo_kit::words::tr("Review the last activity in this pane before closing."));
+        }
         if unread != 0 {
             message.push('\n');
             message.push_str(&olo_kit::words::count(unread, "{n} unread", "{n} unread"));
         }
-        if !hold && (!running.is_empty() || unread != 0) {
+        if (different || prefs.undo_seconds == 0 || !running.is_empty() || unread != 0)
+            && let Some(note) = workspace::Closing::retention_note(prefs.undo_seconds, seconds)
+        {
             message.push('\n');
-            message.push_str(olo_kit::words::tr("This server cannot undo the close."));
+            message.push_str(note);
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let answer = std::sync::Mutex::new(Some((tx, plan)));
-        let permit = crate::ui::automation::Permit::current();
-        let window = olo_kit::widgets::alert::open_protected_alert(title, "warning", &message, &[title, "Cancel"], move |choice| {
-            if let Some((tx, plan)) = answer.lock().unwrap_or_else(|e| e.into_inner()).take()
-                && choice == Some(0)
-            {
-                let _ = tx.send(Edit::Close(plan));
+        let show = move |message: &str, tx: tokio::sync::oneshot::Sender<Edit>, plan: workspace::Closing| -> Result<(), String> {
+            let answer = std::sync::Mutex::new(Some((tx, plan)));
+            let window = olo_kit::widgets::alert::open_protected_alert(title, "warning", message, &[title, "Cancel"], move |choice| {
+                if let Some((tx, plan)) = answer.lock().unwrap_or_else(|e| e.into_inner()).take()
+                    && choice == Some(0)
+                {
+                    let _ = tx.send(Edit::Close { plan, seconds });
+                }
+            });
+            if let Some(permit) = permit {
+                permit.prompt(&window)?;
             }
-        });
-        if let Some(permit) = permit
-            && let Err(why) = permit.prompt(&window)
-        {
+            Ok(())
+        };
+        if let Some(control) = check {
+            // Keep the host queue free while checking for another
+            // client and while the person reads any resulting question.
+            let sid = session.session_id.clone();
+            let pending = hub.workspace_close(host, session, Some(control), Submission::Ask(rx), remote);
+            let control = control.clone();
+            return ProviderRun::pending(async move {
+                let alone = plan.finished_alone(&control, &sid).await;
+                if alone == Some(true) {
+                    let _ = tx.send(Edit::QuietClose { plan, seconds });
+                } else {
+                    message.push('\n');
+                    message.push_str(olo_kit::words::tr(if alone == Some(false) {
+                        "Another client is attached to this session."
+                    } else {
+                        "Rex couldn’t verify the programs and clients using this session."
+                    }));
+                    show(&message, tx, plan)?;
+                }
+                pending.await
+            });
+        }
+        if let Err(why) = show(&message, tx, plan) {
             return ProviderRun::refused(why);
         }
         Submission::Ask(rx)
     } else {
-        Submission::Now(Edit::Close(plan))
+        Submission::Now(Edit::Close { plan, seconds })
     };
-    ProviderRun::pending(hub.workspace_submit(host, session, submission, remote))
+    ProviderRun::pending(hub.workspace_close(host, session, control.as_ref(), submission, remote))
 }
 
 #[test]

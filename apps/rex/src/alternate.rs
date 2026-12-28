@@ -130,7 +130,9 @@ impl HostedRex {
         crate::keymap::load_shortcuts(dir);
         let mut settings = Settings::load();
         let mut terminal_apps = Vec::new();
+        let mut title_size = olo_kit::style::PLAIN_SIZE;
         if let Some(desktop) = olo_kit_base::settings::current() {
+            title_size = desktop.tab_font_size;
             terminal_apps = desktop.keyboard.terminal_apps;
             shared::apply(&desktop.rex, &mut settings);
             if settings.carried_look_to_preferences {
@@ -138,6 +140,7 @@ impl HostedRex {
             }
         }
         settings::otalk::initialize(dir, &settings)?;
+        settings::otalk::follow_title_size(title_size);
         ui::load_quick_terminal(dir)?;
         settings::otalk::current().apply_to(&mut settings);
         Ok(Self(settings, terminal_apps))
@@ -168,9 +171,13 @@ impl HostedRex {
         apply_terminal_keys(&self.1);
         ui::init_app(self.0, None, vec![]);
         olo_kit_base::settings::watch(|s| {
+            let sidebar_changed = settings::otalk::follow_title_size(s.tab_font_size);
             if apply_terminal_keys(&s.keyboard.terminal_apps) {
                 crate::keymap::refresh_profile();
                 olo_kit::refresh_all_windows();
+            }
+            if sidebar_changed {
+                ui::preferences::sidebar_changed();
             }
             ui::follow_desktop_settings(&s.rex);
         });

@@ -6,7 +6,6 @@ use crate::ui::automation::Permit;
 use crate::workspace::{self, Edit, Pin, Submission};
 
 type Reply = Result<Value, String>;
-const UNDO_SECONDS: u32 = 60;
 
 pub(super) struct Request {
     pub(super) pin: Pin,
@@ -20,22 +19,47 @@ pub(super) struct Request {
     reply: tokio::sync::oneshot::Sender<Reply>,
 }
 
+enum Connection<'a> {
+    Current,
+    Pinned(Option<&'a ControlClient>),
+}
+
+impl HostRuntime {
+    pub(crate) fn close_control(&self) -> Option<&ControlClient> {
+        self.window_tx.as_ref().filter(|queue| !queue.is_closed())?;
+        self.control.as_ref().filter(|control| !control.is_closed())
+    }
+}
+
 impl RexHub {
     pub(crate) fn workspace_edit(&self, host: &str, view: &SessionView, edit: Edit, remote: Option<&client::Call>) -> impl Future<Output = Reply> + Send + 'static + use<> {
         self.workspace_submit(host, view, Submission::Now(edit), remote)
     }
 
     pub(crate) fn workspace_from_surface(&self, host: &str, control: &ControlClient, view: &SessionView, edit: Edit) -> impl Future<Output = Reply> + Send + 'static + use<> {
-        self.submit_on(host, view, Submission::Now(edit), None, Some(control), Permit::current())
+        self.submit_on(host, view, Submission::Now(edit), None, Connection::Pinned(Some(control)), Permit::current())
     }
 
     pub(crate) fn workspace_submit(&self, host: &str, view: &SessionView, submission: Submission, remote: Option<&client::Call>) -> impl Future<Output = Reply> + Send + 'static + use<> {
-        self.submit_on(host, view, submission, remote, None, Permit::current())
+        self.submit_on(host, view, submission, remote, Connection::Current, Permit::current())
     }
 
-    pub(crate) fn close_empty_session(&self, host: &str, view: &SessionView, control: &ControlClient) -> impl Future<Output = Reply> + Send + 'static + use<> {
+    /// The server whose capabilities determined the hold must receive
+    /// the close. A disconnected review cannot authorize a later login.
+    pub(crate) fn workspace_close(
+        &self,
+        host: &str,
+        view: &SessionView,
+        control: Option<&ControlClient>,
+        submission: Submission,
+        remote: Option<&client::Call>,
+    ) -> impl Future<Output = Reply> + Send + 'static + use<> {
+        self.submit_on(host, view, submission, remote, Connection::Pinned(control), Permit::current())
+    }
+
+    pub(crate) fn close_empty_session(&self, host: &str, view: &SessionView, control: &ControlClient, seconds: u32) -> impl Future<Output = Reply> + Send + 'static + use<> {
         let plan = workspace::Closing::capture(view, workspace::Close::Session, false);
-        let task = plan.ok().filter(|_| view.windows.is_empty()).map(|close| self.submit_on(host, view, Submission::Now(Edit::Close(close)), None, Some(control), None));
+        let task = plan.ok().filter(|_| view.windows.is_empty()).map(|plan| self.submit_on(host, view, Submission::Now(Edit::Close { plan, seconds }), None, Connection::Pinned(Some(control)), None));
         async move { task.ok_or("The session is no longer empty.")?.await }
     }
 
@@ -53,7 +77,7 @@ impl RexHub {
         permit: Option<Permit>,
     ) -> impl Future<Output = Reply> + Send + 'static + use<> {
         let reveal = Edit::Reveal { tab: tab.into(), pane: pane.map(str::to_owned) };
-        self.submit_on(host, view, Submission::Now(reveal), None, Some(control), permit)
+        self.submit_on(host, view, Submission::Now(reveal), None, Connection::Pinned(Some(control)), permit)
     }
 
     fn submit_on(
@@ -62,7 +86,7 @@ impl RexHub {
         view: &SessionView,
         submission: Submission,
         remote: Option<&client::Call>,
-        control: Option<&ControlClient>,
+        connection: Connection<'_>,
         permit: Option<Permit>,
     ) -> impl Future<Output = Reply> + Send + 'static + use<> {
         let pin = Pin::new(view);
@@ -86,7 +110,15 @@ impl RexHub {
             } else {
                 Box::default()
             };
-            state.hosts.get(host).and_then(|h| Some((h.control.clone().filter(|c| control.is_none_or(|was| c.same_connection(was)))?, h.window_tx.clone()?, transfer)))
+            state.hosts.get(host).and_then(|h| {
+                let active = h.control.as_ref()?;
+                if let Connection::Pinned(expected) = connection
+                    && !active.same_connection(expected?)
+                {
+                    return None;
+                }
+                Some((active.clone(), h.window_tx.clone()?, transfer))
+            })
         };
         let remote = remote.cloned();
         let send = move |edit| {
@@ -234,7 +266,13 @@ impl Request {
             refresh(hub, host, ctrl, ep, sid).await?;
             return Ok(value);
         }
-        if let Edit::Close(plan) = &self.edit {
+        if let Edit::Close { plan, seconds } | Edit::QuietClose { plan, seconds } = &self.edit {
+            // A setting change while the dialog is open cannot change
+            // the terms of an approved close or its saved tab placement.
+            let hold = *seconds;
+            if hold > 600 || workspace::Closing::retention(hold, ctrl) != hold {
+                return Err("The host reconnected. Select the pane again.".into());
+            }
             if plan.scope == workspace::Close::Session {
                 // Destroy also ends detached programs and forwards, which
                 // session.view leaves out of the confirmation.
@@ -254,7 +292,21 @@ impl Request {
                     return Err("The connection or tabs changed. Rex kept the session open.".into());
                 }
             }
-            let links = if ctrl.supports("client.undo_close") && matches!(plan.scope, workspace::Close::Tab | workspace::Close::OtherTabs | workspace::Close::Session) {
+            if matches!(self.edit, Edit::QuietClose { .. }) {
+                let checked = plan.finished_alone(ctrl, sid).await;
+                let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                let live = state.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).and_then(|h| h.sessions.get(sid));
+                if checked != Some(true)
+                    || live.is_none_or(|v| v.revision > current.revision || !plan.current(v))
+                    || !plan.panes.iter().all(|block| {
+                        let key = BlockKey { host_key: host.to_owned(), session_id: sid.to_owned(), block_id: block.clone() };
+                        state.blocks.get(&key).is_some_and(|pane| workspace::Closing::quiet(&pane.lock().unwrap_or_else(|e| e.into_inner())))
+                    })
+                {
+                    return Err("The programs or connections don’t match the close request. Review the session’s panes and forwards before closing.".into());
+                }
+            }
+            let links = if hold > 0 && matches!(plan.scope, workspace::Close::Tab | workspace::Close::OtherTabs | workspace::Close::Session) {
                 let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
                 super::placement::Link::capture(host, &current, state.tab_tree(host, sid), &plan.tabs)
             } else {
@@ -262,9 +314,9 @@ impl Request {
             };
             self.allowed(ctrl)?;
             self.begin()?;
-            let until = Instant::now() + Duration::from_secs(u64::from(UNDO_SECONDS));
+            let until = Instant::now() + Duration::from_secs(u64::from(hold));
             let mut confirmed = 0;
-            let result = self.close(hub, host, ctrl, plan, &mut confirmed).await;
+            let result = self.close(hub, host, ctrl, plan, hold, &mut confirmed).await;
             if (result.is_ok() || confirmed > 0)
                 && !links.is_empty()
                 && let Some(h) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get_mut(host)
@@ -482,10 +534,9 @@ impl Request {
         Ok(())
     }
 
-    async fn close(&self, hub: &RexHubInner, host: &str, ctrl: &ControlClient, plan: &workspace::Closing, confirmed: &mut usize) -> Reply {
+    async fn close(&self, hub: &RexHubInner, host: &str, ctrl: &ControlClient, plan: &workspace::Closing, hold: u32, confirmed: &mut usize) -> Reply {
         use workspace::Close;
         let sid = &self.pin.session;
-        let hold = if ctrl.supports("client.undo_close") { UNDO_SECONDS } else { 0 };
         if plan.scope == Close::Session {
             return ctrl.session_destroy_with_undo(sid, hold).await.map(|r| r.payload).map_err(|e| e.to_string());
         }
@@ -680,7 +731,7 @@ impl Request {
                 }
                 return last.ok_or_else(|| "Choose a floating pane with another visible layer.".into());
             }
-            Edit::Transfer { .. } | Edit::Undo | Edit::Close(_) | Edit::Refresh | Edit::Reveal { .. } => unreachable!(),
+            Edit::Transfer { .. } | Edit::Undo | Edit::Close { .. } | Edit::QuietClose { .. } | Edit::Refresh | Edit::Reveal { .. } => unreachable!(),
         };
         reply.map(|r| r.payload).map_err(|e| e.to_string())
     }
@@ -2143,7 +2194,7 @@ mod presentation_tests {
                     hub.state.lock().unwrap().hosts.insert("lab".into(), host);
                     let plan = Closing::capture(&view, trigger, true).unwrap();
                     assert_eq!(plan.scope, Close::Session);
-                    let answer = hub.workspace_edit("lab", &view, Edit::Close(plan), None);
+                    let answer = hub.workspace_edit("lab", &view, Edit::Close { plan, seconds: 60 }, None);
                     let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
                     let endpoint = RexEndpoint::Unix(PathBuf::new());
                     let mut destroyed = false;
@@ -2184,16 +2235,21 @@ mod presentation_tests {
     #[test]
     fn confirmed_empty_session_close_refuses_new_tabs_and_detached_programs() {
         let hub = RexHub::test_offline(|_| {});
-        for change in ["detached", "opened", "empty"] {
+        for change in ["detached", "opened", "empty", "off", "custom"] {
             hub.rt.block_on(async {
-                let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                let (ctrl, mut wire) = hub.test_requests_at(Some(if change == "custom" { 75 } else { 31 })).await;
+                let requested = if change == "off" { 0 } else { 37 };
+                let reviewed = workspace::Closing::retention(requested, &ctrl);
+                assert_eq!(reviewed, if change == "custom" { 37 } else if change == "off" { 0 } else { 60 });
                 let session = SessionView { session_id: "s".into(), revision: 7, ..Default::default() };
                 let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), session.clone())]));
                 let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
                 host.control = Some(ctrl.clone());
                 host.window_tx = Some(tx);
                 hub.state.lock().unwrap().hosts.insert("lab".into(), host);
-                let answer = hub.close_empty_session("lab", &session, &ctrl);
+                let note = workspace::Closing::retention_note(requested, reviewed);
+                assert_eq!(note.is_some(), change != "custom");
+                let answer = hub.close_empty_session("lab", &session, &ctrl, reviewed);
                 let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
                 let server = async {
                     let (call, reply) = wire.recv().await.unwrap();
@@ -2213,7 +2269,11 @@ mod presentation_tests {
                     let (call, reply) = wire.recv().await.unwrap();
                     assert_eq!(call["method"], "session.destroy");
                     assert_eq!(call["payload"]["session_id"], "s");
-                    assert_eq!(call["payload"]["undoable"], true);
+                    match change {
+                        "off" => assert_eq!(call["payload"], json!({"session_id":"s"})),
+                        "custom" => assert_eq!(call["payload"]["undoable_for_secs"], 37),
+                        _ => assert_eq!(call["payload"]["undoable"], true),
+                    }
                     reply.send(json!({})).unwrap();
                 };
                 let endpoint = RexEndpoint::Unix(PathBuf::new());
@@ -2222,7 +2282,7 @@ mod presentation_tests {
                 })
                 .await
                 .unwrap();
-                assert_eq!(answer.await.is_ok(), change == "empty");
+                assert_eq!(answer.await.is_ok(), matches!(change, "empty" | "off" | "custom"));
                 assert!(wire.try_recv().is_err());
             });
         }
@@ -2391,7 +2451,7 @@ mod admission_tests {
                 hub.state.lock().unwrap().hosts.insert("lab".into(), host);
                 let (permit, caller) = Permit::test(Instant::now() + Duration::from_secs(30));
                 let edit = Edit::Rename { target: workspace::Label::Session, before: view.label.clone(), name: "New".into() };
-                let answer = hub.submit_on("lab", &view, Submission::Now(edit), None, Some(&ctrl), Some(permit));
+                let answer = hub.submit_on("lab", &view, Submission::Now(edit), None, Connection::Pinned(Some(&ctrl)), Some(permit));
                 let HostWindowOp::Workspace(job) = pending.try_recv().unwrap() else { panic!() };
                 let server = async {
                     let (call, reply) = wire.recv().await.unwrap();

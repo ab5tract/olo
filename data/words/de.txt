@@ -41985,3 +41985,45 @@ Reduce motion is on in Appearance.
 
 Return edits the shortcut for the desktop’s Rex profile.
 Mit der Eingabetaste ändern Sie das Tastenkürzel für das Rex-Profil des Desktops.
+
+Closed programs keep running for this long. Set 0 to end them immediately.
+So lange laufen Programme nach dem Schließen weiter. Mit 0 enden sie sofort.
+
+Enter a whole number of seconds from 0 to 600.
+Geben Sie eine ganze Zahl von 0 bis 600 Sekunden ein.
+
+This server uses a fixed Undo Close limit of about 60 seconds.
+Auf diesem Server lässt sich das Schließen nur etwa 60 Sekunden lang rückgängig machen.
+
+Undo Close is off.
+„Schließen rückgängig machen“ ist ausgeschaltet.
+
+Undo Close time limit (seconds)
+Zeit zum Rückgängigmachen (Sekunden)
+
+Another client is attached to this session.
+Ein weiterer Client ist mit dieser Sitzung verbunden.
+
+Review the last activity in this pane before closing.
+Prüfen Sie vor dem Schließen die letzte Aktivität in diesem Bereich.
+
+Rex couldn’t verify the programs and clients using this session.
+Rex konnte nicht prüfen, welche Programme und Clients diese Sitzung verwenden.
+
+The shell may be waiting for input or have an unfinished command.
+Die Shell wartet möglicherweise auf eine Eingabe oder enthält einen unvollständigen Befehl.
+
+Needs API {}. The client offered up to {}.
+API {} erforderlich. Der Client bot höchstens {} an.
+
+Needs API {}. The server supports up to {}.
+API {} erforderlich. Der Server unterstützt bis zu {}.
+
+Needs API {}. This connection uses {}.
+API {} erforderlich. Diese Verbindung verwendet {}.
+
+The server didn’t offer this action.
+Der Server hat diese Aktion nicht angeboten.
+
+This client doesn’t support this action.
+Dieser Client unterstützt diese Aktion nicht.

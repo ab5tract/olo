@@ -21,8 +21,8 @@ pub(crate) use contract::SOUNDS;
 pub use contract::{Channels, Kind, spec};
 pub use library::ThemeEdit;
 pub(crate) use library::ThemeImport;
-pub(crate) use profile::initialized;
 pub use profile::{current, initialize, update};
+pub(crate) use profile::{follow_title_size, initialized};
 pub use themes::resolve_theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +51,11 @@ pub struct Setting {
     pub kind: Kind,
 }
 
+pub(crate) const UNDO_LIMIT: &str = "client.setting.interface.undo_close.seconds";
+pub(crate) const DEFAULT_UNDO_SECONDS: u32 = 60;
+
 const PREFIX: &str = "client.setting.";
+const SIDEBAR: &str = "client.setting.interface.window.sidebar_text_size";
 
 fn setting(id: &str) -> Result<&'static Setting, String> {
     SETTINGS.iter().find(|s| s.id == id).ok_or_else(|| "Unknown Olo Rex Client setting.".to_owned())
@@ -101,6 +105,7 @@ pub fn supported(id: &str) -> bool {
                 | "interface.inactive_panes.content_opacity"
                 | "interface.inactive_panes.surface_opacity"
                 | "interface.undo_close.confirm"
+                | "interface.undo_close.seconds"
                 | "interface.tab_closing.last_tab"
                 | "interface.pane_padding.horizontal"
                 | "interface.pane_padding.vertical"
@@ -195,14 +200,21 @@ pub struct Launcher {
     pub presence: &'static str,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceSettings {
     pub confirm: Confirm,
+    pub undo_seconds: u32,
     pub last_tab: LastTab,
     pub autobalance: bool,
     pub focus_follows_mouse: bool,
     pub shell: Option<String>,
     pub default_folder: Option<String>,
+}
+
+impl Default for WorkspaceSettings {
+    fn default() -> Self {
+        Self { confirm: Confirm::default(), undo_seconds: DEFAULT_UNDO_SECONDS, last_tab: LastTab::default(), autobalance: false, focus_follows_mouse: false, shell: None, default_folder: None }
+    }
 }
 
 /// Resolved once per edit so measuring a cell never reads the preferences file.
@@ -234,6 +246,9 @@ struct Choices {
 #[derive(Clone, Debug)]
 pub struct SettingsModel {
     choices: Choices,
+    // A missing key follows Window title size. A saved number, even 12,
+    // is an explicit choice. Revert must remember which one the user had.
+    desktop_sidebar: Value,
     // The built-in editor and the native panel can stay open together.
     opened: Arc<Choices>,
     hosted: Arc<Choices>,
@@ -242,7 +257,7 @@ pub struct SettingsModel {
 impl SettingsModel {
     pub fn from_native(native: &Settings) -> Self {
         let mut choices = Choices {
-            values: SETTINGS.iter().map(|s| (s.id.into(), s.default_value())).collect(),
+            values: SETTINGS.iter().filter(|s| s.id != SIDEBAR).map(|s| (s.id.into(), s.default_value())).collect(),
             agent_sockets: BTreeMap::new(),
             palettes: BTreeMap::new(),
             custom_themes: BTreeMap::new(),
@@ -281,15 +296,19 @@ impl SettingsModel {
             v.get_mut(&format!("{PREFIX}notifications.activity.status_{state}")).unwrap()["notifications"] = json!(enabled);
         }
         let opened = Arc::new(choices.clone());
-        Self { hosted: opened.clone(), opened, choices }
+        Self { hosted: opened.clone(), opened, choices, desktop_sidebar: json!(olo_kit::style::PLAIN_SIZE) }
+    }
+
+    fn resolved(&self, id: &str) -> Option<&Value> {
+        self.choices.values.get(id).or_else(|| (id == SIDEBAR).then_some(&self.desktop_sidebar))
     }
 
     pub fn read(&self, id: &str) -> Option<Value> {
-        self.choices.values.get(id).cloned()
+        self.resolved(id).cloned()
     }
 
     pub(crate) fn value(&self, id: &str) -> &Value {
-        &self.choices.values[id]
+        self.resolved(id).expect("validated setting")
     }
 
     pub(crate) fn text(&self, id: &str) -> &str {
@@ -323,6 +342,7 @@ impl SettingsModel {
 
     pub fn workspace(&self) -> WorkspaceSettings {
         WorkspaceSettings {
+            undo_seconds: self.number(UNDO_LIMIT) as u32,
             confirm: match self.text("client.setting.interface.undo_close.confirm") {
                 "never" => Confirm::Never,
                 "always" => Confirm::Always,
@@ -404,6 +424,9 @@ impl SettingsModel {
 
     pub fn at_default(&self, setting: &Setting) -> bool {
         let id = setting.id;
+        if id == SIDEBAR {
+            return !self.choices.values.contains_key(id);
+        }
         self.value(id) == &setting.default_value() && !self.choices.palettes.contains_key(id) && (id != "client.setting.interface.toolbar.layout" || !self.choices.last_right)
     }
 
@@ -449,12 +472,13 @@ impl SettingsModel {
     }
 
     pub fn apply(&mut self, id: &str, args: &Value) -> Result<Effect, String> {
-        let setting = setting(id)?;
-        let value = if id == agents::AGENT && args.as_object().is_some_and(|args| args.is_empty()) {
-            json!(self.next_agent(setting))
-        } else {
-            setting.proposed(self.value(id), args)?
-        };
+        let mut setting = *setting(id)?;
+        if id == SIDEBAR
+            && let Kind::Number(default, ..) = &mut setting.kind
+        {
+            *default = self.desktop_sidebar.as_f64().expect("desktop title size");
+        }
+        let value = if id == agents::AGENT && args.as_object().is_some_and(|args| args.is_empty()) { json!(self.next_agent(&setting)) } else { setting.proposed(self.value(id), args)? };
         if !supported(id) {
             return Err(format!("{} is unavailable on this desktop.", setting.title));
         }
@@ -466,7 +490,11 @@ impl SettingsModel {
             "client.setting.themes.light.palette" | "client.setting.themes.dark.palette" => return self.set_palette(id, value.as_str().unwrap()),
             _ => {}
         }
-        self.choices.values.insert(id.to_owned(), value);
+        if id == SIDEBAR && args.get("value").is_none() && value == self.desktop_sidebar && (args["reset"] == true || !self.choices.values.contains_key(id)) {
+            self.choices.values.remove(id);
+        } else {
+            self.choices.values.insert(id.to_owned(), value);
+        }
         Ok(setting.effect)
     }
 
@@ -517,8 +545,8 @@ impl SettingsModel {
         for setting in SETTINGS.iter().filter(|s| selected(s)) {
             let id = setting.id;
             found = true;
-            let next = before.as_ref().map_or_else(|| setting.default_value(), |old| old.values[id].clone());
-            let mut changed = self.value(id) != &next;
+            let next = before.as_ref().map_or_else(|| (id != SIDEBAR).then(|| setting.default_value()), |old| old.values.get(id).cloned());
+            let mut changed = self.choices.values.get(id) != next.as_ref();
             if id == "client.setting.interface.toolbar.layout" {
                 let right = before.as_ref().is_some_and(|old| old.last_right);
                 changed |= right != self.choices.last_right;
@@ -534,7 +562,11 @@ impl SettingsModel {
                 }
             }
             if changed {
-                self.choices.values.insert(id.to_owned(), next);
+                if let Some(next) = next {
+                    self.choices.values.insert(id.to_owned(), next);
+                } else {
+                    self.choices.values.remove(id);
+                }
                 if !effects.contains(&setting.effect) {
                     effects.push(setting.effect);
                 }

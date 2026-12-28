@@ -32,6 +32,8 @@ view workspacePreferences() for line rex.preferences {
             PreferenceItem("client.setting.terminal.titles.prefer_generated", label: "Prefer generated tab titles", editor: "switch")
             PreferenceItem("client.setting.interface.tab_closing.last_tab", label: "When the last tab closes", editor: "choice", keywords: "keep session")
             PreferenceItem("client.setting.interface.undo_close.confirm", label: "Confirm before closing", editor: "choice", keywords: "ask before quitting")
+            PreferenceItem("client.setting.interface.undo_close.seconds", label: "Undo Close time limit (seconds)", editor: "slider",
+                keywords: "recover reopen pane tab session", detail: "Closed programs keep running for this long. Set 0 to end them immediately.")
         }
         PreferenceSection("Panes", id: "prefs-panes", category: "Interface") {
             PreferenceItem("client.setting.interface.panes.density", label: "Pane spacing", editor: "choice")

@@ -1569,7 +1569,9 @@ impl EndedTab {
         {
             return false;
         }
-        !state.is_pane_visible(key) && state.subagent_for_block(key).is_none_or(|entry| entry.tab) && state.blocks.get(key).is_some_and(|b| b.lock().unwrap_or_else(|e| e.into_inner()).has_ended())
+        !state.is_pane_visible(key)
+            && state.subagent_for_block(key).is_none_or(|entry| entry.tab)
+            && state.blocks.get(key).is_some_and(|b| crate::workspace::Closing::quiet(&b.lock().unwrap_or_else(|e| e.into_inner())))
     }
 
     fn matches(&self, view: &SessionView) -> bool {
@@ -1592,8 +1594,13 @@ impl EndedTab {
         }
         let mut changed = false;
         for id in &self.tab.blocks {
-            let Ok(process) = ctrl.terminal_process(&self.session, id).await else { break };
-            if process.payload.last_exit.is_none() || process.payload.child.is_some() || process.payload.foreground.is_some() {
+            // This tab may be hidden only here. Attaching to a session
+            // must not discard a result another client is reading.
+            let check = async {
+                crate::workspace::Closing::finished(ctrl, &self.session, id).await?;
+                crate::workspace::Closing::only_reader(ctrl, &self.session).await
+            };
+            if !matches!(tokio::time::timeout(Duration::from_secs(2), check).await, Ok(Some(true))) {
                 break;
             }
             {
@@ -3905,13 +3912,49 @@ pub(crate) enum HubRuntime {
 }
 
 impl HubRuntime {
-    fn new(runtime: tokio::runtime::Runtime) -> Self {
+    fn new(runtime: tokio::runtime::Runtime, state: Arc<Mutex<HubState>>) -> Self {
         if crate::alternate::profile().is_none() {
             return Self::Owned(runtime);
         }
         let handle = runtime.handle().clone();
-        olo_kit::on_looper_exit(move || runtime.shutdown_background());
+        olo_kit::on_looper_exit(move || {
+            Self::release_readers(&runtime, state, olo_kit::compositor_lost());
+            runtime.shutdown_background();
+        });
         Self::Hosted(handle)
+    }
+
+    /// The hosted app looper has ended. A veto or another open window
+    /// keeps it running. Let reload retain its readers.
+    fn release_readers(runtime: &tokio::runtime::Runtime, state: Arc<Mutex<HubState>>, compositor_lost: bool) {
+        if compositor_lost {
+            return;
+        }
+        // A dropped socket leaves this client on the server for a minute.
+        // Send all close frames on the IO workers before waiting for any.
+        let (done, finished) = std::sync::mpsc::channel();
+        runtime.spawn(async move {
+            let controls = {
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+                state
+                    .hosts
+                    .values_mut()
+                    .filter_map(|host| {
+                        host.retry = None;
+                        host.control.take()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for control in &controls {
+                control.close();
+            }
+            for control in controls {
+                control.disconnected().await;
+            }
+            let _ = done.send(());
+        });
+        // One budget for every server, including a stalled transport.
+        let _ = finished.recv_timeout(Duration::from_millis(250));
     }
 
     fn handle(&self) -> &tokio::runtime::Handle {
@@ -5500,7 +5543,8 @@ impl RexHub {
             desktop_screens_watch: Mutex::new(None),
         });
 
-        let hub = Arc::new(Self { state, rt: HubRuntime::new(rt), notify, inner });
+        let rt = HubRuntime::new(rt, state.clone());
+        let hub = Arc::new(Self { state, rt, notify, inner });
 
         // (The bridge — its links and the `olo` command — and the helper Rex
         // runs on this computer, written out on an IO worker: nothing of it

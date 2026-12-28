@@ -1,6 +1,16 @@
 //! No real programs. Drive the approved scope through the same queue as the UI.
 use super::*;
 
+impl HostRuntime {
+    /// Keep a live queue without running a worker. A cancelled question
+    /// must leave it empty.
+    pub(crate) fn test_close_queue(&mut self) -> impl Fn() -> bool + use<> {
+        let (send, queue) = tokio::sync::mpsc::unbounded_channel();
+        self.window_tx = Some(send);
+        move || queue.is_empty()
+    }
+}
+
 fn tab(id: &str, panes: &[&str]) -> Value {
     let blocks: Vec<_> = panes.iter().map(|pane| json!({"block_id":pane,"creator_name":"fixture","owner":"kept"})).collect();
     let tree = panes
@@ -61,7 +71,7 @@ async fn run(hub: &Arc<RexHub>, tabs: bool, case: &str) {
     let scope = if tabs { workspace::Close::OtherTabs } else { workspace::Close::OtherPanes };
     let plan = workspace::Closing::capture(&server, scope, false).unwrap();
     assert_eq!(plan.panes, ["a", "b"]);
-    let response = hub.workspace_edit("lab", &server, Edit::Close(plan), None);
+    let response = hub.workspace_edit("lab", &server, Edit::Close { plan, seconds: 60 }, None);
     let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
     let worker = job.run(&hub.inner, "lab", &ctrl, &ep);
     tokio::pin!(worker);
@@ -187,7 +197,7 @@ async fn close_middle(hub: &Arc<RexHub>, case: &str) {
     let mut server = layout(0, 1, 2. / 3.);
     hub.inner.ingest_session("lab", &ctrl, &ep, server.clone(), 1, &[]).await;
     let plan = workspace::Closing::at(&server, None, Some("a"), false).unwrap();
-    let response = hub.workspace_edit("lab", &server, Edit::Close(plan), None);
+    let response = hub.workspace_edit("lab", &server, Edit::Close { plan, seconds: 60 }, None);
     let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
     let worker = job.run(&hub.inner, "lab", &ctrl, &ep);
     tokio::pin!(worker);
@@ -245,4 +255,130 @@ async fn close_middle(hub: &Arc<RexHub>, case: &str) {
             _ => 2. / 3.,
         }
     );
+}
+
+#[test]
+fn a_quiet_close_rechecks_the_client_process_and_reports_before_writing() {
+    let name = "hub::workspace_dispatch::close_checks::a_quiet_close_rechecks_the_client_process_and_reports_before_writing";
+    let Some(hub) = crate::ui::workspace_actions::transfer_fixture(name) else { return };
+    for case in ["alone", "peer", "missing", "fresh", "report", "unread", "omitted"] {
+        hub.rt.block_on(async {
+            let (ctrl, mut peer) = hub.test_requests_at(Some(75)).await;
+            let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+            let mut server: SessionView = serde_json::from_value(json!({
+                "session_id":"s","revision":3,"active_window_id":"result","windows":[tab("result",&["r"]),tab("left",&["k"])]
+            }))
+            .unwrap();
+            let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), server.clone())]));
+            host.control = Some(ctrl.clone());
+            host.window_tx = Some(tx);
+            let pane = Arc::new(Mutex::new(BlockRuntime::new(48, 12, &TerminalTheme::default())));
+            pane.lock().unwrap().ended = true;
+            {
+                let mut state = hub.state.lock().unwrap();
+                state.hosts.insert("lab".into(), host);
+                state.blocks.insert(BlockKey { host_key: "lab".into(), session_id: "s".into(), block_id: "r".into() }, pane.clone());
+            }
+            let plan = workspace::Closing::capture(&server, workspace::Close::Tab, false).unwrap();
+            let answer = hub.workspace_edit("lab", &server, Edit::QuietClose { plan, seconds: 37 }, None);
+            if case == "unread" {
+                pane.lock().unwrap().set_user_unread(true);
+            }
+            let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+            let ep = RexEndpoint::Unix(PathBuf::new());
+            let mut closed = false;
+            let outcome = tokio::time::timeout(Duration::from_secs(4), async {
+                let worker = job.run(&hub.inner, "lab", &ctrl, &ep);
+                tokio::pin!(worker);
+                loop {
+                    let (request, reply) = tokio::select! {
+                        _ = &mut worker => break,
+                        Some(call) = peer.recv() => call,
+                    };
+                    let args = &request["payload"];
+                    assert_eq!(args["session_id"], "s");
+                    let value = match request["method"].as_str().unwrap() {
+                        "session.view" => json!(server),
+                        "session.list_clients" => match case {
+                            "peer" => json!({"clients":[{"client_id":"fixture"},{"client_id":"second"}]}),
+                            "missing" => json!({"clients":[]}),
+                            _ => json!({"clients":[{"client_id":"fixture"}]}),
+                        },
+                        "com.superlogical.terminal.process" => {
+                            assert_eq!(args["block_id"], "r");
+                            if case == "fresh" { json!({"child":{"pid":9,"name":"bash"}}) } else { json!({"last_exit":{"exit_code":0}}) }
+                        }
+                        "com.superlogical.terminal.program_status" => {
+                            assert_eq!(args["block_id"], "r");
+                            match case {
+                                "report" => json!({"records":[{"state":"done"}]}),
+                                "omitted" => json!({}),
+                                _ => json!({"records":[]}),
+                            }
+                        }
+                        "session.close_window" => {
+                            assert_eq!(case, "alone");
+                            assert!(!closed);
+                            assert_eq!(args["window_id"], "result");
+                            assert_eq!(args["undoable_for_secs"], 37);
+                            closed = true;
+                            server.windows.remove(0);
+                            server.active_window_id = Some("left".into());
+                            server.revision += 1;
+                            json!({"revision":server.revision})
+                        }
+                        other => panic!("Unexpected request {other}"),
+                    };
+                    reply.send(value).unwrap();
+                }
+                answer.await
+            })
+            .await
+            .unwrap();
+            assert_eq!(closed, case == "alone", "{case}: {outcome:?}");
+            assert_eq!(outcome.is_ok(), closed);
+        });
+    }
+}
+
+#[test]
+fn a_close_cannot_follow_a_reconnection_before_it_enters_the_queue() {
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (original, mut old_wire) = hub.test_requests_at(Some(75)).await;
+        let (replacement, mut new_wire) = hub.test_requests_at(Some(31)).await;
+        let view = snapshot(true, 0, false);
+        for path in ["prompted", "quiet", "direct", "offline"] {
+            let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), view.clone())]));
+            host.control = (path != "offline").then(|| original.clone());
+            let old_queue_empty = host.test_close_queue();
+            let reviewed = host.close_control().cloned();
+            assert_eq!(reviewed.is_some(), path != "offline");
+            let seconds = reviewed.as_ref().map_or(0, |ctrl| workspace::Closing::retention(37, ctrl));
+            let plan = workspace::Closing::capture(&view, workspace::Close::Tab, false).unwrap();
+
+            // The replacement serves the same session and tab IDs. It
+            // cannot honor the limit we reviewed on the previous server.
+            let (send, mut queue) = tokio::sync::mpsc::unbounded_channel();
+            host.control = Some(replacement.clone());
+            host.window_tx = Some(send);
+            hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+            let edit = if path == "quiet" { Edit::QuietClose { plan, seconds } } else { Edit::Close { plan, seconds } };
+            let (approved, approval) = tokio::sync::oneshot::channel();
+            let submission = if path == "direct" {
+                Submission::Now(edit)
+            } else {
+                approved.send(edit).unwrap();
+                Submission::Ask(approval)
+            };
+            let response = hub.workspace_close("lab", &view, reviewed.as_ref(), submission, None);
+            tokio::select! {
+                result = response => assert_eq!(result.unwrap_err(), "The host is disconnected.", "{path}"),
+                _ = queue.recv() => panic!("{path} moved to the replacement connection"),
+                _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("{path} close stalled"),
+            }
+            assert!(old_queue_empty() && queue.is_empty());
+            assert!(old_wire.try_recv().is_err() && new_wire.try_recv().is_err());
+        }
+    });
 }

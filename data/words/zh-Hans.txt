@@ -41619,3 +41619,45 @@ Reduce motion is on in Appearance.
 
 Return edits the shortcut for the desktop’s Rex profile.
 按回车键更改桌面 Rex 配置的快捷键。
+
+Closed programs keep running for this long. Set 0 to end them immediately.
+关闭后，程序在这段时间内仍会运行。设为 0 可立即结束程序。
+
+Enter a whole number of seconds from 0 to 600.
+请输入 0 到 600 之间的整数秒数。
+
+This server uses a fixed Undo Close limit of about 60 seconds.
+此服务器将撤销关闭的时限固定为约 60 秒。
+
+Undo Close is off.
+“撤销关闭”已停用。
+
+Undo Close time limit (seconds)
+撤销关闭的时限（秒）
+
+Another client is attached to this session.
+另一个客户端已连接到此会话。
+
+Review the last activity in this pane before closing.
+关闭前请查看此窗格中的最近活动。
+
+Rex couldn’t verify the programs and clients using this session.
+Rex 无法确认哪些程序和客户端正在使用此会话。
+
+The shell may be waiting for input or have an unfinished command.
+Shell 可能正在等待输入，也可能有未输完的命令。
+
+Needs API {}. The client offered up to {}.
+需要 API {}。客户端提供的最高版本为 {}。
+
+Needs API {}. The server supports up to {}.
+需要 API {}。服务器最高支持版本 {}。
+
+Needs API {}. This connection uses {}.
+需要 API {}。当前连接使用版本 {}。
+
+The server didn’t offer this action.
+服务器未提供此操作。
+
+This client doesn’t support this action.
+此客户端不支持此操作。

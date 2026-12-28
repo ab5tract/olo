@@ -45,7 +45,9 @@ fn id(suffix: &str) -> String {
 }
 
 fn check(actual: &[Row], expected: &[Row], step: &str) {
-    assert_eq!(actual.len(), 88);
+    assert_eq!(actual.len(), expected.len());
+    assert_eq!(actual.iter().filter(|row| row.id != otalk::UNDO_LIMIT).count(), 88);
+    assert_eq!(actual.iter().filter(|row| row.id == otalk::UNDO_LIMIT).count(), 1);
     for (row, wanted) in actual.iter().zip(expected) {
         assert_eq!(row, wanted, "{} after {step}", row.id);
     }
@@ -74,9 +76,11 @@ fn all_88_settings_apply_persist_reset_and_revert() {
     client.edit(Edit::Defaults(Scope::All));
     let canonical = client.edit(Edit::BeginEdit);
     assert!(canonical.iter().all(|row| row.available && row.at_default && !row.changed));
-    let samples = edits();
-    let expected_ids: HashSet<_> = samples.iter().map(|(key, _)| id(key)).collect();
+    let mut samples = edits().to_vec();
+    let mut expected_ids: HashSet<_> = samples.iter().map(|(key, _)| id(key)).collect();
     assert_eq!(expected_ids.len(), 88);
+    assert!(expected_ids.insert(otalk::UNDO_LIMIT.into()));
+    samples.push(("interface.undo_close.seconds", Value::Number(37.0)));
     assert_eq!(expected_ids, canonical.iter().map(|r| r.id.to_owned()).collect::<HashSet<_>>());
 
     let base_grid = client.grid();
@@ -188,6 +192,7 @@ fn check_consumers(client: &Client<'_>, base: &Metrics) {
 
     let workspace = crate::workspace::preferences();
     assert_eq!(workspace.confirm, otalk::Confirm::Always);
+    assert_eq!(workspace.undo_seconds, 37);
     assert_eq!(workspace.last_tab, otalk::LastTab::CloseSession);
     assert!(workspace.autobalance && workspace.focus_follows_mouse);
     assert_eq!(workspace.default_folder.as_deref(), Some("/example/Studio"));

@@ -41990,3 +41990,45 @@ Reduce motion is on in Appearance.
 
 Return edits the shortcut for the desktop’s Rex profile.
 Pulsa Intro para editar el atajo del perfil de Rex del escritorio.
+
+Closed programs keep running for this long. Set 0 to end them immediately.
+Los programas siguen activos durante este tiempo tras el cierre. Con 0 terminan de inmediato.
+
+Enter a whole number of seconds from 0 to 600.
+Introduce un número entero de segundos entre 0 y 600.
+
+This server uses a fixed Undo Close limit of about 60 seconds.
+Este servidor fija el plazo para deshacer el cierre en unos 60 segundos.
+
+Undo Close is off.
+«Deshacer cierre» está desactivado.
+
+Undo Close time limit (seconds)
+Plazo para deshacer el cierre (segundos)
+
+Another client is attached to this session.
+Otro cliente está conectado a esta sesión.
+
+Review the last activity in this pane before closing.
+Revisa la última actividad de este panel antes de cerrarlo.
+
+Rex couldn’t verify the programs and clients using this session.
+Rex no pudo comprobar qué programas y clientes usan esta sesión.
+
+The shell may be waiting for input or have an unfinished command.
+Es posible que el intérprete esté esperando una entrada o tenga un comando sin terminar.
+
+Needs API {}. The client offered up to {}.
+Requiere la API {}. El cliente ofreció hasta la {}.
+
+Needs API {}. The server supports up to {}.
+Requiere la API {}. El servidor admite hasta la {}.
+
+Needs API {}. This connection uses {}.
+Requiere la API {}. Esta conexión usa la {}.
+
+The server didn’t offer this action.
+El servidor no ofreció esta acción.
+
+This client doesn’t support this action.
+Este cliente no admite esta acción.

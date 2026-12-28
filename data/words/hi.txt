@@ -41986,3 +41986,45 @@ Reduce motion is on in Appearance.
 
 Return edits the shortcut for the desktop’s Rex profile.
 डेस्कटॉप की Rex प्रोफ़ाइल का शॉर्टकट बदलने के लिए Return दबाएँ।
+
+Closed programs keep running for this long. Set 0 to end them immediately.
+बंद करने के बाद भी प्रोग्राम इतनी देर तक चलते हैं। तुरंत रोकने के लिए 0 चुनें।
+
+Enter a whole number of seconds from 0 to 600.
+0 से 600 के बीच सेकंड की संख्या पूर्णांक में लिखें।
+
+This server uses a fixed Undo Close limit of about 60 seconds.
+इस सर्वर पर बंद करना पूर्ववत करने के लिए लगभग 60 सेकंड मिलते हैं। यह अवधि तय है।
+
+Undo Close is off.
+“बंद करना पूर्ववत करें” बंद है।
+
+Undo Close time limit (seconds)
+बंद करना पूर्ववत करने की अवधि (सेकंड)
+
+Another client is attached to this session.
+इस सत्र से एक और क्लाइंट जुड़ा है।
+
+Review the last activity in this pane before closing.
+बंद करने से पहले इस पैन की पिछली गतिविधि देखें।
+
+Rex couldn’t verify the programs and clients using this session.
+Rex जाँच नहीं सका कि कौन से प्रोग्राम और क्लाइंट इस सत्र का उपयोग कर रहे हैं।
+
+The shell may be waiting for input or have an unfinished command.
+शेल शायद इनपुट की प्रतीक्षा कर रहा है या उसमें कोई अधूरा कमांड है।
+
+Needs API {}. The client offered up to {}.
+API {} चाहिए। क्लाइंट ने संस्करण {} तक का विकल्प दिया था।
+
+Needs API {}. The server supports up to {}.
+API {} चाहिए। सर्वर संस्करण {} तक का समर्थन करता है।
+
+Needs API {}. This connection uses {}.
+API {} चाहिए। यह कनेक्शन संस्करण {} इस्तेमाल करता है।
+
+The server didn’t offer this action.
+सर्वर ने इस क्रिया का विकल्प नहीं दिया।
+
+This client doesn’t support this action.
+यह क्लाइंट इस क्रिया का समर्थन नहीं करता।

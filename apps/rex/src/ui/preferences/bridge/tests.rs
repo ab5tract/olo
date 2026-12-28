@@ -23,7 +23,10 @@ fn apply(model: &mut SettingsModel, edit: Edit) -> Result<(), String> {
 fn typed_rows_preserve_range_status_and_platform_choices() {
     let mut model = SettingsModel::from_native(&Settings::default());
     let before = rows(&model).unwrap();
-    assert_eq!(before.len(), 88);
+    let limit = "client.setting.interface.undo_close.seconds";
+    assert_eq!(before.iter().filter(|r| r.id != limit).count(), 88);
+    assert_eq!(before.iter().filter(|r| r.id == limit).count(), 1);
+    assert_eq!(row(&before, limit).value, Value::Number(60.0));
     assert_eq!(row(&before, TABS).choices, &["above", "left", "right"]);
     assert_eq!(row(&before, "client.setting.remote_hosts.ssh.agent").choices, &["system", "custom"]);
     let font = row(&before, SIZE);
@@ -86,6 +89,64 @@ fn opening_the_native_panel_does_not_move_the_embedded_revert_point() {
     assert_eq!(model.number(SIZE), 15.0);
     apply(&mut model, Edit::Revert(Scope::All)).unwrap();
     assert_eq!(model.number(SIZE), 11.0);
+}
+
+#[test]
+fn desktop_sidebar_changes_update_the_live_row_without_writing_a_choice() {
+    let test = "ui::preferences::bridge::tests::desktop_sidebar_changes_update_the_live_row_without_writing_a_choice";
+    if !crate::ui::client_tests::isolated(test, false) {
+        return;
+    }
+    let hub = crate::hub::RexHub::test_offline(|_| {});
+    let profile = crate::test_dir::new("rex-sidebar-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let saved = || std::fs::read(profile.path().join("preferences.json")).unwrap();
+    let edit = |request| hub.rt.block_on(submit(request)).unwrap();
+    let sidebar = "client.setting.interface.window.sidebar_text_size";
+    let shown = || {
+        let rows = snapshot().unwrap();
+        let s = row(&rows, sidebar);
+        (s.value.clone(), s.at_default, s.changed)
+    };
+    edit(set(SIZE, Value::Number(14.)));
+    edit(Edit::BeginEdit);
+    let original = saved();
+    for (input, expected) in [(1., 10.), (21., 16.), (f32::NAN, 12.), (15., 15.)] {
+        assert!(otalk::follow_title_size(input));
+        assert!(!otalk::follow_title_size(input));
+        assert_eq!(shown(), (Value::Number(expected), true, false));
+        assert_eq!(saved(), original);
+    }
+    edit(set(sidebar, Value::Number(15.)));
+    let pinned = saved();
+    assert_eq!(shown(), (Value::Number(15.), false, true));
+    assert!(!otalk::follow_title_size(16.));
+    assert_eq!(shown(), (Value::Number(15.), false, true));
+    assert_eq!(saved(), pinned);
+    let only = Scope::Setting(sidebar.into());
+    edit(Edit::Revert(only.clone()));
+    assert_eq!(shown(), (Value::Number(16.), true, false));
+    assert_eq!(saved(), original);
+
+    edit(set(sidebar, Value::Number(12.)));
+    edit(Edit::BeginEdit);
+    edit(Edit::Defaults(only.clone()));
+    assert_eq!(shown(), (Value::Number(16.), true, true));
+    assert_eq!(saved(), original);
+    assert!(otalk::follow_title_size(10.));
+    edit(Edit::Revert(only));
+    assert_eq!(shown(), (Value::Number(12.), false, false));
+    let change = |args| otalk::update(|model| model.apply(sidebar, &args)).unwrap();
+    change(json!({"reset":true,"increase":1}));
+    assert_eq!(shown(), (Value::Number(11.), false, true));
+    change(json!({"decrease":20}));
+    assert_eq!(shown(), (Value::Number(8.), false, true));
+    change(json!({"increase":100}));
+    assert_eq!(shown(), (Value::Number(32.), false, true));
+    change(json!({"reset":true}));
+    assert_eq!(shown(), (Value::Number(10.), true, true));
+    assert_eq!(saved(), original);
+    assert_eq!(row(&snapshot().unwrap(), SIZE).value, Value::Number(14.));
 }
 
 #[test]

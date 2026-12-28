@@ -41619,3 +41619,45 @@ Reduce motion is on in Appearance.
 
 Return edits the shortcut for the desktop’s Rex profile.
 按下 Return 鍵來更改桌面 Rex 設定檔的快速鍵。
+
+Closed programs keep running for this long. Set 0 to end them immediately.
+關閉後，程式會在這段時間內繼續執行。設為 0 即可立即結束程式。
+
+Enter a whole number of seconds from 0 to 600.
+請輸入 0 到 600 之間的整數秒數。
+
+This server uses a fixed Undo Close limit of about 60 seconds.
+此伺服器將復原關閉的時限固定為約 60 秒。
+
+Undo Close is off.
+「復原關閉」已停用。
+
+Undo Close time limit (seconds)
+復原關閉的時限（秒）
+
+Another client is attached to this session.
+另一個用戶端已連線至此工作階段。
+
+Review the last activity in this pane before closing.
+關閉前請先查看此窗格的最近活動。
+
+Rex couldn’t verify the programs and clients using this session.
+Rex 無法確認哪些程式和用戶端正在使用此工作階段。
+
+The shell may be waiting for input or have an unfinished command.
+Shell 可能正在等待輸入，或有尚未輸入完畢的指令。
+
+Needs API {}. The client offered up to {}.
+需要 API {}。用戶端提供的最高版本為 {}。
+
+Needs API {}. The server supports up to {}.
+需要 API {}。伺服器最高支援版本 {}。
+
+Needs API {}. This connection uses {}.
+需要 API {}。此連線使用版本 {}。
+
+The server didn’t offer this action.
+伺服器未提供此操作。
+
+This client doesn’t support this action.
+此用戶端不支援此操作。

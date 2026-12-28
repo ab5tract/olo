@@ -269,6 +269,87 @@ mod tests {
     }
 
     #[test]
+    fn queued_closes_keep_the_reviewed_limit_and_saved_deadline() {
+        use crate::hub::HostWindowOp;
+        use crate::settings::otalk::{self, UNDO_LIMIT};
+        use crate::workspace::{self, Edit};
+        use olo_rex_client::{RexEndpoint, SessionSummary};
+
+        let Some(hub) = crate::ui::workspace_actions::transfer_fixture("hub::placement::tests::queued_closes_keep_the_reviewed_limit_and_saved_deadline") else { return };
+        let set = |value: u32| otalk::update(|model| model.apply(UNDO_LIMIT, &json!({"value":value}))).unwrap();
+        for (api, requested, expected) in [(19, 37, 0), (31, 37, 60), (31, 0, 0), (33, 37, 37), (75, 600, 600), (75, 0, 0)] {
+            hub.rt.block_on(async {
+                let (control, mut peer) = hub.test_requests_at(Some(api)).await;
+                let (send, mut queue) = tokio::sync::mpsc::unbounded_channel();
+                let mut original = view("s");
+                for tab in &mut original.windows {
+                    tab.layers[0].blocks[0].creator_name = "fixture".into();
+                }
+                let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), original.clone())]));
+                host.session_summaries.push(SessionSummary { session_id: "s".into(), label: "Test".into() });
+                host.control = Some(control.clone());
+                host.window_tx = Some(send);
+                {
+                    let mut state = hub.state.lock().unwrap();
+                    state.hosts.insert("lab".into(), host);
+                    state.subagents.entries = vec![ordinary()];
+                }
+                set(requested);
+                let seconds = Closing::retention(workspace::preferences().undo_seconds, &control);
+                assert_eq!(seconds, expected, "API {api}");
+                let plan = Closing::capture(&original, Close::Tab, false).unwrap();
+                let answer = hub.workspace_edit("lab", &original, Edit::Close { plan, seconds }, None);
+                let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+                set(if requested == 0 { 37 } else { 0 });
+                let endpoint = RexEndpoint::Unix(Default::default());
+                let server = async {
+                    let (call, reply) = peer.recv().await.unwrap();
+                    assert_eq!(call["method"], "session.view");
+                    reply.send(json!(original)).unwrap();
+                    let (call, reply) = peer.recv().await.unwrap();
+                    assert_eq!(call["method"], "session.close_window");
+                    let mut payload = json!({"session_id":"s","window_id":"child"});
+                    if expected > 0 {
+                        if api < 33 {
+                            payload["undoable"] = json!(true);
+                        } else {
+                            payload["undoable_for_secs"] = json!(expected);
+                        }
+                    }
+                    assert_eq!(call["payload"], payload);
+                    reply.send(json!({"revision":4})).unwrap();
+                    let (call, reply) = peer.recv().await.unwrap();
+                    assert_eq!(call["method"], "session.view");
+                    let mut after = original.clone();
+                    after.windows.remove(1);
+                    after.active_window_id = Some("parent".into());
+                    after.revision = 4;
+                    reply.send(json!(after)).unwrap();
+                };
+                let start = Instant::now();
+                tokio::time::timeout(Duration::from_secs(4), async {
+                    tokio::join!(job.run(&hub.inner, "lab", &control, &endpoint), server);
+                    answer.await.unwrap();
+                })
+                .await
+                .unwrap();
+                let end = Instant::now();
+                let expiry = || hub.state.lock().unwrap().hosts["lab"].placement.waiting.iter().map(|row| row.until).collect::<Vec<_>>();
+                let deadlines = expiry();
+                if expected == 0 {
+                    assert!(deadlines.is_empty());
+                } else {
+                    let interval = Duration::from_secs(u64::from(expected));
+                    assert_eq!(deadlines.len(), 1);
+                    assert!((start + interval..=end + interval).contains(&deadlines[0]));
+                }
+                set(12);
+                assert_eq!(expiry(), deadlines);
+            });
+        }
+    }
+
+    #[test]
     fn undo_restores_only_the_held_child_and_its_original_parent_on_the_same_connection() {
         let hub = RexHub::test_offline(|_| {});
         hub.rt.block_on(async {

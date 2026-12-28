@@ -1370,7 +1370,11 @@ fn a_command_that_exits_before_first_paint_survives_leaving_and_returning_to_its
             {
                 let mut state = hub.state.lock().unwrap();
                 state.hosts.get_mut("dev-box").unwrap().sessions.insert("s1".into(), latest);
-                state.blocks[&key("b-3")].lock().unwrap().ended = true;
+                {
+                    let mut terminal = state.blocks[&key("b-3")].lock().unwrap();
+                    terminal.other_size_owner = false;
+                    terminal.ended = true;
+                }
             }
             hub.inner.close_tab_if_ended(&key("b-3"));
             reply.send(json!(live)).unwrap();
@@ -1409,7 +1413,11 @@ fn automatic_cleanup_waits_for_the_move_that_created_the_tab() {
         let (ctrl, mut wire) = hub.test_requests().await;
         {
             let mut state = hub.state.lock().unwrap();
-            state.blocks[&key].lock().unwrap().ended = true;
+            {
+                let mut terminal = state.blocks[&key].lock().unwrap();
+                terminal.other_size_owner = false;
+                terminal.ended = true;
+            }
             let host = state.hosts.get_mut("dev-box").unwrap();
             host.control = Some(ctrl);
             host.endpoint = Some(RexEndpoint::Unix(PathBuf::new()));
@@ -1436,11 +1444,15 @@ fn delayed_cleanup_preserves_a_running_pane_that_arrived_after_the_anchor_exited
     let key = BlockKey { host_key: "dev-box".into(), session_id: "s1".into(), block_id: "b-1".into() };
     let (tx, mut ops) = tokio::sync::mpsc::unbounded_channel();
     hub.rt.block_on(async {
-        let (ctrl, mut wire) = hub.test_requests().await;
+        let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
         let endpoint = RexEndpoint::Unix(PathBuf::new());
         let moved = {
             let mut state = hub.state.lock().unwrap();
-            state.blocks[&key].lock().unwrap().ended = true;
+            {
+                let mut terminal = state.blocks[&key].lock().unwrap();
+                terminal.other_size_owner = false;
+                terminal.ended = true;
+            }
             let host = state.hosts.get_mut("dev-box").unwrap();
             host.control = Some(ctrl.clone());
             host.endpoint = Some(endpoint.clone());
@@ -1495,13 +1507,17 @@ fn delayed_cleanup_preserves_a_running_pane_that_arrived_after_the_anchor_exited
             for (name, result) in [
                 ("session.view", json!(original)),
                 ("com.superlogical.terminal.process", json!({"last_exit":{"exit_code":0}})),
+                ("com.superlogical.terminal.program_status", json!({"records":[]})),
+                ("session.list_clients", json!({"clients":[{"client_id":"fixture"}]})),
                 ("block.close", json!({"revision":2})),
                 ("session.view", json!({"session_id":"s1","revision":2,"windows":[]})),
             ] {
                 let (request, reply) = wire.recv().await.unwrap();
                 assert_eq!(request["method"], name);
                 assert_eq!(request["payload"]["session_id"], "s1");
-                if name != "session.view" {
+                if name == "session.list_clients" {
+                    assert_eq!(request["payload"], json!({"session_id":"s1"}));
+                } else if name != "session.view" {
                     assert_eq!(request["payload"]["block_id"], "b-1");
                     assert!(request["payload"].get("window_id").is_none());
                 }
@@ -1513,6 +1529,121 @@ fn delayed_cleanup_preserves_a_running_pane_that_arrived_after_the_anchor_exited
         })
         .await
         .unwrap();
+    });
+}
+
+#[test]
+fn hosted_quit_releases_each_reader_but_compositor_loss_does_not() {
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let state = Arc::new(Mutex::new(HubState::test_empty()));
+    let mut pairs = Vec::new();
+    for (name, api) in [("local", 31), ("second", 75)] {
+        let (ctrl, peer) = runtime.block_on(mock_control(None, Some(api)));
+        let mut host = HostRuntime::test_connected(name, HashMap::new());
+        host.control = Some(ctrl.clone());
+        host.retry = Some(Arc::new(tokio::sync::Notify::new()));
+        state.lock().unwrap().hosts.insert(name.to_owned(), host);
+        pairs.push((ctrl, peer));
+    }
+
+    HubRuntime::release_readers(&runtime, state.clone(), true);
+    assert!(pairs.iter().all(|(ctrl, _)| !ctrl.is_closed()));
+    assert!(state.lock().unwrap().hosts.values().all(|host| host.control.is_some() && host.retry.is_some()));
+
+    HubRuntime::release_readers(&runtime, state.clone(), false);
+    assert!(state.lock().unwrap().hosts.values().all(|host| host.control.is_none() && host.retry.is_none()));
+    runtime.block_on(async {
+        for (ctrl, peer) in pairs {
+            tokio::time::timeout(Duration::from_secs(2), peer).await.unwrap().unwrap();
+            assert!(ctrl.is_closed());
+        }
+    });
+}
+
+#[test]
+fn cleanup_keeps_another_clients_last_tab_and_an_unread_or_reported_result() {
+    let (hub, _claims) = a_tab_held_by_another(None);
+    let key = BlockKey { host_key: "dev-box".into(), session_id: "s1".into(), block_id: "b-1".into() };
+    hub.rt.block_on(async {
+        for case in ["shared", "unknown", "missing", "unidentified", "stale", "reported", "unread", "late", "held", "other-owner"] {
+            let (ctrl, mut wire) = hub.test_requests_at((case != "unidentified").then_some(75)).await;
+            let (tx, mut ops) = tokio::sync::mpsc::unbounded_channel();
+            let (view, terminal) = {
+                let mut state = hub.state.lock().unwrap();
+                state.retained_commands.remove(&key);
+                let terminal = state.blocks[&key].clone();
+                {
+                    let mut pane = terminal.lock().unwrap();
+                    pane.ended = true;
+                    pane.other_size_owner = false;
+                    pane.set_user_unread(false);
+                }
+                let host = state.hosts.get_mut("dev-box").unwrap();
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                let view = host.sessions.get_mut("s1").unwrap();
+                let layer = &mut view.windows[0].layers[0];
+                layer.blocks.truncate(1);
+                layer.layout = None;
+                (view.clone(), terminal)
+            };
+            hub.inner.close_tab_if_ended(&key);
+            let HostWindowOp::CloseEnded(job) = ops.try_recv().unwrap() else { panic!() };
+            if case == "unread" {
+                terminal.lock().unwrap().set_user_unread(true);
+            } else if case == "held" {
+                hub.state.lock().unwrap().retained_commands.insert(key.clone(), ctrl.clone());
+            } else if case == "other-owner" {
+                terminal.lock().unwrap().other_size_owner = true;
+            }
+            let endpoint = RexEndpoint::Unix(PathBuf::new());
+            let mut checked_readers = false;
+            let mut checked_report = false;
+            tokio::time::timeout(Duration::from_secs(4), async {
+                let pending = job.run(&hub.inner, "dev-box", &ctrl, &endpoint);
+                tokio::pin!(pending);
+                loop {
+                    let (call, reply) = tokio::select! {
+                        _ = &mut pending => break,
+                        Some(request) = wire.recv() => request,
+                    };
+                    assert_eq!(call["payload"]["session_id"], "s1");
+                    let payload = match call["method"].as_str().unwrap() {
+                        "session.view" => json!(view),
+                        "com.superlogical.terminal.process" => json!({"last_exit":{"exit_code":0}}),
+                        "com.superlogical.terminal.program_status" => {
+                            checked_report = true;
+                            if case == "reported" { json!({"records":[{"state":"done"}]}) } else { json!({"records":[]}) }
+                        }
+                        "session.list_clients" => {
+                            checked_readers = true;
+                            match case {
+                                "shared" => json!({"clients":[{"client_id":"fixture"},{"client_id":"other"}]}),
+                                "unknown" => json!({"clients":[{"client_id":null}]}),
+                                "missing" => json!({"clients":[]}),
+                                "stale" => json!({"clients":[{"client_id":"other"}]}),
+                                "late" => {
+                                    terminal.lock().unwrap().set_user_unread(true);
+                                    json!({"clients":[{"client_id":"fixture"}]})
+                                }
+                                _ => json!({"clients":[{"client_id":"fixture"}]}),
+                            }
+                        }
+                        method => panic!("{case} cleanup sent {method}"),
+                    };
+                    reply.send(payload).unwrap();
+                }
+            })
+            .await
+            .unwrap();
+            if matches!(case, "shared" | "unknown" | "missing" | "stale" | "late") {
+                assert!(checked_readers, "{case}");
+            }
+            if case == "reported" {
+                assert!(checked_report);
+            }
+            assert!(wire.try_recv().is_err());
+        }
     });
 }
 

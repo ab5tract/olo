@@ -45,6 +45,9 @@ pub fn spec(id: &str) -> Option<Value> {
     if matches!(kind, Kind::Number(..)) {
         schema["minProperties"] = json!(1);
     }
+    if id == super::UNDO_LIMIT {
+        schema["properties"]["value"] = json!({"type":"integer", "minimum":0, "maximum":600});
+    }
     Some(schema)
 }
 
@@ -129,6 +132,9 @@ impl Setting {
                 }
                 let start = if boolean(args, "reset")?.unwrap_or(false) { default } else { finite(current)? };
                 let start = value.map(finite).transpose()?.unwrap_or(start);
+                if self.id == super::UNDO_LIMIT && (start.fract() != 0. || !(min..=max).contains(&start)) {
+                    return Err("Enter a whole number of seconds from 0 to 600.".into());
+                }
                 let next = start + (steps(args, "increase")? - steps(args, "decrease")?) * step;
                 let clamped = next.clamp(min, max);
                 if self.id == "client.setting.interface.tabs.count" && clamped.fract() != 0. {

@@ -78,7 +78,9 @@ pub(crate) enum Edit {
     Split(String),
     Arrange(Box<super::Arrangement>),
     Undo,
-    Close(super::Closing),
+    /// Check the process, reports and attachments again at the head of the queue.
+    QuietClose { plan: super::Closing, seconds: u32 },
+    Close { plan: super::Closing, seconds: u32 },
     Transfer { to: String },
 }
 

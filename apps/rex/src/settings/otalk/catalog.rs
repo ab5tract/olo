@@ -37,6 +37,7 @@ pub const SETTINGS: &[Setting] = &[
     setting!("interface.tab_behavior.fill", "Fill the tab strip", "Interface", Layout, Switch(false)),
     setting!("interface.tab_closing.last_tab", "When the last tab closes", "Interface", Workspace, Choice("keep_session", &["close_session", "keep_session"])),
     setting!("interface.undo_close.confirm", "Confirm before closing", "Interface", Workspace, Choice("automatic", &["never", "automatic", "always"])),
+    setting!("interface.undo_close.seconds", "Undo Close time limit (seconds)", "Interface", Workspace, Number(super::DEFAULT_UNDO_SECONDS as f64, 0., 600., 1.)),
     setting!("interface.tabs.color", "Tab colors", "Interface", Layout, Choice("active_tabs", &["always", "active_panes", "active_tabs", "never"])),
     setting!("interface.tabs.shell_icon_theme", "Shell icons", "Interface", Layout, Choice("default", &["default", "theme", "theme_accent"])),
     setting!("interface.tabs.count", "Pane icons per tab", "Interface", Layout, Number(3., 0., 12., 1.)),

@@ -124,6 +124,8 @@ impl Book {
                 entries.push(Entry { setting, section, item });
             }
         }
+        // Existing layers can still supply the original 88-setting book.
+        pending.remove(otalk::UNDO_LIMIT);
         if !pending.is_empty() {
             return Err("The workspace omits a client preference.".into());
         }

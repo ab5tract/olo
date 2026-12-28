@@ -95,18 +95,24 @@ impl RexWindow {
             return;
         }
         let label = if session.label.is_empty() { &session.session_id } else { &session.label };
-        let message = olo_kit::tr!(
+        let mut message = olo_kit::tr!(
             "The last terminal in “{}” on “{}” exited. Close the empty session?\n\nClosing a session stops any programs another client starts there before the server receives the request.",
             style::one_line(label),
             style::one_line(&server.label)
         );
         let connection = control.clone();
         drop(state);
+        let requested = crate::workspace::preferences().undo_seconds;
+        let seconds = crate::workspace::Closing::retention(requested, &connection);
+        if let Some(note) = crate::workspace::Closing::retention_note(requested, seconds) {
+            message.push('\n');
+            message.push_str(note);
+        }
         *last = None;
         let (window, host, session) = (self.id, host.clone(), session.clone());
         widgets::alert::open_protected_alert("Close Empty Session", "warning", &message, &["Close Session", "Keep Session"], move |answer| {
             if answer == Some(0) {
-                ProviderRun::pending(the_hub().close_empty_session(&host, &session, &connection)).local(window);
+                ProviderRun::pending(the_hub().close_empty_session(&host, &session, &connection, seconds)).local(window);
             }
         });
     }

@@ -41985,3 +41985,45 @@ Reduce motion is on in Appearance.
 
 Return edits the shortcut for the desktop’s Rex profile.
 Druk op Return om de sneltoets voor het Rex-profiel van het bureaublad te wijzigen.
+
+Closed programs keep running for this long. Set 0 to end them immediately.
+Programma’s blijven na het sluiten zo lang actief. Kies 0 om ze direct te stoppen.
+
+Enter a whole number of seconds from 0 to 600.
+Voer een geheel aantal seconden in van 0 tot 600.
+
+This server uses a fixed Undo Close limit of about 60 seconds.
+Op deze server hebt u ongeveer 60 seconden om het sluiten ongedaan te maken. Deze tijd ligt vast.
+
+Undo Close is off.
+‘Sluiten ongedaan maken’ staat uit.
+
+Undo Close time limit (seconds)
+Tijd om sluiten ongedaan te maken (seconden)
+
+Another client is attached to this session.
+Er is een andere client met deze sessie verbonden.
+
+Review the last activity in this pane before closing.
+Controleer de laatste activiteit in dit paneel voordat u het sluit.
+
+Rex couldn’t verify the programs and clients using this session.
+Rex kon niet controleren welke programma’s en clients deze sessie gebruiken.
+
+The shell may be waiting for input or have an unfinished command.
+De shell wacht mogelijk op invoer of bevat een onvoltooide opdracht.
+
+Needs API {}. The client offered up to {}.
+API {} is vereist. De client bood maximaal versie {} aan.
+
+Needs API {}. The server supports up to {}.
+API {} is vereist. De server ondersteunt tot en met versie {}.
+
+Needs API {}. This connection uses {}.
+API {} is vereist. Deze verbinding gebruikt versie {}.
+
+The server didn’t offer this action.
+De server bood deze actie niet aan.
+
+This client doesn’t support this action.
+Deze client ondersteunt deze actie niet.

@@ -121,6 +121,22 @@ pub fn current() -> Arc<SettingsModel> {
     initialized().unwrap_or_else(|| DEFAULT.clone())
 }
 
+/// Reuse the desktop settings feed. Keep the latest size even while a
+/// custom size is active so an individual reset takes effect immediately.
+pub(crate) fn follow_title_size(points: f32) -> bool {
+    let size = json!(if points.is_finite() { points.clamp(10., 16.) } else { olo_kit::style::PLAIN_SIZE });
+    let _write = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(current) = initialized() else { return false };
+    if current.desktop_sidebar == size {
+        return false;
+    }
+    let redraw = !current.choices.values.contains_key(super::SIDEBAR);
+    let mut next = (*current).clone();
+    next.desktop_sidebar = size;
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(next));
+    redraw
+}
+
 /// Run on the action worker. Re-read the latest snapshot under the write
 /// lock so toggles in two windows cannot lose one another's changes.
 pub fn update<T>(edit: impl FnOnce(&mut SettingsModel) -> Result<T, String>) -> Result<T, String> {

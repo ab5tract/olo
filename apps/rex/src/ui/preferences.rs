@@ -80,6 +80,11 @@ fn change(edit: Edit) -> ProviderRun {
     ProviderRun::pending(async move { receive.await.map_err(|_| "The preferences writer stopped.".to_owned())? })
 }
 
+pub(crate) fn sidebar_changed() {
+    panel::refresh();
+    broadcast_msg(WinMsg::Redraw);
+}
+
 fn refresh(effect: Effect) -> Result<(), String> {
     panel::refresh();
     super::files::picker::changed();

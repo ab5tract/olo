@@ -13872,3 +13872,17 @@ An agent stopped on an error here
 Reduce motion
 Reduce motion is on in Appearance.
 Return edits the shortcut for the desktop’s Rex profile.
+Closed programs keep running for this long. Set 0 to end them immediately.
+Enter a whole number of seconds from 0 to 600.
+This server uses a fixed Undo Close limit of about 60 seconds.
+Undo Close is off.
+Undo Close time limit (seconds)
+Another client is attached to this session.
+Review the last activity in this pane before closing.
+Rex couldn’t verify the programs and clients using this session.
+The shell may be waiting for input or have an unfinished command.
+Needs API {}. The client offered up to {}.
+Needs API {}. The server supports up to {}.
+Needs API {}. This connection uses {}.
+The server didn’t offer this action.
+This client doesn’t support this action.

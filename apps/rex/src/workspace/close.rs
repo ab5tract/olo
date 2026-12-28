@@ -25,6 +25,85 @@ pub(crate) struct Closing {
 }
 
 impl Closing {
+    /// API 20 through 32 offers the server's fixed hold or an immediate close.
+    pub fn retention(seconds: u32, control: &olo_rex_client::ControlClient) -> u32 {
+        if seconds == 0 || !control.supports("client.undo_close") {
+            0
+        } else if control.api_revision() < 33 {
+            crate::settings::otalk::DEFAULT_UNDO_SECONDS
+        } else {
+            seconds
+        }
+    }
+
+    pub(crate) fn retention_note(requested: u32, seconds: u32) -> Option<&'static str> {
+        if requested == 0 {
+            Some(olo_kit::words::tr("Undo Close is off."))
+        } else if seconds == 0 {
+            Some(olo_kit::words::tr("This server cannot undo the close."))
+        } else if seconds != requested {
+            Some(olo_kit::words::tr("This server uses a fixed Undo Close limit of about 60 seconds."))
+        } else {
+            None
+        }
+    }
+
+    /// Even a shell reading its own input can be in a blocking builtin
+    /// or have a draft from a different client. Only a finished terminal
+    /// with no unread output or outstanding report can skip a question.
+    pub fn quiet(block: &crate::hub::BlockRuntime) -> bool {
+        block.has_ended()
+            && !block.unread
+            && !block.explicit_unread
+            && block.unread_activity.is_none()
+            && !block.other_size_owner
+            && block.program_statuses.is_empty()
+            && block.display_activity() == crate::agent::AgentActivity::Idle
+    }
+
+    /// Some(false) identifies another client. Missing evidence, including
+    /// a missing ID for this client, still needs the person's decision.
+    pub(crate) async fn only_reader(ctrl: &olo_rex_client::ControlClient, sid: &str) -> Option<bool> {
+        let me = ctrl.client_id().filter(|id| !id.is_empty())?;
+        let list = ctrl.call_raw("session.list_clients", Some(serde_json::json!({"session_id":sid}))).await.ok()?;
+        let clients = list.payload["clients"].as_array()?;
+        for client in clients {
+            let id = client["client_id"].as_str().filter(|value| !value.is_empty())?;
+            if id != me {
+                return Some(false);
+            }
+        }
+        (clients.len() == 1).then_some(true)
+    }
+
+    pub(crate) async fn finished(ctrl: &olo_rex_client::ControlClient, sid: &str, pane: &str) -> Option<()> {
+        let process = ctrl.terminal_process(sid, pane).await.ok()?.payload;
+        if process.last_exit.is_none() || process.foreground.is_some() || process.child.is_some() {
+            return None;
+        }
+        // The ordinary status reader tolerates missing fields from an
+        // older server. Closing requires an explicit empty list.
+        #[derive(serde::Deserialize)]
+        struct Status {
+            records: Vec<olo_rex_client::ProgramStatusRecord>,
+        }
+        let status = ctrl.call_block::<Status>("com.superlogical.terminal.program_status", sid, pane, None).await.ok()?;
+        status.payload.records.is_empty().then_some(())
+    }
+
+    pub async fn finished_alone(&self, ctrl: &olo_rex_client::ControlClient, sid: &str) -> Option<bool> {
+        let verify = async {
+            if !Self::only_reader(ctrl, sid).await? {
+                return Some(false);
+            }
+            for pane in &self.panes {
+                Self::finished(ctrl, sid, pane).await?;
+            }
+            (!self.panes.is_empty()).then_some(true)
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(2), verify).await.ok().flatten()
+    }
+
     pub fn capture(session: &SessionView, scope: Close, end_last: bool) -> Result<Self, String> {
         if scope == Close::Layer {
             return Err("Choose a floating layer.".into());

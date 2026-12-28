@@ -41619,3 +41619,45 @@ Reduce motion is on in Appearance.
 
 Return edits the shortcut for the desktop’s Rex profile.
 Return キーでデスクトップの Rex プロファイル用のショートカットを変更します。
+
+Closed programs keep running for this long. Set 0 to end them immediately.
+閉じた後もこの間はプログラムが動き続けます。すぐに終了するには 0 を指定します。
+
+Enter a whole number of seconds from 0 to 600.
+秒数を 0 から 600 までの整数で入力してください。
+
+This server uses a fixed Undo Close limit of about 60 seconds.
+このサーバーで閉じた項目を開き直せる時間は約 60 秒に固定されています。
+
+Undo Close is off.
+「閉じた項目を開き直す」はオフです。
+
+Undo Close time limit (seconds)
+開き直せる時間（秒）
+
+Another client is attached to this session.
+別のクライアントがこのセッションに接続しています。
+
+Review the last activity in this pane before closing.
+このペインを閉じる前に直近の動作を確認してください。
+
+Rex couldn’t verify the programs and clients using this session.
+このセッションを使用中のプログラムとクライアントを Rex で確認できませんでした。
+
+The shell may be waiting for input or have an unfinished command.
+シェルが入力を待っているか、入力途中のコマンドが残っている可能性があります。
+
+Needs API {}. The client offered up to {}.
+API {} が必要です。クライアントが提示した上限は {} です。
+
+Needs API {}. The server supports up to {}.
+API {} が必要です。サーバーは {} まで対応しています。
+
+Needs API {}. This connection uses {}.
+API {} が必要です。この接続では {} を使用しています。
+
+The server didn’t offer this action.
+サーバーはこの操作を提供していません。
+
+This client doesn’t support this action.
+このクライアントはこの操作に対応していません。

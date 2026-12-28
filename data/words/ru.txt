@@ -42720,3 +42720,45 @@ Reduce motion is on in Appearance.
 
 Return edits the shortcut for the desktop’s Rex profile.
 Нажмите Enter, чтобы изменить сочетание клавиш для профиля Rex на рабочем столе.
+
+Closed programs keep running for this long. Set 0 to end them immediately.
+Столько времени программы продолжают работать после закрытия. Укажите 0, чтобы сразу завершать их.
+
+Enter a whole number of seconds from 0 to 600.
+Введите целое число секунд от 0 до 600.
+
+This server uses a fixed Undo Close limit of about 60 seconds.
+На этом сервере время для отмены закрытия фиксировано и составляет около 60 секунд.
+
+Undo Close is off.
+Функция «Отменить закрытие» отключена.
+
+Undo Close time limit (seconds)
+Время для отмены закрытия (секунды)
+
+Another client is attached to this session.
+К этому сеансу подключён другой клиент.
+
+Review the last activity in this pane before closing.
+Перед закрытием проверьте последние действия в этой панели.
+
+Rex couldn’t verify the programs and clients using this session.
+Rex не удалось проверить, какие программы и клиенты используют этот сеанс.
+
+The shell may be waiting for input or have an unfinished command.
+Возможно, оболочка ждёт ввода или содержит незавершённую команду.
+
+Needs API {}. The client offered up to {}.
+Нужна версия API {}. Клиент предложил версии до {} включительно.
+
+Needs API {}. The server supports up to {}.
+Нужна версия API {}. Сервер поддерживает версии до {} включительно.
+
+Needs API {}. This connection uses {}.
+Нужна версия API {}. Это подключение использует версию {}.
+
+The server didn’t offer this action.
+Сервер не предложил это действие.
+
+This client doesn’t support this action.
+Этот клиент не поддерживает это действие.
