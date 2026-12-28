@@ -41922,3 +41922,6 @@ Aktivieren Sie den Entwicklermodus, um experimentelle Einstellungen zu sehen.
 
 Forcing theme colors always adjusts contrast.
 Bei erzwungenen Themenfarben wird der Kontrast immer angepasst.
+
+the app runtime
+die App-Laufzeitumgebung

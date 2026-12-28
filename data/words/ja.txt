@@ -41556,3 +41556,6 @@ Turn on Developer mode to see experimental settings.
 
 Forcing theme colors always adjusts contrast.
 テーマの色を強制適用すると、常にコントラストが調整されます。
+
+the app runtime
+アプリのランタイム

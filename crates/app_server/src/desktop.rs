@@ -2273,7 +2273,12 @@ impl<B: Backend + 'static> AnvilState<B> {
             .map(|w| {
                 let client = w.wl_surface().and_then(|s| self.display_handle.get_client(s.id()).ok());
                 let pid = client.as_ref().and_then(|c| crate::state::client_pid(c, &self.display_handle));
-                let kept = olo_xdg::apps::our_app(&w.app_id()).is_some() || client.and_then(|c| c.get_data::<crate::state::ClientState>().map(|s| s.proxied)).unwrap_or(false);
+                // OTalk windows reconnect through the kit even without an
+                // installed launcher. Their IDs depend on the profile.
+                let app_id = w.app_id();
+                let kept = olo_xdg::apps::our_app(&app_id).is_some()
+                    || olo_xdg::experimental::is_otalk_id(&app_id)
+                    || client.and_then(|c| c.get_data::<crate::state::ClientState>().map(|s| s.proxied)).unwrap_or(false);
                 let meta = w.meta();
                 let at = self.space.element_location(&w);
                 let display = if at.is_some() { self.window_output(&w) } else { self.parked_display(&w) };
@@ -2286,7 +2291,7 @@ impl<B: Backend + 'static> AnvilState<B> {
                 let label = meta.window_name.borrow();
                 WindowInfo {
                     id: meta.id,
-                    app_id: w.app_id(),
+                    app_id,
                     title: w.title(),
                     name: label.as_ref().and_then(|l| l.name.clone()),
                     emoji: label.as_ref().and_then(|l| l.emoji.clone()),

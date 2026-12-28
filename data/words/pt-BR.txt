@@ -41927,3 +41927,6 @@ Ative o modo de desenvolvedor para ver os ajustes experimentais.
 
 Forcing theme colors always adjusts contrast.
 Forçar as cores do tema sempre ajusta o contraste.
+
+the app runtime
+o ambiente de execução de aplicativos

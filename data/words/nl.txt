@@ -41922,3 +41922,6 @@ Schakel de ontwikkelaarsmodus in om experimentele instellingen te zien.
 
 Forcing theme colors always adjusts contrast.
 Bij afgedwongen themakleuren wordt het contrast altijd aangepast.
+
+the app runtime
+de runtime voor apps

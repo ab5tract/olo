@@ -514,6 +514,19 @@ fn hiding_an_app_does_not_give_the_keyboard_to_another_window_it_is_hiding() {
     });
 }
 
+#[test]
+fn a_running_otalk_window_survives_reload_even_without_a_launcher() {
+    isolated("input_handler::touch_input_tests::raise_group_tests::a_running_otalk_window_survives_reload_even_without_a_launcher", || {
+        let mut rig = Rig::start();
+        let mut app = Program::connect(&mut rig, "olo.otalk.239be9f3c41865bf6aaf15e0", false);
+        let mut other = Program::connect(&mut rig, "org.example.otalk", false);
+        let first = app.open(&mut rig);
+        let second = other.open(&mut rig);
+        assert!(!listed(&mut rig, second).kept);
+        assert!(listed(&mut rig, first).kept);
+    });
+}
+
 /// What `list_windows` says of window `id`.
 fn listed(rig: &mut Rig, id: u64) -> olo_protocol::WindowInfo {
     let (Reply::Windows { windows }, _) = rig.ask(&Request::ListWindows) else { panic!("no window list") };
