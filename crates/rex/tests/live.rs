@@ -1101,6 +1101,142 @@ async fn pinned_focus_history_reverses_each_change_once() -> Result {
     Ok(())
 }
 
+/// Keep the private client-to-server stream open while withholding
+/// replies. A second client must see the new process before disconnect.
+#[tokio::test]
+#[ignore = "needs the four verified OLO_REX_TEST_BUILDS archives unpacked by version"]
+async fn a_lost_session_or_floating_pane_reply_keeps_the_original_program() -> Result {
+    let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_BUILDS").ok_or("Set OLO_REX_TEST_BUILDS")?);
+    for (version, maximum) in PINNED_BUILDS {
+        for floating in [false, true] {
+            let server = Scratch::start_with(Some(root.join(version).join("rex"))).await?.ok_or("Could not start the private server")?;
+            let method = if floating { "session.new_layer" } else { "session.create" };
+            eprintln!("Interrupt {method} on Rex {version} at {maximum}");
+            timeout(Duration::from_secs(20), lost_creation(&server, maximum, floating)).await??;
+            eprintln!("PASS {method} on Rex {version} at {maximum}");
+        }
+    }
+    Ok(())
+}
+
+async fn lost_creation(server: &Scratch, revision: u32, floating: bool) -> Result {
+    use tokio::{io::copy, net::UnixStream, sync::oneshot};
+
+    let (client, relay) = tokio::io::duplex(64 * 1024);
+    let socket = UnixStream::connect(&server.sock).await?;
+    let (stop, hold) = oneshot::channel();
+    let (ready, held) = oneshot::channel();
+    let mut pipe = tokio::task::JoinSet::new();
+    pipe.spawn(async move {
+        let (mut from_app, mut to_app) = tokio::io::split(relay);
+        let (mut from_server, mut to_server) = socket.into_split();
+        let replies = async {
+            tokio::select! {
+                _ = copy(&mut from_server, &mut to_app) => return,
+                _ = hold => {}
+            }
+            let _ = ready.send(());
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            _ = copy(&mut from_app, &mut to_server) => {}
+            _ = replies => {}
+        }
+    });
+
+    let (owner, _events) = ControlClient::connect_with_range(client, "localhost", ClientIdentity::olo_rex(None), None, ApiRange::pinned(revision)).await?;
+    // The desktop bootstraps before creating a session. Without any
+    // subscription or attachment, the server has no client to resume.
+    let boot = owner.session_bootstrap("all", None, None, &[]).await?.payload;
+    assert_eq!(owner.client_id(), Some(boot.client_id.as_str()));
+    assert!(boot.attach_all.sessions.is_empty());
+    let instance = owner.server_status().await?.payload.instance_id;
+    owner.server_whoami().await?;
+    let (observer, _events2) = server.connect_with_range(ApiRange::pinned(revision)).await?;
+    assert!(observer.session_list().await?.payload.is_empty());
+    let layout = json!({"block":{"flavor":"com.superlogical.terminal.shell","options":{"shell":"none","command":["/bin/bash"],"cwd":server.dir.join("home")}}});
+    let intent = if floating {
+        let (sid, tab, _) = server.session(&owner, "Terminal").await?;
+        owner.session_attach(&sid).await?;
+        owner.creation_intent("session.new_layer", json!({"session_id":sid,"window_id":tab,"bounds":[0.1,0.1,0.7,0.7],"focus":true,"layout":layout}))?
+    } else {
+        owner.creation_intent("session.create", json!({"label":"Terminal","initial_windows":[{"layout":layout}]}))?
+    };
+    stop.send(()).unwrap();
+    held.await?;
+    let creation = owner.create(&intent);
+    tokio::pin!(creation);
+    let before = tokio::select! {
+        _ = &mut creation => return Err("The request finished before the test closed its connection".into()),
+        shells = created_programs(&observer, floating) => shells?,
+    };
+    pipe.abort_all();
+    assert!(creation.await.is_err());
+    owner.disconnected().await;
+    while observer.client_list().await?.payload.iter().any(|c| c.client_id == boot.client_id && c.connection_state.as_deref() == Some("connected")) {
+        sleep(Duration::from_millis(25)).await;
+    }
+    let socket = UnixStream::connect(&server.sock).await?;
+    let (back, _events3) = ControlClient::connect_with_range(socket, "localhost", ClientIdentity::olo_rex(None), owner.reconnect_token(), ApiRange::pinned(revision)).await?;
+    assert!(back.welcome.client.as_ref().is_some_and(|id| id.resumed));
+    assert!(owner.client_id().is_some() && back.client_id() == owner.client_id() && !back.same_connection(&owner));
+    assert_eq!(back.server_status().await?.payload.instance_id, instance);
+    back.server_whoami().await?;
+    if floating {
+        back.session_attach(&before.0).await?;
+    }
+    let reply = back.create(&intent).await?.payload;
+    let (sid, tab, pane, layer, _) = &before;
+    if floating {
+        assert_eq!(reply["layer_id"].as_str(), Some(layer.as_str()));
+        assert_eq!(reply["block_ids"], json!([pane]));
+    } else {
+        assert_eq!(reply["session_id"].as_str(), Some(sid.as_str()));
+        assert_eq!(reply["initial_windows"][0]["window_id"].as_str(), Some(tab.as_str()));
+        assert_eq!(reply["initial_windows"][0]["block_ids"], json!([pane]));
+    }
+    assert_eq!(created_programs(&observer, floating).await?, before);
+    Ok(())
+}
+
+// Capture both the new shell and the original tile under a new float.
+async fn created_programs(ctrl: &ControlClient, floating: bool) -> Result<(String, String, String, String, Vec<(String, u32)>)> {
+    let expected = 1 + usize::from(floating);
+    let mut attached = false;
+    loop {
+        let sessions = ctrl.session_list().await?.payload;
+        assert!(sessions.len() <= 1);
+        if let Some(s) = sessions.first() {
+            let view = if attached {
+                ctrl.session_view(&s.session_id).await?.payload
+            } else {
+                attached = true;
+                ctrl.session_attach(&s.session_id).await?.payload.view
+            };
+            assert!(view.windows.len() <= 1);
+            if let Some(tab) = view.active_window().filter(|w| w.layers.len() >= expected) {
+                assert_eq!(tab.layers.len(), expected);
+                let mut jobs = Vec::new();
+                for block in tab.all_blocks() {
+                    let status = ctrl.terminal_process(&s.session_id, &block.block_id).await?.payload;
+                    if let Some(child) = status.child {
+                        jobs.push((block.block_id.clone(), child.pid));
+                    }
+                }
+                if jobs.len() == expected {
+                    assert_eq!(tab.all_blocks().count(), expected);
+                    let pane = tab.focused_block_id.as_ref().ok_or("No selected shell")?;
+                    let (_, layer, _) = view.find_block(pane).ok_or("Missing selected layer")?;
+                    assert_eq!(layer.layer_kind(), if floating { LayerKind::Floating } else { LayerKind::Tiled });
+                    jobs.sort();
+                    return Ok((s.session_id.clone(), tab.window_id.clone(), pane.clone(), layer.layer_id.clone(), jobs));
+                }
+            }
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
 /// All six connections see the same private session. Hold the installed
 /// build fixed while crossing the Undo, tiled zoom and creation boundaries.
 #[tokio::test]
