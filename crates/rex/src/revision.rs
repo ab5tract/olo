@@ -9,7 +9,7 @@ use std::{
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{BlockCreatorList, BlockInfo, ControlEvent, REX_API_MIN_REVISION, REX_API_REVISION, RexError, WelcomeMessage};
+use crate::{BlockCreatorList, BlockInfo, ControlEvent, REX_API_MIN_REVISION, REX_API_REVISION, RexError, ServerIdentity, WelcomeMessage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApiRange {
@@ -36,11 +36,20 @@ impl ApiRange {
     }
 }
 
+/// Rex deduplicates creates per principal. Two users of the same
+/// server can have no account selector and still be different callers.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct CreationScope {
+    instance: String,
+    host: String,
+    identity: Arc<ServerIdentity>,
+}
+
 #[derive(Default)]
 struct Inventory {
     instance_id: Option<String>,
     host_id: Option<String>,
-    account: Option<String>,
+    identity: Option<Arc<ServerIdentity>>,
     methods: Option<HashSet<String>>,
     creators: Option<Arc<BlockCreatorList>>,
     generation: u64,
@@ -119,7 +128,12 @@ impl Capabilities {
     }
 
     pub fn account(&self) -> Option<String> {
-        self.read().account.clone()
+        self.read().identity.as_ref()?.account.clone()
+    }
+
+    pub(crate) fn creation_scope(&self) -> Option<CreationScope> {
+        let state = self.read();
+        Some(CreationScope { instance: state.instance_id.clone()?, host: state.host_id.as_ref().filter(|id| !id.is_empty())?.clone(), identity: state.identity.clone()? })
     }
 
     pub fn creator_generation(&self) -> u64 {
@@ -255,7 +269,8 @@ impl Capabilities {
                 }
             }
             "server.whoami" => {
-                self.inventory.write().unwrap_or_else(|e| e.into_inner()).account = payload["account"].as_str().map(str::to_owned);
+                let identity = ServerIdentity::deserialize(&*payload).ok().map(Arc::new);
+                self.inventory.write().unwrap_or_else(|e| e.into_inner()).identity = identity;
             }
             "help.all" => {
                 let methods = match payload.get_mut("methods") {

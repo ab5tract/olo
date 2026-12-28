@@ -157,6 +157,50 @@ async fn creation_keys_and_destinations_are_never_ignored() {
 }
 
 #[tokio::test]
+async fn creation_retry_requires_the_original_server_and_principal() {
+    async fn client(instance: &str, host: &str, uid: Option<u32>, account: Option<&str>) -> (ControlClient, Peer) {
+        let (ctrl, mut peer) = connected(26).await;
+        let status = json!({"pid":1,"instance_id":instance,"host_id":host});
+        exchange(&mut peer, ctrl.server_status(), status).await.0.unwrap();
+        if let Some(uid) = uid {
+            let who = json!({"principal":{"kind":"unix","transport":"unix","display":"test","uid":uid},"account":account});
+            exchange(&mut peer, ctrl.server_whoami(), who).await.0.unwrap();
+        }
+        (ctrl, peer)
+    }
+
+    async fn refuses(ctrl: &ControlClient, peer: &mut Peer, intent: &olo_rex_client::CreateIntent) {
+        tokio::select! {
+            result = ctrl.create(intent) => assert!(matches!(result, Err(RexError::Protocol(_)))),
+            _ = read(peer) => panic!("A creation crossed to an unverified connection"),
+        }
+        let (result, request) = exchange(peer, ctrl.session_list(), json!({"sessions":[]})).await;
+        result.unwrap();
+        assert_eq!(request["method"], "session.list");
+    }
+
+    let (first, mut original) = client("one", "host", Some(1), None).await;
+    let intent = first.creation_intent("session.create", json!({"label":"sample"})).unwrap();
+    let response = json!({"session_id":"original"});
+    let (result, sent) = exchange(&mut original, first.create(&intent), response.clone()).await;
+    result.unwrap();
+    let (again, mut resumed) = client("one", "host", Some(1), None).await;
+    let (result, retry) = exchange(&mut resumed, again.create(&intent), response).await;
+    result.unwrap();
+    assert_eq!(retry["payload"], sent["payload"]);
+    for (instance, host, uid, account) in
+        [("one", "host", Some(2), None), ("one", "host", Some(1), Some("different")), ("two", "host", Some(1), None), ("one", "other", Some(1), None), ("one", "host", None, None)]
+    {
+        let (other, mut peer) = client(instance, host, uid, account).await;
+        refuses(&other, &mut peer, &intent).await;
+    }
+
+    let (unknown, _peer) = client("one", "host", None, None).await;
+    let early = unknown.creation_intent("session.create", json!({})).unwrap();
+    refuses(&again, &mut resumed, &early).await;
+}
+
+#[tokio::test]
 async fn catalogs_and_keymaps_only_offer_the_selected_protocol() {
     for revision in [19, 22, 23, 24, 30, 31, 34, 35, 46, 47, 64, 69, 75] {
         let (client, mut peer) = connected(revision).await;

@@ -718,13 +718,15 @@ async fn negotiated_contract_on_private_server() -> Result {
     negotiated_contract(&server, ctrl, None).await
 }
 
+const PINNED_BUILDS: [(&str, u32); 4] = [("1.0.1", 31), ("1.1.0-preview.4", 69), ("1.1.0-snapshot.3927", 75), ("1.1.0-snapshot.3930", 75)];
+
 /// Each case gets its own network namespace and disposable server. Never
 /// fall back to an installed executable when a pinned build is missing.
 #[tokio::test]
 #[ignore = "needs the four verified OLO_REX_TEST_BUILDS archives unpacked by version"]
 async fn negotiated_server_matrix() -> Result {
     let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_BUILDS").ok_or("Set OLO_REX_TEST_BUILDS")?);
-    for (version, max) in [("1.0.1", 31), ("1.1.0-preview.4", 69), ("1.1.0-snapshot.3927", 75), ("1.1.0-snapshot.3930", 75)] {
+    for (version, max) in PINNED_BUILDS {
         let exe = root.join(version).join("rex");
         for revision in [19, 20, 21, 22, 26, 30, 31, 33, 35, 41, 45, 47, 64, 69, 75].into_iter().filter(|r| *r <= max) {
             let mut server = Scratch::start_with(Some(exe.clone())).await?.ok_or("Could not launch the selected server")?;
@@ -736,6 +738,159 @@ async fn negotiated_server_matrix() -> Result {
             eprintln!("PASS {version}@{revision}");
         }
     }
+    Ok(())
+}
+
+/// All six connections see the same private session. Hold the installed
+/// build fixed while crossing the Undo, tiled zoom and creation boundaries.
+#[tokio::test]
+#[ignore = "needs the four verified OLO_REX_TEST_BUILDS archives unpacked by version"]
+async fn pinned_workspace_boundaries() -> Result {
+    let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_BUILDS").ok_or("Set OLO_REX_TEST_BUILDS")?);
+    for (version, maximum) in PINNED_BUILDS {
+        let mut server = Scratch::start_with(Some(root.join(version).join("rex"))).await?.ok_or("Could not launch the selected server")?;
+        eprintln!("Workspace boundaries on Rex {version}, maximum {maximum}");
+        timeout(Duration::from_secs(30), workspace_boundaries(&mut server, version, maximum)).await??;
+        eprintln!("PASS {version} at 19, 20, 21, 25, 26 and {maximum}");
+    }
+    Ok(())
+}
+
+async fn workspace_boundaries(server: &mut Scratch, version: &str, maximum: u32) -> Result {
+    let check_build = async |ctrl: &ControlClient, revision: u32| -> Result {
+        assert_eq!(ctrl.api_revision(), revision);
+        assert_eq!(ctrl.welcome.api_server_revision, maximum);
+        let installed = ctrl.server_version().await?.payload;
+        assert_eq!(installed.version, version);
+        assert_eq!(installed.api_revision, maximum);
+        assert_eq!(ctrl.supports("client.undo_close"), revision >= 20);
+        Ok(())
+    };
+    // An orderly client.close would retire the client. Drop just the test
+    // transport so the same client can resume after losing the reply.
+    let socket = tokio::net::UnixStream::connect(&server.sock).await?.into_std()?;
+    let interrupt = socket.try_clone()?;
+    let socket = tokio::net::UnixStream::from_std(socket)?;
+    let (owner, _events) = ControlClient::connect_unix_with_range(socket, ClientIdentity::olo_rex(None), ApiRange::pinned(26)).await?;
+    check_build(&owner, 26).await?;
+    let instance = owner.server_status().await?.payload;
+    owner.server_whoami().await?;
+    let (sid, tab, base) = server.session(&owner, "Nested layout").await?;
+    owner.session_attach(&sid).await?;
+    let options = json!({"shell":"none","command":["/bin/bash"],"cwd":server.dir.join("home")});
+    let leaf = json!({"block":{"flavor":"com.superlogical.terminal.shell","options":options}});
+    let payload = json!({"session_id":sid,"anchor_id":base,"direction":"horizontal","side":"after","ratio":0.7,"focus":true,
+        "layout":{"split":{"direction":"vertical","ratio":0.5,"before":leaf,"after":leaf}}});
+    let intent = owner.creation_intent("session.new_split", payload.clone())?;
+    let made = owner.create(&intent).await?.payload;
+    let top = made["block_ids"][0].as_str().ok_or("Missing upper pane")?;
+    let bottom = made["block_ids"][1].as_str().ok_or("Missing lower pane")?;
+    assert!(top != bottom && top != base && bottom != base);
+    assert!(made["split_ids"][0].is_string());
+    let same_split = |reply: &Value| {
+        assert_eq!(reply["anchor_id"], base);
+        assert_eq!(reply["block_ids"], made["block_ids"]);
+        assert_eq!(reply["split_ids"], made["split_ids"]);
+    };
+    let nested = |view: &SessionView| {
+        assert_eq!(view.windows.len(), 1);
+        let (window, layer, _) = view.find_block(&base).unwrap();
+        assert_eq!(window.window_id, tab);
+        assert_eq!(layer.layer_kind(), LayerKind::Tiled);
+        assert_eq!(layer.blocks.len(), 3);
+        let root = layer.layout.as_ref().unwrap().split.as_ref().unwrap();
+        assert_eq!(root.direction, SplitDirection::Horizontal);
+        assert!((root.ratio - 0.7).abs() < 1e-6);
+        assert_eq!(root.before.block_id.as_ref(), Some(&base));
+        let pair = root.after.split.as_ref().unwrap();
+        assert_eq!(pair.direction, SplitDirection::Vertical);
+        assert_eq!(pair.before.block_id.as_deref(), Some(top));
+        assert_eq!(pair.after.block_id.as_deref(), Some(bottom));
+        assert!(view.find_block(top).is_some() && view.find_block(bottom).is_some());
+    };
+    let first = owner.session_view(&sid).await?.payload;
+    nested(&first);
+    same_split(&owner.create(&intent).await?.payload);
+    let repeated = owner.session_view(&sid).await?.payload;
+    nested(&repeated);
+    assert_eq!(repeated.revision, first.revision);
+    let pid = owner.terminal_process(&sid, bottom).await?.payload.child.ok_or("Missing split shell")?.pid;
+
+    let (old, _old) = server.connect_with_range(ApiRange::pinned(19)).await?;
+    let (undo, _undo) = server.connect_with_range(ApiRange::pinned(20)).await?;
+    let (zoom, _zoom) = server.connect_with_range(ApiRange::pinned(21)).await?;
+    let (unkeyed, _unkeyed) = server.connect_with_range(ApiRange::pinned(25)).await?;
+    let (latest, _latest) = server.connect_with_range(ApiRange::pinned(maximum)).await?;
+    let peers = [(&old, 19), (&undo, 20), (&zoom, 21), (&unkeyed, 25), (&latest, maximum)];
+    for (peer, rev) in peers {
+        check_build(peer, rev).await?;
+        nested(&peer.session_attach(&sid).await?.payload.view);
+    }
+    assert!(matches!(unkeyed.creation_intent("session.new_split", payload), Err(RexError::UnsupportedRevision { required: 26, selected: 25, .. })));
+    assert!(matches!(old.block_close_with_undo(&sid, bottom, 60).await, Err(RexError::UnsupportedRevision { required: 20, selected: 19, .. })));
+    assert!(matches!(old.client_undo_close().await, Err(RexError::UnsupportedRevision { required: 20, selected: 19, .. })));
+    nested(&latest.session_view(&sid).await?.payload);
+
+    // A request queues behind the owner. Once it is released the second
+    // client keeps that pane, including across the first client's return.
+    owner.session_claim_blocks(&sid, &[base.clone(), top.to_owned()], true).await?;
+    latest.session_claim_blocks(&sid, std::slice::from_ref(&base), false).await?;
+    let held = latest.session_view(&sid).await?.payload;
+    assert!(held.find_block(&base).unwrap().2.owner.as_deref() == owner.client_id());
+    owner.session_disown_block(&sid, &base).await?;
+    let handed = latest.session_view(&sid).await?.payload;
+    assert!(handed.find_block(&base).unwrap().2.owner.as_deref() == latest.client_id());
+    interrupt.shutdown(std::net::Shutdown::Both)?;
+    owner.disconnected().await;
+    let socket = tokio::net::UnixStream::connect(&server.sock).await?;
+    let (resumed, _resumed) = ControlClient::connect_with_range(socket, "localhost", ClientIdentity::olo_rex(None), owner.reconnect_token(), ApiRange::pinned(26)).await?;
+    check_build(&resumed, 26).await?;
+    assert!(!owner.same_connection(&resumed));
+    assert!(resumed.welcome.client.as_ref().is_some_and(|client| client.resumed));
+    assert!(owner.client_id().is_some() && owner.client_id() == resumed.client_id());
+    assert_eq!(resumed.server_status().await?.payload.instance_id, instance.instance_id);
+    resumed.server_whoami().await?;
+    same_split(&resumed.create(&intent).await?.payload);
+    let back = resumed.session_view(&sid).await?.payload;
+    nested(&back);
+    assert!(back.find_block(&base).unwrap().2.owner.as_deref() == latest.client_id());
+    assert!(back.find_block(top).unwrap().2.owner.as_deref() == resumed.client_id());
+    assert_eq!(resumed.terminal_process(&sid, bottom).await?.payload.child.unwrap().pid, pid);
+
+    undo.block_close_with_undo(&sid, bottom, 60).await?;
+    assert!(latest.session_view(&sid).await?.payload.find_block(bottom).is_none());
+    let restored = undo.client_undo_close().await?.payload;
+    assert_eq!(restored.session_id.as_ref(), Some(&sid));
+    assert_eq!(restored.window_id.as_ref(), Some(&tab));
+    assert_eq!(restored.block_id.as_deref(), Some(bottom));
+    nested(&old.session_view(&sid).await?.payload);
+    assert_eq!(latest.terminal_process(&sid, bottom).await?.payload.child.unwrap().pid, pid);
+
+    let float = latest.session_new_layer(&sid, Some(&tab), [0.1, 0.1, 0.5, 0.6], true, Some(options)).await?.payload;
+    let pane = float["block_ids"][0].as_str().ok_or("Missing floating pane")?;
+    zoom.session_zoom_block(&sid, Some(top), Some(true)).await?;
+    latest.session_zoom_block(&sid, Some(pane), Some(true)).await?;
+    for (peer, revision) in peers {
+        let view = peer.session_view(&sid).await?.payload;
+        nested(&view);
+        let window = &view.windows[0];
+        assert_eq!(window.zoomed_block_id.as_deref(), Some(pane));
+        assert_eq!(window.tiled_zoomed_block_id.as_deref(), (revision >= 21).then_some(top));
+    }
+    latest.session_zoom_block(&sid, Some(pane), Some(false)).await?;
+    assert_eq!(zoom.session_view(&sid).await?.payload.windows[0].tiled_zoomed_block_id.as_deref(), Some(top));
+    zoom.session_zoom_block(&sid, Some(top), Some(false)).await?;
+    nested(&latest.session_view(&sid).await?.payload);
+
+    server.replace().await?;
+    resumed.disconnected().await;
+    let (new, _new) = server.connect_with_range(ApiRange::pinned(26)).await?;
+    let replacement = new.server_status().await?.payload;
+    assert_eq!(replacement.host_id, instance.host_id);
+    assert_ne!(replacement.instance_id, instance.instance_id);
+    new.server_whoami().await?;
+    assert!(matches!(new.create(&intent).await, Err(RexError::Protocol(_))));
+    assert!(new.session_list().await?.payload.is_empty());
     Ok(())
 }
 

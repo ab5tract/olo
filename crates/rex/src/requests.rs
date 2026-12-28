@@ -8,7 +8,7 @@ use crate::{
     model::list_or_empty,
 };
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct ServerIdentity {
     pub principal: Principal,
     pub account: Option<String>,
@@ -155,14 +155,14 @@ pub struct CreateIntent {
     method: String,
     payload: Value,
     connection: crate::Capabilities,
-    instance: Option<String>,
-    host: Option<String>,
-    account: Option<String>,
+    scope: Option<crate::revision::CreationScope>,
 }
 
 impl ControlClient {
-    /// Keep this value until the request has a definitive outcome. Reconnect
-    /// retries require matching server and account information.
+    /// Keep this value until the request has a definitive outcome. To retry
+    /// across connections, read server.status and server.whoami on the
+    /// original connection before making the intent and again on its successor.
+    /// If the server or identity differs, check the existing panes first.
     pub fn creation_intent(&self, method: &str, mut payload: Value) -> Result<CreateIntent, RexError> {
         let connection = self.capabilities();
         connection.require("idempotent creation", 26)?;
@@ -172,15 +172,13 @@ impl ControlClient {
         let Some(fields) = payload.as_object_mut() else { return Err(RexError::Protocol("invalid creation payload".into())) };
         fields.entry("idempotency_key").or_insert_with(|| json!(uuid::Uuid::new_v4().to_string()));
         let payload = connection.request(method, Some(payload))?.expect("creation needs a payload");
-        Ok(CreateIntent { method: method.to_owned(), payload, instance: connection.instance_id(), host: connection.host_id(), account: connection.account(), connection })
+        Ok(CreateIntent { method: method.to_owned(), payload, scope: connection.creation_scope(), connection })
     }
 
     pub async fn create(&self, intent: &CreateIntent) -> Result<RpcResult<Value>, RexError> {
         let here = self.capabilities();
-        if !here.shares_inventory(&intent.connection)
-            && (intent.instance.is_none() || intent.host.is_none() || intent.instance != here.instance_id() || intent.host != here.host_id() || intent.account != here.account())
-        {
-            return Err(RexError::Protocol("Rex server or account changed before retrying creation".into()));
+        if !here.shares_inventory(&intent.connection) && (intent.scope.is_none() || intent.scope != here.creation_scope()) {
+            return Err(RexError::Protocol("Could not verify the original Rex server and identity. Check what opened before retrying.".into()));
         }
         self.call_raw(&intent.method, Some(intent.payload.clone())).await
     }
