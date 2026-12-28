@@ -40662,3 +40662,420 @@ Your workspace is ready
 
 “{}” and “{}” connect to the same Rex server.
 «{}» и «{}» подключаются к одному серверу Rex.
+
+10 Minutes Idle…
+10 минут без подключений…
+
+15 Minutes…
+15 минут…
+
+Activity Window
+Окно активности
+
+Add Shortcut
+Добавить сочетание
+
+All Commands
+Все команды
+
+Appearance…
+Внешний вид…
+
+Append Key
+Добавить клавишу
+
+Category
+Категория
+
+Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.
+Выберите тему Ghostty или iTerm2. Rex выберет светлую или тёмную палитру по цвету фона.
+
+Choose a custom blink rate to use this interval.
+Чтобы использовать этот интервал, задайте частоту мигания вручную.
+
+Command Palette…
+Палитра команд…
+
+Copy Configuration Path
+Скопировать путь к конфигурации
+
+Copy Shortcuts as Lua
+Скопировать сочетания в виде кода Lua
+
+Cursor
+Курсор
+
+Delete Theme
+Удалить тему
+
+Delete Theme…
+Удалить тему…
+
+Developer
+Для разработчиков
+
+Device Access…
+Доступ устройств…
+
+Displays that lack P3 use sRGB.
+На дисплеях без поддержки P3 используется sRGB.
+
+Edit Shortcut…
+Изменить сочетание…
+
+Enter an absolute socket path before choosing a custom SSH agent.
+Перед выбором своего агента SSH укажите абсолютный путь к сокету.
+
+Experiments
+Эксперименты
+
+Font styles
+Начертания шрифта
+
+Generate
+Создать
+
+Import Settings…
+Импортировать настройки…
+
+Interface
+Интерфейс
+
+Keep the outer width fixed when the sidebar opens or closes.
+Сохранять ширину окна при открытии и закрытии боковой панели.
+
+Load Theme
+Загрузить тему
+
+My Changes
+Мои изменения
+
+Next Problem
+Следующая проблема
+
+Olo Rex Client Command Palette
+Палитра команд Olo Rex Client
+
+Padding
+Отступы
+
+Palettes
+Палитры
+
+Panes
+Панели
+
+Panes and Layers
+Панели и слои
+
+Remote hosts
+Удалённые узлы
+
+Reset All Shortcuts
+Сбросить все сочетания
+
+Running Server…
+Работающий сервер…
+
+SSH
+SSH
+
+SSH Agent…
+Агент SSH…
+
+Save Theme
+Сохранить тему
+
+Save Theme…
+Сохранить тему…
+
+Search sessions, panes and active programs in one list.
+Искать сеансы, панели и запущенные программы в одном списке.
+
+Selection
+Выделение
+
+Server Commands
+Команды сервера
+
+Sessions and Tabs
+Сеансы и вкладки
+
+Shortcuts…
+Сочетания клавиш…
+
+Tailscale Status…
+Состояние Tailscale…
+
+Typography
+Типографика
+
+Use -2 to 24 points or pixels, or -50% to 100%.
+Укажите от -2 до 24 пунктов или пикселей либо от -50% до 100%.
+
+Use xterm
+Использовать xterm
+
+With Shortcuts
+С сочетаниями
+
+Without Shortcuts
+Без сочетаний
+
+above
+Сверху
+
+accent
+Акцентный цвет
+
+active panes
+Активные панели
+
+active tabs
+Активные вкладки
+
+always
+Всегда
+
+always show
+Всегда показывать
+
+ask
+Спрашивать
+
+attention
+Внимание
+
+auto
+Авто
+
+automatic
+Автоматически
+
+bar
+Вертикальная черта
+
+blaze
+Пламя
+
+blaze no trail
+Пламя без следа
+
+blaze tapered
+Сужающееся пламя
+
+block
+Блок
+
+blue
+Синий
+
+bold only
+Только полужирный
+
+both
+Оба
+
+bottom
+Снизу
+
+bottom center
+Снизу по центру
+
+bottom left
+Снизу слева
+
+bottom right
+Снизу справа
+
+bright
+Яркий
+
+cell background
+Фон ячейки
+
+cell foreground
+Текст ячейки
+
+classic
+Классический
+
+close session
+Закрыть сеанс
+
+comet
+Комета
+
+comfortable
+Увеличенное
+
+composes characters
+Вводить составные символы
+
+custom
+Задать вручную
+
+cyan
+Голубой
+
+dark
+Тёмная
+
+dark themes
+Тёмные темы
+
+dock and menu bar
+Список приложений и трей
+
+dock only
+Только в списке приложений
+
+error
+Ошибка
+
+fade
+Затухание
+
+fast
+Быстро
+
+frozen
+Лёд
+
+glass
+Стекло
+
+gradient
+Градиент
+
+green
+Зелёный
+
+hidden
+Скрывать
+
+italic only
+Только курсив
+
+keep session
+Оставить сеанс
+
+left
+Слева
+
+left sends alt
+Левая клавиша Alt передаёт Alt
+
+light
+Светлая
+
+light themes
+Светлые темы
+
+loading
+Загрузка
+
+magenta
+Пурпурный
+
+menu bar only
+Только в трее
+
+move
+Движение
+
+natural
+Естественная
+
+neither
+Ни то ни другое
+
+normal
+Обычно
+
+on hover
+При наведении
+
+option swipe
+Смахивание с Alt
+
+rainbow
+Радуга
+
+ready
+Готово
+
+red
+Красный
+
+right
+Справа
+
+right sends alt
+Правая клавиша Alt передаёт Alt
+
+sends alt
+Передавать Alt
+
+shell
+Оболочка
+
+slow
+Медленно
+
+snappy
+Быстрая
+
+spook
+Призрак
+
+success
+Успех
+
+sweep
+Волна
+
+swipe
+Смахивание
+
+system
+Система
+
+tap
+Касание
+
+text
+Текст
+
+theme
+Тема
+
+theme accent
+Акцентный цвет темы
+
+top
+Сверху
+
+top center
+Сверху по центру
+
+top left
+Сверху слева
+
+top right
+Сверху справа
+
+twilight
+Сумерки
+
+vibe
+Настроение
+
+warning
+Предупреждение
+
+warp
+Искажение
+
+yellow
+Жёлтый

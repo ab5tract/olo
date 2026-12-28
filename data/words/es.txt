@@ -39932,3 +39932,420 @@ Tu espacio de trabajo está listo
 
 “{}” and “{}” connect to the same Rex server.
 “{}” y “{}” se conectan al mismo servidor Rex.
+
+10 Minutes Idle…
+10 min de inactividad…
+
+15 Minutes…
+15 minutos…
+
+Activity Window
+Ventana de actividad
+
+Add Shortcut
+Añadir atajo
+
+All Commands
+Todos los comandos
+
+Appearance…
+Apariencia…
+
+Append Key
+Añadir tecla al final
+
+Category
+Categoría
+
+Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.
+Elige un tema de Ghostty o iTerm2. Rex usa el fondo del tema para elegir la paleta clara u oscura.
+
+Choose a custom blink rate to use this interval.
+Para usar este intervalo, elige una velocidad de parpadeo personalizada.
+
+Command Palette…
+Paleta de comandos…
+
+Copy Configuration Path
+Copiar ruta de configuración
+
+Copy Shortcuts as Lua
+Copiar atajos como código Lua
+
+Cursor
+Cursor
+
+Delete Theme
+Eliminar tema
+
+Delete Theme…
+Eliminar tema…
+
+Developer
+Desarrollo
+
+Device Access…
+Acceso de dispositivos…
+
+Displays that lack P3 use sRGB.
+Las pantallas sin P3 usan sRGB.
+
+Edit Shortcut…
+Editar atajo…
+
+Enter an absolute socket path before choosing a custom SSH agent.
+Indica la ruta absoluta del socket antes de elegir un agente SSH personalizado.
+
+Experiments
+Experimentos
+
+Font styles
+Estilos de letra
+
+Generate
+Generar
+
+Import Settings…
+Importar ajustes…
+
+Interface
+Interfaz
+
+Keep the outer width fixed when the sidebar opens or closes.
+Mantener el ancho de la ventana al mostrar u ocultar la barra lateral.
+
+Load Theme
+Cargar tema
+
+My Changes
+Mis cambios
+
+Next Problem
+Siguiente problema
+
+Olo Rex Client Command Palette
+Paleta de comandos de Olo Rex Client
+
+Padding
+Márgenes
+
+Palettes
+Paletas
+
+Panes
+Paneles
+
+Panes and Layers
+Paneles y capas
+
+Remote hosts
+Hosts remotos
+
+Reset All Shortcuts
+Restablecer todos los atajos
+
+Running Server…
+Servidor en ejecución…
+
+SSH
+SSH
+
+SSH Agent…
+Agente SSH…
+
+Save Theme
+Guardar tema
+
+Save Theme…
+Guardar tema…
+
+Search sessions, panes and active programs in one list.
+Buscar sesiones, paneles y programas activos en una sola lista.
+
+Selection
+Selección
+
+Server Commands
+Comandos del servidor
+
+Sessions and Tabs
+Sesiones y pestañas
+
+Shortcuts…
+Atajos…
+
+Tailscale Status…
+Estado de Tailscale…
+
+Typography
+Tipografía
+
+Use -2 to 24 points or pixels, or -50% to 100%.
+Usa de -2 a 24 puntos o píxeles, o del -50% al 100%.
+
+Use xterm
+Usar xterm
+
+With Shortcuts
+Con atajos
+
+Without Shortcuts
+Sin atajos
+
+above
+Arriba
+
+accent
+Color de acento
+
+active panes
+Paneles activos
+
+active tabs
+Pestañas activas
+
+always
+Siempre
+
+always show
+Mostrar siempre
+
+ask
+Preguntar
+
+attention
+Atención
+
+auto
+Automático
+
+automatic
+Automático
+
+bar
+Barra
+
+blaze
+Llama
+
+blaze no trail
+Llama sin estela
+
+blaze tapered
+Llama afilada
+
+block
+Bloque
+
+blue
+Azul
+
+bold only
+Solo negrita
+
+both
+Ambas
+
+bottom
+Abajo
+
+bottom center
+Abajo en el centro
+
+bottom left
+Abajo a la izquierda
+
+bottom right
+Abajo a la derecha
+
+bright
+Brillante
+
+cell background
+Fondo de la celda
+
+cell foreground
+Texto de la celda
+
+classic
+Clásico
+
+close session
+Cerrar sesión
+
+comet
+Cometa
+
+comfortable
+Amplio
+
+composes characters
+Componer caracteres
+
+custom
+Personalizado
+
+cyan
+Cian
+
+dark
+Oscuro
+
+dark themes
+Temas oscuros
+
+dock and menu bar
+Lista de apps y bandeja
+
+dock only
+Solo lista de apps
+
+error
+Error
+
+fade
+Fundido
+
+fast
+Rápido
+
+frozen
+Hielo
+
+glass
+Cristal
+
+gradient
+Degradado
+
+green
+Verde
+
+hidden
+Oculto
+
+italic only
+Solo cursiva
+
+keep session
+Mantener la sesión
+
+left
+Izquierda
+
+left sends alt
+Alt izquierdo envía Alt
+
+light
+Claro
+
+light themes
+Temas claros
+
+loading
+Cargando
+
+magenta
+Magenta
+
+menu bar only
+Solo bandeja
+
+move
+Desplazamiento
+
+natural
+Natural
+
+neither
+Ninguna
+
+normal
+Normal
+
+on hover
+Al pasar el puntero
+
+option swipe
+Deslizar con Alt
+
+rainbow
+Arcoíris
+
+ready
+Listo
+
+red
+Rojo
+
+right
+Derecha
+
+right sends alt
+Alt derecho envía Alt
+
+sends alt
+Enviar Alt
+
+shell
+Shell
+
+slow
+Lento
+
+snappy
+Ágil
+
+spook
+Fantasma
+
+success
+Éxito
+
+sweep
+Barrido
+
+swipe
+Deslizar
+
+system
+Sistema
+
+tap
+Toque
+
+text
+Texto
+
+theme
+Tema
+
+theme accent
+Color de acento del tema
+
+top
+Arriba
+
+top center
+Arriba en el centro
+
+top left
+Arriba a la izquierda
+
+top right
+Arriba a la derecha
+
+twilight
+Crepúsculo
+
+vibe
+Ritmo
+
+warning
+Advertencia
+
+warp
+Distorsión
+
+yellow
+Amarillo

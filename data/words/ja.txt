@@ -39561,3 +39561,420 @@ Your workspace is ready
 
 “{}” and “{}” connect to the same Rex server.
 「{}」と「{}」は同じ Rex サーバーに接続します。
+
+10 Minutes Idle…
+接続なしで10分…
+
+15 Minutes…
+15分…
+
+Activity Window
+アクティビティウィンドウ
+
+Add Shortcut
+ショートカットを追加
+
+All Commands
+すべてのコマンド
+
+Appearance…
+外観…
+
+Append Key
+末尾にキーを追加
+
+Category
+カテゴリ
+
+Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.
+Ghostty または iTerm2 のテーマを選択してください。Rex は背景色に応じてライト用かダーク用のパレットを選びます。
+
+Choose a custom blink rate to use this interval.
+この間隔を使うには、点滅速度で「カスタム」を選択してください。
+
+Command Palette…
+コマンドパレット…
+
+Copy Configuration Path
+設定ファイルのパスをコピー
+
+Copy Shortcuts as Lua
+ショートカットを Lua コードとしてコピー
+
+Cursor
+カーソル
+
+Delete Theme
+テーマを削除
+
+Delete Theme…
+テーマを削除…
+
+Developer
+開発者
+
+Device Access…
+デバイスのアクセス権…
+
+Displays that lack P3 use sRGB.
+P3 非対応のディスプレイでは sRGB を使います。
+
+Edit Shortcut…
+ショートカットを編集…
+
+Enter an absolute socket path before choosing a custom SSH agent.
+カスタムの SSH エージェントを選ぶ前に、ソケットの絶対パスを入力してください。
+
+Experiments
+試験的な機能
+
+Font styles
+フォントスタイル
+
+Generate
+生成
+
+Import Settings…
+設定を読み込む…
+
+Interface
+インターフェイス
+
+Keep the outer width fixed when the sidebar opens or closes.
+サイドバーを開閉してもウィンドウの幅を変えません。
+
+Load Theme
+テーマを読み込む
+
+My Changes
+自分の変更
+
+Next Problem
+次の問題
+
+Olo Rex Client Command Palette
+Olo Rex Client のコマンドパレット
+
+Padding
+余白
+
+Palettes
+パレット
+
+Panes
+ペイン
+
+Panes and Layers
+ペインとレイヤー
+
+Remote hosts
+リモートホスト
+
+Reset All Shortcuts
+すべてのショートカットをリセット
+
+Running Server…
+実行中のサーバー…
+
+SSH
+SSH
+
+SSH Agent…
+SSH エージェント…
+
+Save Theme
+テーマを保存
+
+Save Theme…
+テーマを保存…
+
+Search sessions, panes and active programs in one list.
+セッション、ペイン、実行中のプログラムを同じリストで検索します。
+
+Selection
+選択範囲
+
+Server Commands
+サーバーコマンド
+
+Sessions and Tabs
+セッションとタブ
+
+Shortcuts…
+ショートカット…
+
+Tailscale Status…
+Tailscale の状態…
+
+Typography
+タイポグラフィ
+
+Use -2 to 24 points or pixels, or -50% to 100%.
+ポイントまたはピクセルでは -2 から 24、割合では -50% から 100% の範囲で指定してください。
+
+Use xterm
+xterm を使う
+
+With Shortcuts
+ショートカットあり
+
+Without Shortcuts
+ショートカットなし
+
+above
+上
+
+accent
+アクセントカラー
+
+active panes
+アクティブなペイン
+
+active tabs
+アクティブなタブ
+
+always
+常に
+
+always show
+常に表示
+
+ask
+確認する
+
+attention
+注意
+
+auto
+自動
+
+automatic
+自動
+
+bar
+縦棒
+
+blaze
+炎
+
+blaze no trail
+炎（残像なし）
+
+blaze tapered
+先細りの炎
+
+block
+ブロック
+
+blue
+青
+
+bold only
+太字のみ
+
+both
+両方
+
+bottom
+下
+
+bottom center
+下中央
+
+bottom left
+左下
+
+bottom right
+右下
+
+bright
+明るめ
+
+cell background
+セルの背景色
+
+cell foreground
+セルの文字色
+
+classic
+クラシック
+
+close session
+セッションを閉じる
+
+comet
+彗星
+
+comfortable
+ゆったり
+
+composes characters
+文字を合成
+
+custom
+カスタム
+
+cyan
+シアン
+
+dark
+ダーク
+
+dark themes
+ダークテーマ
+
+dock and menu bar
+アプリ一覧とトレイ
+
+dock only
+アプリ一覧のみ
+
+error
+エラー
+
+fade
+フェード
+
+fast
+高速
+
+frozen
+氷
+
+glass
+ガラス
+
+gradient
+グラデーション
+
+green
+緑
+
+hidden
+非表示
+
+italic only
+斜体のみ
+
+keep session
+セッションを維持
+
+left
+左
+
+left sends alt
+左 Alt で Alt を送信
+
+light
+ライト
+
+light themes
+ライトテーマ
+
+loading
+読み込み中
+
+magenta
+マゼンタ
+
+menu bar only
+トレイのみ
+
+move
+移動
+
+natural
+自然
+
+neither
+どちらも使わない
+
+normal
+標準
+
+on hover
+ポインターを重ねたとき
+
+option swipe
+Alt を押しながらスワイプ
+
+rainbow
+虹
+
+ready
+準備完了
+
+red
+赤
+
+right
+右
+
+right sends alt
+右 Alt で Alt を送信
+
+sends alt
+Alt を送信
+
+shell
+シェル
+
+slow
+低速
+
+snappy
+きびきび
+
+spook
+おばけ
+
+success
+成功
+
+sweep
+波
+
+swipe
+スワイプ
+
+system
+システム
+
+tap
+タップ
+
+text
+テキスト
+
+theme
+テーマ
+
+theme accent
+テーマのアクセントカラー
+
+top
+上
+
+top center
+上中央
+
+top left
+左上
+
+top right
+右上
+
+twilight
+夕暮れ
+
+vibe
+雰囲気
+
+warning
+警告
+
+warp
+ワープ
+
+yellow
+黄

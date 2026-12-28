@@ -39561,3 +39561,420 @@ Your workspace is ready
 
 “{}” and “{}” connect to the same Rex server.
 「{}」和「{}」連線至同一台 Rex 伺服器。
+
+10 Minutes Idle…
+閒置 10 分鐘…
+
+15 Minutes…
+15 分鐘…
+
+Activity Window
+活動視窗
+
+Add Shortcut
+新增快速鍵
+
+All Commands
+所有指令
+
+Appearance…
+外觀…
+
+Append Key
+附加按鍵
+
+Category
+類別
+
+Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.
+選擇 Ghostty 或 iTerm2 佈景主題。Rex 會依背景顏色選用淺色或深色配色。
+
+Choose a custom blink rate to use this interval.
+將游標閃爍速度設為「自訂」後，即可使用此間隔。
+
+Command Palette…
+指令面板…
+
+Copy Configuration Path
+複製設定檔路徑
+
+Copy Shortcuts as Lua
+將快速鍵複製為 Lua 程式碼
+
+Cursor
+游標
+
+Delete Theme
+刪除佈景主題
+
+Delete Theme…
+刪除佈景主題…
+
+Developer
+開發者
+
+Device Access…
+裝置存取…
+
+Displays that lack P3 use sRGB.
+不支援 P3 的顯示器使用 sRGB。
+
+Edit Shortcut…
+編輯快速鍵…
+
+Enter an absolute socket path before choosing a custom SSH agent.
+選擇自訂 SSH 代理程式前，請先輸入通訊端的絕對路徑。
+
+Experiments
+實驗功能
+
+Font styles
+字型樣式
+
+Generate
+產生
+
+Import Settings…
+匯入設定…
+
+Interface
+介面
+
+Keep the outer width fixed when the sidebar opens or closes.
+開啟或關閉側邊欄時，保持視窗寬度不變。
+
+Load Theme
+載入佈景主題
+
+My Changes
+我的變更
+
+Next Problem
+下一個問題
+
+Olo Rex Client Command Palette
+Olo Rex Client 指令面板
+
+Padding
+內距
+
+Palettes
+調色盤
+
+Panes
+窗格
+
+Panes and Layers
+窗格和圖層
+
+Remote hosts
+遠端主機
+
+Reset All Shortcuts
+重置所有快速鍵
+
+Running Server…
+執行中的伺服器…
+
+SSH
+SSH
+
+SSH Agent…
+SSH 代理程式…
+
+Save Theme
+儲存佈景主題
+
+Save Theme…
+儲存佈景主題…
+
+Search sessions, panes and active programs in one list.
+在同一份列表中搜尋工作階段、窗格和執行中的程式。
+
+Selection
+選取範圍
+
+Server Commands
+伺服器指令
+
+Sessions and Tabs
+工作階段和分頁
+
+Shortcuts…
+快速鍵…
+
+Tailscale Status…
+Tailscale 狀態…
+
+Typography
+排版
+
+Use -2 to 24 points or pixels, or -50% to 100%.
+請輸入 -2 到 24 之間的點數或像素數，或 -50% 到 100% 之間的百分比。
+
+Use xterm
+使用 xterm
+
+With Shortcuts
+有快速鍵
+
+Without Shortcuts
+無快速鍵
+
+above
+上方
+
+accent
+強調色
+
+active panes
+使用中窗格
+
+active tabs
+使用中分頁
+
+always
+一律
+
+always show
+一律顯示
+
+ask
+詢問
+
+attention
+需要注意
+
+auto
+自動
+
+automatic
+自動
+
+bar
+直線
+
+blaze
+火焰
+
+blaze no trail
+火焰（無尾跡）
+
+blaze tapered
+火焰（漸細）
+
+block
+方塊
+
+blue
+藍色
+
+bold only
+僅粗體
+
+both
+兩者都用
+
+bottom
+底部
+
+bottom center
+底部置中
+
+bottom left
+左下角
+
+bottom right
+右下角
+
+bright
+明亮
+
+cell background
+儲存格背景色
+
+cell foreground
+儲存格前景色
+
+classic
+經典
+
+close session
+關閉工作階段
+
+comet
+彗星
+
+comfortable
+寬鬆
+
+composes characters
+組合字元
+
+custom
+自訂
+
+cyan
+青色
+
+dark
+深色
+
+dark themes
+深色佈景主題
+
+dock and menu bar
+應用程式列表和系統匣
+
+dock only
+僅應用程式列表
+
+error
+錯誤
+
+fade
+淡入淡出
+
+fast
+快
+
+frozen
+冰霜
+
+glass
+玻璃
+
+gradient
+漸層
+
+green
+綠色
+
+hidden
+隱藏
+
+italic only
+僅斜體
+
+keep session
+保留工作階段
+
+left
+左側
+
+left sends alt
+左 Alt 鍵送出 Alt
+
+light
+淺色
+
+light themes
+淺色佈景主題
+
+loading
+正在載入
+
+magenta
+品紅
+
+menu bar only
+僅系統匣
+
+move
+移動
+
+natural
+自然
+
+neither
+兩者都不用
+
+normal
+正常
+
+on hover
+游標停留時顯示
+
+option swipe
+按住 Alt 滑動
+
+rainbow
+彩虹
+
+ready
+已就緒
+
+red
+紅色
+
+right
+右側
+
+right sends alt
+右 Alt 鍵送出 Alt
+
+sends alt
+送出 Alt
+
+shell
+貝殼
+
+slow
+慢
+
+snappy
+俐落
+
+spook
+幽靈
+
+success
+成功
+
+sweep
+掃光
+
+swipe
+滑動
+
+system
+系統
+
+tap
+輕點
+
+text
+文字
+
+theme
+佈景主題
+
+theme accent
+佈景主題強調色
+
+top
+頂端
+
+top center
+頂端置中
+
+top left
+左上角
+
+top right
+右上角
+
+twilight
+暮光
+
+vibe
+聲波
+
+warning
+警告
+
+warp
+扭曲
+
+yellow
+黃色

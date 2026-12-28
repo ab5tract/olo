@@ -39927,3 +39927,420 @@ Weitere Datenströme · {}
 
 “{}” and “{}” connect to the same Rex server.
 „{}“ und „{}“ verbinden sich mit demselben Rex-Server.
+
+10 Minutes Idle…
+10 Minuten Leerlauf …
+
+15 Minutes…
+15 Minuten …
+
+Activity Window
+Aktivitätsfenster
+
+Add Shortcut
+Kürzel hinzufügen
+
+All Commands
+Alle Befehle
+
+Appearance…
+Erscheinungsbild …
+
+Append Key
+Taste anhängen
+
+Category
+Kategorie
+
+Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.
+Wählen Sie ein Ghostty- oder iTerm2-Thema. Rex erkennt am Hintergrund, ob die Palette hell oder dunkel ist.
+
+Choose a custom blink rate to use this interval.
+Wählen Sie für dieses Intervall die eigene Blinkrate.
+
+Command Palette…
+Befehlspalette …
+
+Copy Configuration Path
+Konfigurationspfad kopieren
+
+Copy Shortcuts as Lua
+Tastenkürzel als Lua kopieren
+
+Cursor
+Cursor
+
+Delete Theme
+Thema löschen
+
+Delete Theme…
+Thema löschen …
+
+Developer
+Entwicklung
+
+Device Access…
+Gerätezugriff …
+
+Displays that lack P3 use sRGB.
+Bildschirme ohne P3 verwenden sRGB.
+
+Edit Shortcut…
+Kürzel bearbeiten …
+
+Enter an absolute socket path before choosing a custom SSH agent.
+Geben Sie zuerst den absoluten Socket-Pfad des SSH-Agenten ein.
+
+Experiments
+Experimente
+
+Font styles
+Schriftschnitte
+
+Generate
+Erzeugen
+
+Import Settings…
+Einstellungen importieren …
+
+Interface
+Oberfläche
+
+Keep the outer width fixed when the sidebar opens or closes.
+Die Fensterbreite bleibt beim Ein- und Ausblenden der Seitenleiste gleich.
+
+Load Theme
+Thema laden
+
+My Changes
+Meine Änderungen
+
+Next Problem
+Nächstes Problem
+
+Olo Rex Client Command Palette
+Befehlspalette für Olo Rex Client
+
+Padding
+Innenabstand
+
+Palettes
+Paletten
+
+Panes
+Bereiche
+
+Panes and Layers
+Bereiche und Ebenen
+
+Remote hosts
+Remote-Hosts
+
+Reset All Shortcuts
+Alle Kürzel zurücksetzen
+
+Running Server…
+Laufender Server …
+
+SSH
+SSH
+
+SSH Agent…
+SSH-Agent …
+
+Save Theme
+Thema sichern
+
+Save Theme…
+Thema sichern …
+
+Search sessions, panes and active programs in one list.
+Sitzungen, Bereiche und laufende Programme gemeinsam durchsuchen.
+
+Selection
+Auswahl
+
+Server Commands
+Serverbefehle
+
+Sessions and Tabs
+Sitzungen und Tabs
+
+Shortcuts…
+Tastenkürzel …
+
+Tailscale Status…
+Tailscale-Status …
+
+Typography
+Typografie
+
+Use -2 to 24 points or pixels, or -50% to 100%.
+Geben Sie −2 bis 24 Punkte oder Pixel oder −50 % bis 100 % ein.
+
+Use xterm
+xterm verwenden
+
+With Shortcuts
+Mit Tastenkürzel
+
+Without Shortcuts
+Ohne Tastenkürzel
+
+above
+Oben
+
+accent
+Akzentfarbe
+
+active panes
+Aktive Bereiche
+
+active tabs
+Aktive Tabs
+
+always
+Immer
+
+always show
+Immer anzeigen
+
+ask
+Nachfragen
+
+attention
+Achtung
+
+auto
+Automatisch
+
+automatic
+Automatisch
+
+bar
+Strich
+
+blaze
+Flamme
+
+blaze no trail
+Flamme ohne Spur
+
+blaze tapered
+Schmale Flamme
+
+block
+Block
+
+blue
+Blau
+
+bold only
+Nur fett
+
+both
+Beide
+
+bottom
+Unten
+
+bottom center
+Unten mittig
+
+bottom left
+Unten links
+
+bottom right
+Unten rechts
+
+bright
+Leuchtend
+
+cell background
+Zellhintergrund
+
+cell foreground
+Zelltext
+
+classic
+Klassisch
+
+close session
+Sitzung schließen
+
+comet
+Komet
+
+comfortable
+Großzügig
+
+composes characters
+Zeichen kombinieren
+
+custom
+Benutzerdefiniert
+
+cyan
+Cyan
+
+dark
+Dunkel
+
+dark themes
+Dunkle Themen
+
+dock and menu bar
+App-Liste und Infobereich
+
+dock only
+Nur App-Liste
+
+error
+Fehler
+
+fade
+Überblenden
+
+fast
+Schnell
+
+frozen
+Eis
+
+glass
+Glas
+
+gradient
+Farbverlauf
+
+green
+Grün
+
+hidden
+Ausgeblendet
+
+italic only
+Nur kursiv
+
+keep session
+Sitzung behalten
+
+left
+Links
+
+left sends alt
+Linke Alt-Taste sendet Alt
+
+light
+Hell
+
+light themes
+Helle Themen
+
+loading
+Laden
+
+magenta
+Magenta
+
+menu bar only
+Nur Infobereich
+
+move
+Verschieben
+
+natural
+Natürlich
+
+neither
+Keine
+
+normal
+Normal
+
+on hover
+Beim Zeigen mit der Maus
+
+option swipe
+Mit Alt wischen
+
+rainbow
+Regenbogen
+
+ready
+Bereit
+
+red
+Rot
+
+right
+Rechts
+
+right sends alt
+Rechte Alt-Taste sendet Alt
+
+sends alt
+Alt senden
+
+shell
+Shell
+
+slow
+Langsam
+
+snappy
+Zügig
+
+spook
+Gespenst
+
+success
+Erfolg
+
+sweep
+Welle
+
+swipe
+Wischen
+
+system
+System
+
+tap
+Tippen
+
+text
+Text
+
+theme
+Thema
+
+theme accent
+Akzentfarbe des Themas
+
+top
+Oben
+
+top center
+Oben mittig
+
+top left
+Oben links
+
+top right
+Oben rechts
+
+twilight
+Dämmerung
+
+vibe
+Stimmung
+
+warning
+Warnung
+
+warp
+Wirbel
+
+yellow
+Gelb

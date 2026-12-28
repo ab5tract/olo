@@ -39928,3 +39928,420 @@ Your workspace is ready
 
 “{}” and “{}” connect to the same Rex server.
 “{}” और “{}” एक ही Rex सर्वर से जुड़ते हैं।
+
+10 Minutes Idle…
+10 मिनट निष्क्रिय रहने पर…
+
+15 Minutes…
+15 मिनट…
+
+Activity Window
+गतिविधि विंडो
+
+Add Shortcut
+शॉर्टकट जोड़ें
+
+All Commands
+सभी कमांड
+
+Appearance…
+दिखावट…
+
+Append Key
+अंत में कुंजी जोड़ें
+
+Category
+श्रेणी
+
+Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.
+Ghostty या iTerm2 की थीम चुनें। Rex उसकी पृष्ठभूमि के हिसाब से हल्के या गहरे रंगों का पैलेट चुनता है।
+
+Choose a custom blink rate to use this interval.
+यह अंतराल इस्तेमाल करने के लिए कर्सर के झपकने की गति में “कस्टम” चुनें।
+
+Command Palette…
+कमांड पैलेट…
+
+Copy Configuration Path
+कॉन्फ़िगरेशन फ़ाइल का पथ कॉपी करें
+
+Copy Shortcuts as Lua
+शॉर्टकट Lua कोड के रूप में कॉपी करें
+
+Cursor
+कर्सर
+
+Delete Theme
+थीम हटाएँ
+
+Delete Theme…
+थीम हटाएँ…
+
+Developer
+डेवलपर
+
+Device Access…
+डिवाइस की अनुमतियाँ…
+
+Displays that lack P3 use sRGB.
+जिन डिस्प्ले पर P3 उपलब्ध नहीं है, वे sRGB इस्तेमाल करते हैं।
+
+Edit Shortcut…
+शॉर्टकट बदलें…
+
+Enter an absolute socket path before choosing a custom SSH agent.
+कस्टम SSH एजेंट चुनने से पहले सॉकेट का पूरा पथ दर्ज करें।
+
+Experiments
+प्रयोग
+
+Font styles
+फ़ॉन्ट की शैलियाँ
+
+Generate
+बनाएँ
+
+Import Settings…
+सेटिंग आयात करें…
+
+Interface
+इंटरफ़ेस
+
+Keep the outer width fixed when the sidebar opens or closes.
+साइडबार खोलने या बंद करने पर विंडो की कुल चौड़ाई बनाए रखें।
+
+Load Theme
+थीम लोड करें
+
+My Changes
+मेरे बदलाव
+
+Next Problem
+अगली समस्या
+
+Olo Rex Client Command Palette
+Olo Rex Client का कमांड पैलेट
+
+Padding
+किनारों की खाली जगह
+
+Palettes
+पैलेट
+
+Panes
+पैनल
+
+Panes and Layers
+पैनल और परतें
+
+Remote hosts
+दूरस्थ होस्ट
+
+Reset All Shortcuts
+सभी शॉर्टकट रीसेट करें
+
+Running Server…
+चल रहा सर्वर…
+
+SSH
+SSH
+
+SSH Agent…
+SSH एजेंट…
+
+Save Theme
+थीम सहेजें
+
+Save Theme…
+थीम सहेजें…
+
+Search sessions, panes and active programs in one list.
+सत्र, पैनल और चल रहे प्रोग्राम एक ही सूची में खोजें।
+
+Selection
+चयन
+
+Server Commands
+सर्वर की कमांड
+
+Sessions and Tabs
+सत्र और टैब
+
+Shortcuts…
+शॉर्टकट…
+
+Tailscale Status…
+Tailscale की स्थिति…
+
+Typography
+टाइपोग्राफ़ी
+
+Use -2 to 24 points or pixels, or -50% to 100%.
+-2 से 24 पॉइंट या पिक्सेल, या -50% से 100% तक का मान दें।
+
+Use xterm
+xterm इस्तेमाल करें
+
+With Shortcuts
+शॉर्टकट वाली कमांड
+
+Without Shortcuts
+बिना शॉर्टकट की कमांड
+
+above
+ऊपर
+
+accent
+प्रमुख रंग
+
+active panes
+सक्रिय पैनल
+
+active tabs
+सक्रिय टैब
+
+always
+हमेशा
+
+always show
+हमेशा दिखाएँ
+
+ask
+पूछें
+
+attention
+ध्यान दें
+
+auto
+स्वतः
+
+automatic
+स्वचालित
+
+bar
+खड़ी रेखा
+
+blaze
+लौ
+
+blaze no trail
+बिना लकीर की लौ
+
+blaze tapered
+पतली होती लौ
+
+block
+ब्लॉक
+
+blue
+नीला
+
+bold only
+सिर्फ़ बोल्ड
+
+both
+दोनों
+
+bottom
+नीचे
+
+bottom center
+नीचे बीच में
+
+bottom left
+नीचे बाएँ
+
+bottom right
+नीचे दाएँ
+
+bright
+उजाला
+
+cell background
+सेल की पृष्ठभूमि
+
+cell foreground
+सेल का टेक्स्ट
+
+classic
+क्लासिक
+
+close session
+सत्र बंद करें
+
+comet
+धूमकेतु
+
+comfortable
+ज़्यादा जगह
+
+composes characters
+अक्षर मिलाएँ
+
+custom
+कस्टम
+
+cyan
+फ़िरोज़ी
+
+dark
+गहरा
+
+dark themes
+गहरे रंगों की थीम
+
+dock and menu bar
+ऐप सूची और ट्रे
+
+dock only
+सिर्फ़ ऐप सूची
+
+error
+गड़बड़ी
+
+fade
+फीका पड़ना
+
+fast
+तेज़
+
+frozen
+बर्फ़
+
+glass
+काँच
+
+gradient
+ग्रेडिएंट
+
+green
+हरा
+
+hidden
+छिपा हुआ
+
+italic only
+सिर्फ़ इटैलिक
+
+keep session
+सत्र खुला रखें
+
+left
+बाएँ
+
+left sends alt
+बाईं Alt कुंजी से Alt भेजें
+
+light
+हल्का
+
+light themes
+हल्के रंगों की थीम
+
+loading
+लोड हो रहा है
+
+magenta
+मैजेंटा
+
+menu bar only
+सिर्फ़ ट्रे
+
+move
+खिसकना
+
+natural
+स्वाभाविक
+
+neither
+दोनों में से कोई नहीं
+
+normal
+सामान्य
+
+on hover
+पॉइंटर ले जाने पर
+
+option swipe
+Alt दबाकर स्वाइप करें
+
+rainbow
+इंद्रधनुष
+
+ready
+तैयार
+
+red
+लाल
+
+right
+दाएँ
+
+right sends alt
+दाईं Alt कुंजी से Alt भेजें
+
+sends alt
+Alt भेजें
+
+shell
+सीपी
+
+slow
+धीमा
+
+snappy
+फुर्तीला
+
+spook
+भूत
+
+success
+सफलता
+
+sweep
+लहर
+
+swipe
+स्वाइप
+
+system
+सिस्टम
+
+tap
+टैप
+
+text
+टेक्स्ट
+
+theme
+थीम
+
+theme accent
+थीम का प्रमुख रंग
+
+top
+ऊपर
+
+top center
+ऊपर बीच में
+
+top left
+ऊपर बाएँ
+
+top right
+ऊपर दाएँ
+
+twilight
+साँझ
+
+vibe
+ध्वनि तरंग
+
+warning
+चेतावनी
+
+warp
+घुमाव
+
+yellow
+पीला

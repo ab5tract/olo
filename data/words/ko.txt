@@ -39561,3 +39561,420 @@ Your workspace is ready
 
 “{}” and “{}” connect to the same Rex server.
 “{}” 및 “{}” 모두 같은 Rex 서버에 연결됩니다.
+
+10 Minutes Idle…
+연결 없이 10분…
+
+15 Minutes…
+15분…
+
+Activity Window
+활동 창
+
+Add Shortcut
+단축키 추가
+
+All Commands
+모든 명령
+
+Appearance…
+모양…
+
+Append Key
+끝에 키 추가
+
+Category
+분류
+
+Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.
+Ghostty 또는 iTerm2 테마를 선택하세요. Rex가 배경색에 따라 밝은 팔레트나 어두운 팔레트를 선택합니다.
+
+Choose a custom blink rate to use this interval.
+이 간격을 사용하려면 깜박임 속도에서 ‘사용자 지정’을 선택하세요.
+
+Command Palette…
+명령 팔레트…
+
+Copy Configuration Path
+설정 파일 경로 복사
+
+Copy Shortcuts as Lua
+단축키를 Lua 코드로 복사
+
+Cursor
+커서
+
+Delete Theme
+테마 삭제
+
+Delete Theme…
+테마 삭제…
+
+Developer
+개발자
+
+Device Access…
+기기 접근 권한…
+
+Displays that lack P3 use sRGB.
+P3를 지원하지 않는 디스플레이에서는 sRGB를 사용합니다.
+
+Edit Shortcut…
+단축키 편집…
+
+Enter an absolute socket path before choosing a custom SSH agent.
+사용자 지정 SSH 에이전트를 선택하기 전에 소켓의 절대 경로를 입력하세요.
+
+Experiments
+실험 기능
+
+Font styles
+글꼴 스타일
+
+Generate
+생성
+
+Import Settings…
+설정 가져오기…
+
+Interface
+인터페이스
+
+Keep the outer width fixed when the sidebar opens or closes.
+사이드바를 열거나 닫아도 창 너비를 유지합니다.
+
+Load Theme
+테마 불러오기
+
+My Changes
+내가 변경한 항목
+
+Next Problem
+다음 문제
+
+Olo Rex Client Command Palette
+Olo Rex Client 명령 팔레트
+
+Padding
+여백
+
+Palettes
+팔레트
+
+Panes
+패널
+
+Panes and Layers
+패널 및 레이어
+
+Remote hosts
+원격 호스트
+
+Reset All Shortcuts
+모든 단축키 초기화
+
+Running Server…
+실행 중인 서버…
+
+SSH
+SSH
+
+SSH Agent…
+SSH 에이전트…
+
+Save Theme
+테마 저장
+
+Save Theme…
+테마 저장…
+
+Search sessions, panes and active programs in one list.
+한 목록에서 세션, 패널, 실행 중인 프로그램을 검색합니다.
+
+Selection
+선택 영역
+
+Server Commands
+서버 명령
+
+Sessions and Tabs
+세션 및 탭
+
+Shortcuts…
+단축키…
+
+Tailscale Status…
+Tailscale 상태…
+
+Typography
+타이포그래피
+
+Use -2 to 24 points or pixels, or -50% to 100%.
+포인트나 픽셀은 -2부터 24까지, 백분율은 -50%부터 100%까지 입력하세요.
+
+Use xterm
+xterm 사용
+
+With Shortcuts
+단축키 있음
+
+Without Shortcuts
+단축키 없음
+
+above
+위
+
+accent
+강조색
+
+active panes
+활성 패널
+
+active tabs
+활성 탭
+
+always
+항상
+
+always show
+항상 표시
+
+ask
+묻기
+
+attention
+주의
+
+auto
+자동
+
+automatic
+자동
+
+bar
+세로 막대
+
+blaze
+불꽃
+
+blaze no trail
+불꽃(잔상 없음)
+
+blaze tapered
+끝이 가는 불꽃
+
+block
+블록
+
+blue
+파랑
+
+bold only
+굵게만
+
+both
+둘 다
+
+bottom
+아래
+
+bottom center
+아래 가운데
+
+bottom left
+왼쪽 아래
+
+bottom right
+오른쪽 아래
+
+bright
+밝게
+
+cell background
+셀 배경색
+
+cell foreground
+셀 글자색
+
+classic
+클래식
+
+close session
+세션 닫기
+
+comet
+혜성
+
+comfortable
+넓게
+
+composes characters
+문자 조합
+
+custom
+사용자 지정
+
+cyan
+청록색
+
+dark
+어둡게
+
+dark themes
+어두운 테마
+
+dock and menu bar
+앱 목록 및 트레이
+
+dock only
+앱 목록만
+
+error
+오류
+
+fade
+페이드
+
+fast
+빠르게
+
+frozen
+얼음
+
+glass
+유리
+
+gradient
+그라데이션
+
+green
+초록색
+
+hidden
+숨김
+
+italic only
+기울임꼴만
+
+keep session
+세션 유지
+
+left
+왼쪽
+
+left sends alt
+왼쪽 Alt 키로 Alt 전송
+
+light
+밝게
+
+light themes
+밝은 테마
+
+loading
+불러오는 중
+
+magenta
+자홍색
+
+menu bar only
+트레이만
+
+move
+이동
+
+natural
+자연스럽게
+
+neither
+둘 다 사용 안 함
+
+normal
+보통
+
+on hover
+포인터를 올리면 표시
+
+option swipe
+Alt 키를 누르고 쓸어넘기기
+
+rainbow
+무지개
+
+ready
+준비됨
+
+red
+빨강
+
+right
+오른쪽
+
+right sends alt
+오른쪽 Alt 키로 Alt 전송
+
+sends alt
+Alt 전송
+
+shell
+셸
+
+slow
+느리게
+
+snappy
+경쾌하게
+
+spook
+유령
+
+success
+성공
+
+sweep
+물결
+
+swipe
+쓸어넘기기
+
+system
+시스템
+
+tap
+탭
+
+text
+텍스트
+
+theme
+테마
+
+theme accent
+테마 강조색
+
+top
+위
+
+top center
+위 가운데
+
+top left
+왼쪽 위
+
+top right
+오른쪽 위
+
+twilight
+황혼
+
+vibe
+분위기
+
+warning
+경고
+
+warp
+워프
+
+yellow
+노랑

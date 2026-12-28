@@ -39931,3 +39931,420 @@ Votre espace de travail est prêt
 
 “{}” and “{}” connect to the same Rex server.
 « {} » et « {} » se connectent au même serveur Rex.
+
+10 Minutes Idle…
+10 min sans connexion…
+
+15 Minutes…
+15 minutes…
+
+Activity Window
+Fenêtre d’activité
+
+Add Shortcut
+Ajouter un raccourci
+
+All Commands
+Toutes les commandes
+
+Appearance…
+Apparence…
+
+Append Key
+Ajouter une touche à la fin
+
+Category
+Catégorie
+
+Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.
+Choisissez un thème Ghostty ou iTerm2. Rex utilise la couleur de fond pour choisir entre la palette claire et la palette sombre.
+
+Choose a custom blink rate to use this interval.
+Pour utiliser cet intervalle, choisissez une fréquence de clignotement personnalisée.
+
+Command Palette…
+Palette de commandes…
+
+Copy Configuration Path
+Copier le chemin de la configuration
+
+Copy Shortcuts as Lua
+Copier les raccourcis en Lua
+
+Cursor
+Curseur
+
+Delete Theme
+Supprimer le thème
+
+Delete Theme…
+Supprimer le thème…
+
+Developer
+Développement
+
+Device Access…
+Accès à l’appareil…
+
+Displays that lack P3 use sRGB.
+Les écrans qui ne prennent pas en charge P3 utilisent sRGB.
+
+Edit Shortcut…
+Modifier le raccourci…
+
+Enter an absolute socket path before choosing a custom SSH agent.
+Saisissez le chemin absolu du socket avant de choisir un agent SSH personnalisé.
+
+Experiments
+Expériences
+
+Font styles
+Styles de police
+
+Generate
+Générer
+
+Import Settings…
+Importer les réglages…
+
+Interface
+Interface
+
+Keep the outer width fixed when the sidebar opens or closes.
+Conserver la largeur de la fenêtre à l’ouverture ou à la fermeture de la barre latérale.
+
+Load Theme
+Charger le thème
+
+My Changes
+Mes modifications
+
+Next Problem
+Problème suivant
+
+Olo Rex Client Command Palette
+Palette de commandes d’Olo Rex Client
+
+Padding
+Marge intérieure
+
+Palettes
+Palettes
+
+Panes
+Volets
+
+Panes and Layers
+Volets et couches
+
+Remote hosts
+Hôtes distants
+
+Reset All Shortcuts
+Réinitialiser tous les raccourcis
+
+Running Server…
+Serveur en cours d’exécution…
+
+SSH
+SSH
+
+SSH Agent…
+Agent SSH…
+
+Save Theme
+Enregistrer le thème
+
+Save Theme…
+Enregistrer le thème…
+
+Search sessions, panes and active programs in one list.
+Rechercher les sessions, les volets et les programmes en cours dans une seule liste.
+
+Selection
+Sélection
+
+Server Commands
+Commandes du serveur
+
+Sessions and Tabs
+Sessions et onglets
+
+Shortcuts…
+Raccourcis…
+
+Tailscale Status…
+État de Tailscale…
+
+Typography
+Typographie
+
+Use -2 to 24 points or pixels, or -50% to 100%.
+Utilisez une valeur de -2 à 24 points ou pixels, ou de -50 % à 100 %.
+
+Use xterm
+Utiliser xterm
+
+With Shortcuts
+Avec raccourci
+
+Without Shortcuts
+Sans raccourci
+
+above
+En haut
+
+accent
+Couleur d’accent
+
+active panes
+Volets actifs
+
+active tabs
+Onglets actifs
+
+always
+Toujours
+
+always show
+Toujours afficher
+
+ask
+Demander
+
+attention
+Attention
+
+auto
+Auto
+
+automatic
+Automatique
+
+bar
+Barre
+
+blaze
+Flamme
+
+blaze no trail
+Flamme sans traînée
+
+blaze tapered
+Flamme effilée
+
+block
+Bloc
+
+blue
+Bleu
+
+bold only
+Gras uniquement
+
+both
+Les deux
+
+bottom
+Bas
+
+bottom center
+En bas au centre
+
+bottom left
+En bas à gauche
+
+bottom right
+En bas à droite
+
+bright
+Lumineux
+
+cell background
+Arrière-plan de la cellule
+
+cell foreground
+Texte de la cellule
+
+classic
+Classique
+
+close session
+Fermer la session
+
+comet
+Comète
+
+comfortable
+Aéré
+
+composes characters
+Composer des caractères
+
+custom
+Personnalisé
+
+cyan
+Cyan
+
+dark
+Sombre
+
+dark themes
+Thèmes sombres
+
+dock and menu bar
+Liste des applications et zone d’état
+
+dock only
+Liste des applications uniquement
+
+error
+Erreur
+
+fade
+Fondu
+
+fast
+Rapide
+
+frozen
+Givre
+
+glass
+Verre
+
+gradient
+Dégradé
+
+green
+Vert
+
+hidden
+Masqué
+
+italic only
+Italique uniquement
+
+keep session
+Conserver la session
+
+left
+Gauche
+
+left sends alt
+La touche Alt gauche envoie Alt
+
+light
+Clair
+
+light themes
+Thèmes clairs
+
+loading
+Chargement
+
+magenta
+Magenta
+
+menu bar only
+Zone d’état uniquement
+
+move
+Déplacement
+
+natural
+Naturelle
+
+neither
+Aucun des deux
+
+normal
+Normal
+
+on hover
+Au survol
+
+option swipe
+Balayer avec Alt
+
+rainbow
+Arc-en-ciel
+
+ready
+Prêt
+
+red
+Rouge
+
+right
+Droite
+
+right sends alt
+La touche Alt droite envoie Alt
+
+sends alt
+Envoyer Alt
+
+shell
+Shell
+
+slow
+Lent
+
+snappy
+Vive
+
+spook
+Fantôme
+
+success
+Réussite
+
+sweep
+Balayage
+
+swipe
+Balayer
+
+system
+Système
+
+tap
+Toucher
+
+text
+Texte
+
+theme
+Thème
+
+theme accent
+Couleur d’accent du thème
+
+top
+Haut
+
+top center
+En haut au centre
+
+top left
+En haut à gauche
+
+top right
+En haut à droite
+
+twilight
+Crépuscule
+
+vibe
+Ambiance
+
+warning
+Avertissement
+
+warp
+Distorsion
+
+yellow
+Jaune

@@ -39927,3 +39927,420 @@ Meer gegevensstromen · {}
 
 “{}” and “{}” connect to the same Rex server.
 ‘{}’ en ‘{}’ maken verbinding met dezelfde Rex-server.
+
+10 Minutes Idle…
+10 min zonder verbinding…
+
+15 Minutes…
+15 minuten…
+
+Activity Window
+Activiteitenvenster
+
+Add Shortcut
+Sneltoets toevoegen
+
+All Commands
+Alle opdrachten
+
+Appearance…
+Uiterlijk…
+
+Append Key
+Toets achteraan toevoegen
+
+Category
+Categorie
+
+Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.
+Kies een thema van Ghostty of iTerm2. Rex kiest op basis van de achtergrondkleur het lichte of donkere palet.
+
+Choose a custom blink rate to use this interval.
+Kies een aangepaste knippersnelheid om dit interval te gebruiken.
+
+Command Palette…
+Opdrachtenpalet…
+
+Copy Configuration Path
+Pad naar configuratie kopiëren
+
+Copy Shortcuts as Lua
+Sneltoetsen als Lua-code kopiëren
+
+Cursor
+Cursor
+
+Delete Theme
+Thema verwijderen
+
+Delete Theme…
+Thema verwijderen…
+
+Developer
+Ontwikkeling
+
+Device Access…
+Toegang tot het apparaat…
+
+Displays that lack P3 use sRGB.
+Schermen zonder P3 gebruiken sRGB.
+
+Edit Shortcut…
+Sneltoets bewerken…
+
+Enter an absolute socket path before choosing a custom SSH agent.
+Voer het absolute pad naar de socket in voordat u een aangepaste SSH-agent kiest.
+
+Experiments
+Experimenten
+
+Font styles
+Lettertypestijlen
+
+Generate
+Genereren
+
+Import Settings…
+Instellingen importeren…
+
+Interface
+Interface
+
+Keep the outer width fixed when the sidebar opens or closes.
+Houd de vensterbreedte gelijk bij het openen en sluiten van de zijbalk.
+
+Load Theme
+Thema laden
+
+My Changes
+Mijn wijzigingen
+
+Next Problem
+Volgend probleem
+
+Olo Rex Client Command Palette
+Opdrachtenpalet van Olo Rex Client
+
+Padding
+Binnenmarge
+
+Palettes
+Paletten
+
+Panes
+Panelen
+
+Panes and Layers
+Panelen en lagen
+
+Remote hosts
+Externe hosts
+
+Reset All Shortcuts
+Alle sneltoetsen herstellen
+
+Running Server…
+Actieve server…
+
+SSH
+SSH
+
+SSH Agent…
+SSH-agent…
+
+Save Theme
+Thema opslaan
+
+Save Theme…
+Thema opslaan…
+
+Search sessions, panes and active programs in one list.
+Zoek in één lijst naar sessies, panelen en actieve programma’s.
+
+Selection
+Selectie
+
+Server Commands
+Serveropdrachten
+
+Sessions and Tabs
+Sessies en tabbladen
+
+Shortcuts…
+Sneltoetsen…
+
+Tailscale Status…
+Tailscale-status…
+
+Typography
+Typografie
+
+Use -2 to 24 points or pixels, or -50% to 100%.
+Gebruik -2 tot 24 punten of pixels, of -50% tot 100%.
+
+Use xterm
+xterm gebruiken
+
+With Shortcuts
+Met sneltoets
+
+Without Shortcuts
+Zonder sneltoets
+
+above
+Boven
+
+accent
+Accentkleur
+
+active panes
+Actieve panelen
+
+active tabs
+Actieve tabbladen
+
+always
+Altijd
+
+always show
+Altijd tonen
+
+ask
+Vragen
+
+attention
+Aandacht
+
+auto
+Automatisch
+
+automatic
+Automatisch
+
+bar
+Streep
+
+blaze
+Vlam
+
+blaze no trail
+Vlam zonder spoor
+
+blaze tapered
+Spits toelopende vlam
+
+block
+Blok
+
+blue
+Blauw
+
+bold only
+Alleen vet
+
+both
+Beide
+
+bottom
+Onder
+
+bottom center
+Middenonder
+
+bottom left
+Linksonder
+
+bottom right
+Rechtsonder
+
+bright
+Helder
+
+cell background
+Celachtergrond
+
+cell foreground
+Celtekst
+
+classic
+Klassiek
+
+close session
+Sessie sluiten
+
+comet
+Komeet
+
+comfortable
+Ruim
+
+composes characters
+Tekens samenstellen
+
+custom
+Aangepast
+
+cyan
+Cyaan
+
+dark
+Donker
+
+dark themes
+Donkere thema’s
+
+dock and menu bar
+Applijst en systeemvak
+
+dock only
+Alleen applijst
+
+error
+Fout
+
+fade
+Vervagen
+
+fast
+Snel
+
+frozen
+IJs
+
+glass
+Glas
+
+gradient
+Kleurverloop
+
+green
+Groen
+
+hidden
+Verborgen
+
+italic only
+Alleen cursief
+
+keep session
+Sessie behouden
+
+left
+Links
+
+left sends alt
+Linker Alt-toets stuurt Alt
+
+light
+Licht
+
+light themes
+Lichte thema’s
+
+loading
+Laden
+
+magenta
+Magenta
+
+menu bar only
+Alleen systeemvak
+
+move
+Bewegen
+
+natural
+Natuurlijk
+
+neither
+Geen van beide
+
+normal
+Normaal
+
+on hover
+Bij aanwijzen
+
+option swipe
+Vegen met Alt
+
+rainbow
+Regenboog
+
+ready
+Gereed
+
+red
+Rood
+
+right
+Rechts
+
+right sends alt
+Rechter Alt-toets stuurt Alt
+
+sends alt
+Alt sturen
+
+shell
+Shell
+
+slow
+Langzaam
+
+snappy
+Vlot
+
+spook
+Spook
+
+success
+Geslaagd
+
+sweep
+Golf
+
+swipe
+Vegen
+
+system
+Systeem
+
+tap
+Tik
+
+text
+Tekst
+
+theme
+Thema
+
+theme accent
+Accentkleur van het thema
+
+top
+Boven
+
+top center
+Middenboven
+
+top left
+Linksboven
+
+top right
+Rechtsboven
+
+twilight
+Schemering
+
+vibe
+Sfeer
+
+warning
+Waarschuwing
+
+warp
+Vervorming
+
+yellow
+Geel

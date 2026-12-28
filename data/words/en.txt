@@ -13186,3 +13186,142 @@ Unknown SSH Host Key
 Your workspace is ready
 {} more streams
 “{}” and “{}” connect to the same Rex server.
+10 Minutes Idle…
+15 Minutes…
+Activity Window
+Add Shortcut
+All Commands
+Appearance…
+Append Key
+Category
+Choose a Ghostty or iTerm2 theme. Rex uses its background to pick the light or dark palette.
+Choose a custom blink rate to use this interval.
+Command Palette…
+Copy Configuration Path
+Copy Shortcuts as Lua
+Cursor
+Delete Theme
+Delete Theme…
+Developer
+Device Access…
+Displays that lack P3 use sRGB.
+Edit Shortcut…
+Enter an absolute socket path before choosing a custom SSH agent.
+Experiments
+Font styles
+Generate
+Import Settings…
+Interface
+Keep the outer width fixed when the sidebar opens or closes.
+Load Theme
+My Changes
+Next Problem
+Olo Rex Client Command Palette
+Padding
+Palettes
+Panes
+Panes and Layers
+Remote hosts
+Reset All Shortcuts
+Running Server…
+SSH
+SSH Agent…
+Save Theme
+Save Theme…
+Search sessions, panes and active programs in one list.
+Selection
+Server Commands
+Sessions and Tabs
+Shortcuts…
+Tailscale Status…
+Typography
+Use -2 to 24 points or pixels, or -50% to 100%.
+Use xterm
+With Shortcuts
+Without Shortcuts
+above
+accent
+active panes
+active tabs
+always
+always show
+ask
+attention
+auto
+automatic
+bar
+blaze
+blaze no trail
+blaze tapered
+block
+blue
+bold only
+both
+bottom
+bottom center
+bottom left
+bottom right
+bright
+cell background
+cell foreground
+classic
+close session
+comet
+comfortable
+composes characters
+custom
+cyan
+dark
+dark themes
+dock and menu bar
+dock only
+error
+fade
+fast
+frozen
+glass
+gradient
+green
+hidden
+italic only
+keep session
+left
+left sends alt
+light
+light themes
+loading
+magenta
+menu bar only
+move
+natural
+neither
+normal
+on hover
+option swipe
+rainbow
+ready
+red
+right
+right sends alt
+sends alt
+shell
+slow
+snappy
+spook
+success
+sweep
+swipe
+system
+tap
+text
+theme
+theme accent
+top
+top center
+top left
+top right
+twilight
+vibe
+warning
+warp
+yellow
