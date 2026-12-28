@@ -341,6 +341,16 @@ pub(super) struct Review {
 }
 
 impl Review {
+    /// About Olo follows the session's update source and shows the offer
+    /// even if a download starts while the panel is open.
+    pub(super) fn show_status(&self) -> ProviderRun {
+        let desktop = self.desktop.clone();
+        windows::blocking(move || {
+            desktop.preferences("about")?;
+            Ok(Value::Null)
+        })
+    }
+
     pub(super) fn cancel(&mut self) {
         self.wake = None;
     }

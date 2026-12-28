@@ -50,7 +50,7 @@ impl ProviderError {
 
 pub(crate) enum ProviderRun {
     Ready(Result<Value, ProviderError>),
-    Pending(Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>),
+    Pending(Pin<Box<dyn Future<Output = Result<Value, ProviderError>> + Send>>),
     // The display has the request. Its callback handles local feedback
     // only if the original terminal and selection are still visible.
     TerminalCopy(tokio::sync::oneshot::Receiver<bool>, automation::Permit),
@@ -74,7 +74,17 @@ impl ProviderRun {
     }
 
     pub(crate) fn pending(work: impl Future<Output = Result<Value, String>> + Send + 'static) -> Self {
-        Self::Pending(Box::pin(work))
+        Self::Pending(Box::pin(async move { work.await.map_err(ProviderError::failed) }))
+    }
+
+    // A server request can be declined before the provider starts.
+    // Only an error after approval is an execution failure.
+    pub(super) fn reviewed(approval: impl Future<Output = Result<(), String>> + Send + 'static, work: impl Future<Output = Result<(), String>> + Send + 'static) -> Self {
+        Self::Pending(Box::pin(async move {
+            approval.await.map_err(ProviderError::refused)?;
+            work.await.map_err(ProviderError::failed)?;
+            Ok(Value::Null)
+        }))
     }
 
     // The worker checks the permit again when the queued work can start.
@@ -92,7 +102,7 @@ impl ProviderRun {
     pub(crate) async fn finish(self) -> Result<Value, ProviderError> {
         match self {
             Self::Ready(result) => result,
-            Self::Pending(work) => work.await.map_err(ProviderError::failed),
+            Self::Pending(work) => work.await,
             Self::TerminalCopy(receipt, permit) => {
                 let accepted = receipt.await.map_err(|_| ProviderError::failed("The display did not confirm the copy."))?;
                 terminal_copy::result(accepted, &permit).map_err(ProviderError::failed)
@@ -222,7 +232,7 @@ impl RexWindow {
     }
 
     pub fn execute_action(&mut self, action: &str, args: Option<Value>, cx: &mut olo_kit::Cx<Self>) {
-        if let Some(result) = self.local_provider(action, args, cx) {
+        if let Some(result) = self.local_provider(action, args, true, cx) {
             result.local(self.id);
         } else {
             // Local menus also send commands containing a row or host ID.
@@ -233,10 +243,10 @@ impl RexWindow {
     /// An explicit command from the native client needs a provider result.
     /// Server requests go through request_action and its permission checks.
     pub(super) fn run_command(&mut self, action: &str, args: Option<Value>, cx: &mut olo_kit::Cx<Self>) -> ProviderRun {
-        self.local_provider(action, args, cx).unwrap_or_else(|| ProviderRun::unsupported("This command has no provider"))
+        self.local_provider(action, args, false, cx).unwrap_or_else(|| ProviderRun::unsupported("This command has no provider"))
     }
 
-    fn local_provider(&mut self, action: &str, args: Option<Value>, cx: &mut olo_kit::Cx<Self>) -> Option<ProviderRun> {
+    fn local_provider(&mut self, action: &str, args: Option<Value>, show_result: bool, cx: &mut olo_kit::Cx<Self>) -> Option<ProviderRun> {
         if keymap::action_spec(action).is_none() {
             let target = app().keymap.target(action);
             return match target {
@@ -248,6 +258,10 @@ impl RexWindow {
             Ok(command) => command,
             Err(reason) => return Some(ProviderRun::refused(reason)),
         };
+        // A menu, shortcut or palette has no caller to read the status reply.
+        if show_result && command.provider == "client.update.status" {
+            return Some(self.window_requests.review.show_status());
+        }
         let source = self.current_destination().and_then(|target| target.block());
         self.provider(&command, None, source.as_ref(), None, cx)
     }

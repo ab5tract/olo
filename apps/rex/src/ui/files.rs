@@ -109,13 +109,17 @@ impl RexWindow {
                         } else {
                             None
                         };
-                        ProviderRun::pending(async move {
-                            if let Some(prompt) = approval {
-                                prompt.confirm_link().await?;
-                            }
-                            request.open().await?;
-                            Ok(Value::Null)
-                        })
+                        match (origin, approval) {
+                            (Some(_), Some(prompt)) => ProviderRun::reviewed(prompt.confirm_link(), request.open()),
+                            // Local intents keep their prompt permit until approval.
+                            (_, approval) => ProviderRun::pending(async move {
+                                if let Some(prompt) = approval {
+                                    prompt.confirm_link().await?;
+                                }
+                                request.open().await?;
+                                Ok(Value::Null)
+                            }),
+                        }
                     }
                 }
             }
@@ -1163,6 +1167,25 @@ mod tests {
         drop(provider);
         assert!(noticed.try_recv().is_ok());
         assert!(send.is_closed());
+    }
+
+    #[tokio::test]
+    async fn declining_a_remote_link_differs_from_a_failed_launch() {
+        for choice in [None, Some(1), Some(0)] {
+            let (send, receive) = oneshot::channel();
+            send.send(choice).unwrap();
+            let prompt = Prompt { receive, permit: Permit::default(), dismiss: None };
+            let run = ProviderRun::reviewed(prompt.confirm_link(), async move {
+                assert_eq!(choice, Some(0), "opening requires approval");
+                Err("No viewer".to_owned())
+            });
+            let error = run.finish().await.unwrap_err();
+            if choice == Some(0) {
+                assert_eq!((error.code, error.message.as_str()), ("internal", "No viewer"));
+            } else {
+                assert_eq!((error.code, error.message.as_str()), ("refused", "Opening the link was cancelled."));
+            }
+        }
     }
 
     #[tokio::test]
