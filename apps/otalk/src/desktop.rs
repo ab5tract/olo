@@ -248,9 +248,14 @@ mod tests {
     #[test]
     fn installed_native_demos_keep_their_own_components_after_an_upgrade() -> Result<()> {
         let history = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/otalk-examples/history");
-        for (id, expected) in
-            [("activity", Foundation::Activity), ("calculator", Foundation::Calculator), ("diskusage", Foundation::Storage), ("screenshot", Foundation::Capture), ("tracker", Foundation::Files)]
-        {
+        for (id, expected) in [
+            ("activity", Foundation::Activity),
+            ("calculator", Foundation::Calculator),
+            ("diskusage", Foundation::Storage),
+            ("rex", Foundation::Rex),
+            ("screenshot", Foundation::Capture),
+            ("tracker", Foundation::Files),
+        ] {
             let prior = otalk_package::Package::open(history.join(format!("{id}-v1")))?;
             for mut base in [prior, otalk_examples::demo(id)?] {
                 assert!(foundation(id, &base)? == expected);

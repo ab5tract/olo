@@ -6,10 +6,11 @@ use anyhow::Result;
 use otalk_examples::{demo, matches_demo_base};
 use otalk_package::{Effective, Layer, Package, Proof, Registry};
 
-const FIRST_RELEASES: [(&str, &str); 5] = [
+const FIRST_RELEASES: [(&str, &str); 6] = [
     ("activity", "eb7f038ba14bff707f191d3183d39b78bbba569f07de4e71110a03b382a15927"),
     ("calculator", "761e80d89d8fa12c835f749e4fe905d6518cf1b9b775ec0658768660b92b0038"),
     ("diskusage", "62d3035bbbb9cf72d910060772b19ada69e57edb2f57e3d35ca085b5c0111892"),
+    ("rex", "64943dad7bb9921cd79bcdbcb27a5b7e7a945dedab673525c9126f478956b75c"),
     ("screenshot", "32d2245a99975ab36fbd62c28306d1cc732e2e9dfecad11504401e6d4dc9a522"),
     ("tracker", "5129b38515145359bf8ca7636c72ac50b5c4142f05d814ff0f66cdc025fef52d"),
 ];
@@ -78,6 +79,7 @@ fn control(id: &str) -> (&'static str, &'static str, &'static str) {
         "activity" => ("activity.pages", "Activity", "browser"),
         "calculator" => ("calculator.display", "Expression", "entry"),
         "diskusage" => ("diskusage.measure", "Volumes", "picker"),
+        "rex" => ("rex.layout", "workspace", "workspace"),
         "screenshot" => ("screenshot.preview", "Last screenshot", "preview"),
         "tracker" => ("tracker.view", "Folder", "folder"),
         _ => unreachable!(),
