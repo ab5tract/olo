@@ -51,3 +51,64 @@ async fn check_stops(hub: &RexHub) -> scratch::Result {
     }
     Ok(())
 }
+
+#[test]
+fn a_closed_callback_cannot_supply_the_next_link_with_a_dead_port() {
+    use super::super::{ActiveForward, HostRuntime};
+    use crate::forwards::Made;
+    use olo_rex_client::{ControlEvent, resume_local_forward};
+    use serde_json::json;
+
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (control, mut requests) = hub.test_requests_at(Some(75)).await;
+        let (old, _earlier) = hub.test_requests_at(Some(75)).await;
+        let mut host = HostRuntime::test_connected("host", HashMap::new());
+        host.control = Some(control.clone());
+        hub.state.lock().unwrap().hosts.insert("host".into(), host);
+
+        for closing_session in [false, true] {
+            let endpoint = RexEndpoint::Unix(Default::default());
+            let resume = resume_local_forward(control.clone(), endpoint, "book".into(), "callback".into(), "127.0.0.1".into(), 1234, 0);
+            let (handle, ()) = tokio::join!(resume, async {
+                let (msg, reply) = requests.recv().await.unwrap();
+                assert_eq!(msg["method"], "session.own_block");
+                reply.send(json!({})).unwrap();
+            });
+            let handle = handle.unwrap();
+            let stopped = handle.stopped();
+            let local_addr = handle.local_addr;
+            hub.state.lock().unwrap().forwards.push(ActiveForward {
+                id: "item".into(),
+                host_key: "host".into(),
+                remote_host: "127.0.0.1".into(),
+                remote_port: 1234,
+                local_addr,
+                state: ForwardState::Active,
+                made: Made::Link,
+                kept: false,
+                handle,
+            });
+
+            let closed = |session, block| {
+                ControlEvent::parse(
+                    "session_event",
+                    json!({
+                        "session_id": session, "event": {"type": "block_closed", "payload": {"block_id":block}}
+                    }),
+                )
+            };
+            let event = closed("book", "callback");
+            hub.inner.lost_listener("host", &old, 1, &event);
+            hub.inner.lost_listener("host", &control, 2, &closed("other", "callback"));
+            hub.inner.lost_listener("host", &control, 3, &closed("book", "other"));
+            assert_eq!(hub.inner.ensure_ephemeral_forward("host", "book", "127.0.0.1", 1234).await.unwrap(), local_addr.port());
+
+            let event = if closing_session { ControlEvent::SessionDestroyed { session_id: "book".into() } } else { event };
+            hub.inner.lost_listener("host", &control, 4, &event);
+            assert!(hub.state.lock().unwrap().forwards.is_empty(), "the next link would reuse the stale listener");
+            tokio::time::timeout(Duration::from_secs(2), stopped).await.unwrap();
+            assert!(requests.try_recv().is_err(), "the closed block should not receive another close");
+        }
+    });
+}

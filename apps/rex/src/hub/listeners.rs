@@ -288,6 +288,18 @@ impl RexHubInner {
             ControlEvent::BlockOwnerChanged { session_id, block_id, owner } if owner.as_deref() != control.client_id() => (session_id, Some(block_id)),
             _ => return,
         };
+        // A page's temporary tunnel also owns a local socket. Drop it before
+        // another approved link can reuse a port with no block behind it.
+        if !matches!(event, ControlEvent::BlockOwnerChanged { .. }) {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.hosts.get(host).and_then(|h| h.control.as_ref()).is_some_and(|c| c.same_connection(control)) {
+                for link in state.forwards.extract_if(.., |f| {
+                    f.made == crate::forwards::Made::Link && !f.kept && f.host_key == host && &f.handle.session_id == session && block.is_none_or(|b| b == &f.handle.block_id)
+                }) {
+                    link.handle.leave();
+                }
+            }
+        }
         self.listeners
             .lock()
             .unwrap_or_else(|e| e.into_inner())
