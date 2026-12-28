@@ -68,10 +68,11 @@ def build(scratch, experimental=False, cargo_profile=False):
     export = artifacts and artifacts["supports_export"]()
     targets = []
     if export and profiles[0] == "jato-dev":
-        # Build the opt-in test alongside the private desktop. Cargo then
-        # selects the same features and primary libraries as the layout tests.
-        # Tracker already pulls in olo-preview as a dependency.
-        packages.extend([*controls, "olo-kit-base", "olo-kit", "otalk-kit", "otalk-lang", "otalk-examples"])
+        # Match the layout suite's features and primary packages. The
+        # host already links these libraries. Keeping their Cargo roles
+        # stable avoids rebuilding them when switching to a live window.
+        packages.extend([*controls, "olo-kit-base", "olo-kit", "otalk-*",
+                         "olo-activity", "olo-disk-usage", "olo-screenshot", "olo-tracker"])
         targets.append("--lib")
         targets.extend(arg for name in required for arg in ("--bin", name))
         targets.extend(["--test", "experimental"])

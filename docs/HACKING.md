@@ -1705,6 +1705,12 @@ the same selection and check that an edit still runs the affected tests.
   See [panel-lint](../tools/dev/panel-lint) for the German pass.
   Use the same `-j` for builds and tests. Cargo passes that count to
   native build scripts as `NUM_JOBS`.
+* Keep related package selections together. Cargo sets
+  `CARGO_PRIMARY_PACKAGE` on a package you name with `-p` and omits it
+  when another package pulls it in. A build script can read that
+  difference. Adding a rustflag to the target also changes every
+  compiler command and can change build script output directories.
+  After a flag change, build only what the task needs.
 * Recent Jato builds ignore inherited shell variables when checking
   for a previous pass. For a test that reads a mode from the shell,
   include the variable in `JATO_KEY_ENV` on every run or run it live
@@ -1730,6 +1736,10 @@ Replace DeskCalc with the app under test and include any other helpers.
 The script uses `jato dev build` when available and prints the directory
 where it kept the programs. A successful development build records
 `jato-dev` or `debug` in `.olo-dev-profile` under the target directory.
+For ordinary `-p` selections from the workspace root, the script asks
+recent Jato versions to export the executables. This shares cached
+compiler results with dev tests. Examples, shared libraries, custom
+targets and older Jato versions still use Cargo's artifact list.
 
 [tsession](../tools/dev/tsession) and `tools/dev/ui-lint --dev` use
 `TSESSION_TARGET`, then `CARGO_TARGET_DIR`, then the checkout's `target`.

@@ -1027,7 +1027,8 @@ class PilotTest(unittest.TestCase):
                         self.assertEqual(command[command.index("--test") + 1], "experimental")
                         self.assertEqual([command[i + 1] for i, arg in enumerate(command) if arg == "--bin"], names)
                         self.assertNotIn("olo-preview", command)
-                        for package in ("olo-kit", "olo-kit-base", "otalk-lang", "otalk-examples", "otalk-kit"):
+                        for package in ("olo-kit", "olo-kit-base", "otalk-*", "olo-activity", "olo-disk-usage",
+                                        "olo-screenshot", "olo-tracker"):
                             self.assertIn(package, command)
                     else:
                         self.assertNotIn("--test", command)
