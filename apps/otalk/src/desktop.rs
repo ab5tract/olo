@@ -122,6 +122,7 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
     let dir = profile.root.join(id);
     if native == Foundation::Rex {
         desktop = desktop.terminal_profile(&dir.join("terminal"), quick && !crate::restarting(), flags.contains(&"--new-window"), link.filter(|_| !crate::restarting()))?;
+        crate::rex::program_panels::install()?;
         crate::terminal::listen(&profile)?;
     }
     if !private && flags.contains(&"--timings") {

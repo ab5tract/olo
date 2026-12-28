@@ -6,6 +6,38 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-28
 
+### Watch a build from an OTalk panel
+
+*11:29*
+
+The checklist kept all three answers when the program replaced the picture with a capture of the inspector. Save a Copy keeps the source, screenshot and answers in one file.
+
+![Watch a build from an OTalk panel](2026-12-28/112941-watch-a-build-from-an-otalk-panel.png)
+
+### Answer a program in Rex
+
+*11:29*
+
+The header identifies the program that asked. Approve returns these six fields once. Decline sends no fields. Desktop access still requires a separate decision.
+
+![Answer a program in Rex](2026-12-28/112941-answer-a-program-in-rex.png)
+
+### Follow a file from a table to a chart
+
+*11:29*
+
+The chart keeps list.otalk selected. Send returns the folder, file and view to the program that supplied the entries.
+
+![Follow a file from a table to a chart](2026-12-28/112941-follow-a-file-from-a-table-to-a-chart.png)
+
+### Inspect a slow frame in Rex
+
+*11:29*
+
+A program in one terminal opens a native OTalk inspector. Typing “cache” and choosing “16 ms or more” narrows five events to the missing tile.
+
+![Inspect a slow frame in Rex](2026-12-28/112941-inspect-a-slow-frame-in-rex.png)
+
 ### The same picture with room for every task
 
 *10:48*

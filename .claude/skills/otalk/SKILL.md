@@ -141,6 +141,17 @@ layout, keep its structure and the IDs of controls the person uses.
   control still contains the draft after widening the window. A passing
   behavior check alone cannot tell you if a label is clipped.
 
+## Show a temporary panel from Rex
+
+For progress, a form, a chart or an inspector the person wants during
+this task, use `olo ui open panel.otalk` from a terminal in OTalk Rex.
+The Rex bridge skill describes `update`, `next` and `close`. Use a single
+app with a view, local state and pure functions. Supply each preview PNG
+with `--asset assets/name.png=PATH`. Render files as records supplied by
+your program. Read the explicit Send or Approve reply before acting.
+Keep desktop permissions separate. The window closes with its program.
+Respect a request to show only text or links.
+
 ## Change a Rex workspace
 
 Read the installed app's sources and layer targets first. Keep one

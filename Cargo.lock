@@ -9524,7 +9524,9 @@ name = "olo-otalk"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "blake3",
+ "getrandom 0.4.3",
  "jiff",
  "libc",
  "olo-crash",
@@ -9551,6 +9553,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

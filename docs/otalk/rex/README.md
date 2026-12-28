@@ -137,6 +137,31 @@ verify changes, the review offers **Shortcuts** in place of **Reload
 Settings**. **Return to Setup** selects the original pane. **Dismiss**
 leaves both panes open.
 
+## Program panels
+
+Programs running in a terminal can open native OTalk windows through
+`olo ui`. The [examples](../../../data/otalk/panels/README.md) include
+a progress report with a screenshot, a folder browser with a size chart,
+a form, a one-time approval and a frame inspector. No installation,
+source layer or change to the Rex workspace is required.
+
+The OTalk client registers `olo.ui` alongside the existing bridge actions.
+The bridge uses `client.perform` with the current Rex session and block.
+It probes the connected clients before sending source and refuses an
+ambiguous destination. A panel belongs to the connection, session, pane
+and program Rex identified. Changing tabs keeps it open. A different
+pane cannot update it or collect its answers. Losing the host grant or
+the connection ends the panel. A saved copy starts a fresh conversation.
+
+Each panel uses the shared layout engine and a private preview VM.
+It accepts one OTalk app with local state and pure functions. Give the
+program the records you want to browse. It cannot read a desktop
+directory, run jobs, ask for capabilities, set timers or access another
+app. Rex supplies the window title, owner, decision buttons and file
+chooser. A request can carry up to 128 KiB of source and 16 PNGs
+totalling 1 MiB. Large requests travel in ordered 96 KiB pieces.
+An answer can contain up to 128 KiB of encoded field values.
+
 ## What the checks cover
 
 `actions.jsonl` records the 239 command contracts from Mac Rex 1.0.2,
@@ -266,6 +291,7 @@ Undo history and runs on its own.
 | `ssh` | Refuse a sign-in, select a private SSH agent, reconnect, disconnect and restore the saved choices. |
 | `sessions` | Duplicate labels, stale selections, boundaries, denied actions and the restored sidebar |
 | `windows` | Check full screen and a second workspace. Hide both workspaces with Preferences, Shortcuts and Diagnostics open. Keep focus on a pending Close Tab question. |
+| `program-panels` | Run the bridge in two private terminals. Exercise the four examples, a rejected update, decisions, a sibling pane and program exit. This case needs Preferences and runs at one scale. |
 | `share-window` | Start a private ScreenCast portal. Cancel the picker, share only the Studio test window without control, then cancel a second time. Run this case alone at one scale. |
 | `startup` | Background launch with no workspace, followed by an explicit window in the same process |
 | `terminal` | Copy Mode, prompt jumps, scroll distances and retained selection when Find shortens the grid |

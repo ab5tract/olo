@@ -46549,6 +46549,16 @@ Keep the live terminal, credentials, permission checks and command
 targets on the provider side. UI callbacks get the selected mode and
 available operations. They cannot read the shell or type into it.
 
+Programs in a Rex terminal can supply [OTalk panels](../data/otalk/panels/README.md).
+Keep the window frame, recipient and reply buttons in
+`otalk_kit::program_panel`. The broker in `apps/otalk/src/rex/program_panels.rs`
+checks the origin on each call. `program_source.rs` limits the preview to
+local state and supplied data. A replacement gets its public revision
+after the first frame. Keep the renderer’s attempt number separate so
+that a rejected update cannot move a reply to a different question.
+Run the `program-panels` case in `tools/dev/otalk-rex` with the real
+bridge on a private server when changing this path.
+
 Keep a native navigation event distinct from the view it produces.
 Two quick presses of Show Sidebar can reach the OTalk worker before the
 first reply returns. Reporting a replayed view as a new click keeps

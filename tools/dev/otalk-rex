@@ -70,6 +70,9 @@ Use --client-case settings to edit and reload every preference in a fresh profil
 Use --client-case reminders for saved mutes and unread counts across sessions.
 Build olo-notifications too for notifications and host-reminders. The former checks the
 private desktop’s banners, actions and speaker with a dedicated reporter.
+Use --client-case program-panels with a private --server-bin and olo-preferences.
+Only in the disposable Studio guest, this verifies the default denial, enables
+Control Rex windows and panes for this computer, then restores the switch.
 Use --client-case rendering alone to compare terminal cells and hit targets.
 Use --client-case rendering-srgb for the same window without Wayland color management.
 Run --client-case effects on its own for cursor timing, copy feedback and scrolling.
@@ -4864,6 +4867,12 @@ def workspace(args):
         active = session.front(title)
         checked = intent("GetRexSessionsIntent", onlyCurrent=True)
         check([s["id"] for s in checked["sessions"]] == [target], "The new session did not become current.")
+        if args.client_case == ["program-panels"]:
+            panels = runpy.run_path(str(Path(__file__).with_name("otalk-rex-program-panels")))
+            panels["exercise"](session, title, target, sample, intent, check=check, wait_for=wait_for,
+                               save_report=save_report, view=view, rpc=rpc)
+            check(not session.failures, f"Review the program panels in {session.failures}.")
+            return
         if args.client_case == ["share-window"]:
             sharing = runpy.run_path(str(Path(__file__).with_name("otalk-rex-share-window")))
             sharing["exercise"](session, title, target, intent, sample, check=check, wait_for=wait_for,
@@ -5234,6 +5243,7 @@ STANDALONE = {
     "browser-keys": ("browser-keys",),
     "files-unlisted": ("files",),
     "share-window": ("share-window",),
+    "program-panels": ("program-panels",),
     "tab-shell": ("lifecycle",),
     "tab-folders": ("lifecycle",),
     "tab-vanished": ("lifecycle",),
@@ -5355,6 +5365,9 @@ def main():
     if args.client_case == ["share-window"] and (not args.server_bin or args.pictures or args.fixture_only or
                                                   any(args.server_bin.resolve().is_relative_to(p) for p in ("/usr", "/opt"))):
         parser.error("Use share-window with --client, a private --server-bin and one scale.")
+    if args.client_case == ["program-panels"] and (not args.server_bin or args.pictures or
+                                                    any(args.server_bin.resolve().is_relative_to(p) for p in ("/usr", "/opt"))):
+        parser.error("Use program-panels with a private --server-bin and one scale.")
     if args.client_case == ["files-unlisted"] and not args.server_bin:
         parser.error("Use files-unlisted with --server-bin.")
     if args.unlisted_user and not args.identity_only:
@@ -5464,6 +5477,10 @@ def sandbox(scratch, out, args, *, serve=False, files=None, worklist=None):
             cmd += ["--symlink", f"usr/{lib}", "/" + lib]
     # Moving a running pane to a new tab uses an exited /bin/true as its temporary neighbor.
     tools = ("rex", "python3", "env", "bash", "sh", "false", "true", "sleep")
+    if args.client_case == ["program-panels"]:
+        panels = runpy.run_path(str(ROOT / "tools/dev/otalk-rex-program-panels"))
+        panels["mount"](cmd, scratch, ROOT)
+        tools += panels["TOOLS"]
     if args.client_case == ["share-window"]:
         share = runpy.run_path(str(ROOT / "tools/dev/otalk-rex-share-window"))
         share["mount"](cmd)
@@ -5512,7 +5529,7 @@ def sandbox(scratch, out, args, *, serve=False, files=None, worklist=None):
                 programs.append("olo-portal")
             if args.client_case == ["quick-look"]:
                 programs.append("olo-viewer")
-            if args.client_case in (["hosts"], ["host-states"], ["restart"], ["quick"], ["setup"], ["open-url"]):
+            if args.client_case in (["hosts"], ["host-states"], ["restart"], ["quick"], ["setup"], ["open-url"], ["program-panels"]):
                 programs.append("olo-preferences")
             if "reload" in (args.client_case or ()) or args.client_case in (["sessions"], ["tab-return"], ["quick-reload"]):
                 programs.append("olo-session")

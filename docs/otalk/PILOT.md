@@ -316,6 +316,19 @@ the same pane. The link identifies the running server, session, tab and
 pane. It doesn't contain the shell command or give anyone access. A
 link from a previous server instance won't open a replacement pane.
 
+Programs in this client can open a **Program panel**. The header shows
+the host, session, program and process ID. A program might show build
+progress, ask you to choose a file from a list or send a request for
+review. **Send** and **Approve** return the panel’s fields to that
+program. **Decline** and **Close** return no fields. An approval in a
+program panel cannot grant desktop permissions.
+
+To try one, see the [panel examples](../../data/otalk/panels/README.md).
+Only allow **Control Rex windows and panes** on hosts you trust. The
+panel closes when its program exits. **Save a Copy…** keeps the panel
+and your edits in a local file. Opening that file with `olo ui open`
+creates a panel for the program that opens it.
+
 **Review Update When Idle…** waits until all the client’s windows are
 out of sight and uploads have finished. You can minimise the windows
 and leave the shells running. Cancel the request with the close button
