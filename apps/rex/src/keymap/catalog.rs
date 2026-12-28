@@ -275,7 +275,8 @@ fn definitions() -> Vec<CommandSpec> {
         command("client.settings", "Olo Rex Client Preferences…", "General", Application).aliases(&["app.settings"]).keywords(&["settings", "hosts", "permissions", "notifications", "keep it going", "nudge", "text size", "colors", "tabs"]),
         command("client.diagnostics", "Rex Diagnostics…", "Diagnostics", Application).aliases(&["app.diagnostics"]).keywords(&["debug", "server", "status", "version"]),
         command("client.onboarding", "Get Started…", "App", Application).alternate().returns_value(),
-        command("client.permissions", "Host Permissions…", "App", Host),
+        command("client.permissions", if crate::alternate::profile().is_some() { "Permissions…" } else { "Host Permissions…" }, "App", Host)
+            .keywords(&["permissions", "grants", "device access", "sound", "notifications"]),
         command("client.visibility.toggle", "Show or Hide Olo Rex Client", "App", Application).returns_value(),
         command("client.quick_terminal.toggle", "Show or Hide Quick Terminal", "App", Application).alternate(),
         command("client.version.copy", "Copy Version", "App", Application),

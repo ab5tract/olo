@@ -90,6 +90,7 @@ mod windows;
 #[path = "workspace/actions.rs"]
 pub(crate) mod workspace_actions;
 
+pub(crate) use windows::{open_tool_window, tool_confirmation};
 pub(crate) use providers::{Destination, ProviderError, ProviderRun, request_action};
 
 pub const APP_ID: &str = "olo.rex";

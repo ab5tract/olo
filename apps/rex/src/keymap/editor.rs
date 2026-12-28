@@ -249,7 +249,7 @@ fn open(id: ui::WinId, kind: Browser) -> Result<(), String> {
         return Err("This workspace has no Run button.".into());
     }
     let options = window_options(kind, &browser);
-    let window = olo_kit::open_window(options, move |cx| Editor::new(owner, dir, kind, browser, cx));
+    let window = crate::ui::open_tool_window(options, move |cx| Editor::new(owner, dir, kind, browser, cx));
     editors.windows.push((kind, window));
     Ok(())
 }
@@ -793,6 +793,7 @@ impl View for Editor {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        crate::ui::tool_confirmation(cx, self.pending.is_some());
         let width = f32::from(cx.viewport_size().width) - 2. * m::WINDOW_INSET;
         let revision = self.revision;
         let browser = &self.browser;

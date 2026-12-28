@@ -41,7 +41,7 @@ pub(super) fn show_keys(until: Instant, cx: &mut Cx<RexWindow>) -> Element {
                 });
             } else {
                 let options = WindowOptions::new("Show Keys", 460., 324.).min_size(290., 170.).floating();
-                *open = Some(olo_kit::open_window(options, move |_| Keys::new(prefix, choices)));
+                *open = Some(crate::ui::open_tool_window(options, move |_| Keys::new(prefix, choices)));
             }
         }))
         .into_element()

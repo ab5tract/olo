@@ -113,7 +113,7 @@ impl Snapshot {
             }
             Self::Pages(pages) => {
                 let options = WindowOptions::new(olo_kit::words::of_text(TITLE), 460., 244.).floating().min_size(330., 207.);
-                olo_kit::open_window(options, move |cx| {
+                crate::ui::open_tool_window(options, move |cx| {
                     olo_kit::agent::protect(cx, true);
                     cx.activate_window();
                     let focus = FocusHandle::new();

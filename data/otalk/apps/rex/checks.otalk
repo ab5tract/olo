@@ -247,6 +247,42 @@ check rex.hosts "Show an anonymous listener before other server notices." {
     expect !screen.has("host-tailnet")
 }
 
+check rex.hosts "Keep host permissions separate from sound and notifications on this computer." {
+    given hostFlags = ["remote", "saved", "ready", "server"]
+    given hostPage = "permissions"
+    expect screen.has("host-grants")
+    expect screen.has("host-access")
+    expect screen.has("host-sound")
+    expect screen.has("host-notifications")
+    resize(760, 540)
+    expect screen.text("access-sharing") == "Review sound devices and app notifications here. When “Share Screen” opens, choose a window or screen and click “Share”, or click “Cancel”."
+    resize(346, 220)
+    expect !screen.has("access-sharing")
+    expect screen.has("host-grants")
+    expect screen.has("host-access")
+    expect screen.has("host-sound")
+    expect screen.has("host-notifications")
+    expect screen.has("workspace")
+    expect !screen.has("host-restart")
+    expect !screen.has("host-pair")
+    click("Done")
+    expect !screen.has("host-grants")
+}
+
+check rex.hosts "Keep a saved host’s permissions available when its server disconnects." {
+    given hostFlags = ["remote", "saved", "retry", "server"]
+    given hostPage = "permissions"
+    expect screen.has("host-grants")
+    expect !screen.has("host-access")
+}
+
+check rex.hosts "Never substitute this computer’s grants for a temporary host." {
+    given hostFlags = ["remote", "ready", "server"]
+    given hostPage = "permissions"
+    expect !screen.has("host-grants")
+    expect screen.has("host-access")
+}
+
 check rex.hosts "A disconnected server has no live inspection buttons." {
     given hostFlags = ["remote", "retry", "server", "tailnet"]
     given hostPage = "server"

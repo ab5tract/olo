@@ -72,18 +72,24 @@ pub(crate) fn slot(view: &View, host: Foundation) -> Option<&Node> {
 // Only controls in the body can leave the keyboard behind. Skip menu
 // commands and the workspace description, including all its preferences.
 fn terminal_editor(view: &View) -> bool {
-    fn visible(n: &Node) -> bool {
-        if n.flag("away") || n.flag("hidden") {
+    terminal_body(view, None)
+}
+
+// A pending navigation needs an enabled tool in the accepted body. A name
+// in a menu or a translated caption cannot acknowledge the request.
+fn terminal_body(view: &View, sheet: Option<&str>) -> bool {
+    fn visible(n: &Node, sheet: Option<&str>) -> bool {
+        if n.flag("away") || n.flag("hidden") || sheet.is_some() && n.flag("disabled") {
             return false;
         }
         match n.kind.as_str() {
             "Title" | "Commands" => false,
-            "TerminalLayout" => n.children.iter().any(|child| child.kind == "PaneContent" && visible(child)),
-            "TerminalTool" => true,
-            _ => !n.callbacks.is_empty() || n.needs_row_tab_order() || n.children.iter().any(visible),
+            "TerminalLayout" => n.children.iter().any(|child| child.kind == "PaneContent" && visible(child, sheet)),
+            "TerminalTool" => sheet.is_none_or(|id| n.string("sheet") == id && n.callbacks.is_empty() && n.string("data").is_empty()),
+            _ => sheet.is_none() && (!n.callbacks.is_empty() || n.needs_row_tab_order()) || n.children.iter().any(|child| visible(child, sheet)),
         }
     }
-    view.nodes.iter().any(visible)
+    view.nodes.iter().any(|n| visible(n, sheet))
 }
 
 impl Platform {
@@ -198,6 +204,7 @@ impl Platform {
                 // Changing the pane invalidates its native view. Do it when
                 // the VM presents a new view, never during a repaint.
                 c.pane_content(slot, Self::content, cx);
+                c.confirm_tools(|sheet| terminal_body(view, Some(sheet)), cx);
                 let open = terminal_editor(view);
                 if std::mem::replace(&mut self.terminal_editor, open) && !open {
                     // The old editor can still own the keyboard until the

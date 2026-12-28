@@ -31,6 +31,29 @@ fn only_a_visible_editor_defers_the_terminal_keyboard() {
 }
 
 #[test]
+fn only_an_available_sheet_in_the_terminal_body_confirms_a_page() {
+    let mut tool = node("TerminalTool", vec![]);
+    tool.props.insert("sheet".into(), "sample".into());
+    tool.props.insert("name".into(), "another".into());
+    let shown = |n| terminal_body(&view(vec![n]), Some("sample"));
+    assert!(shown(node("Panel", vec![tool.clone()])));
+    assert!(!terminal_body(&view(vec![tool.clone()]), Some("another")));
+    for parent in ["Title", "Commands", "TerminalLayout"] {
+        assert!(!shown(node(parent, vec![tool.clone()])));
+    }
+    for flag in ["hidden", "away", "disabled"] {
+        let mut section = node("Section", vec![tool.clone()]);
+        section.props.insert(flag.into(), true.into());
+        assert!(!shown(section));
+    }
+    tool.props.insert("data".into(), "other".into());
+    assert!(!shown(tool.clone()));
+    tool.props.remove("data");
+    tool.callbacks.insert("press".into(), 1);
+    assert!(!shown(tool));
+}
+
+#[test]
 fn only_the_first_frame_of_a_new_screenshot_window_requests_a_picture() {
     for (host, id, snapshot, restarted, asks) in [
         (Foundation::Capture, 1, false, false, true),

@@ -217,6 +217,7 @@ impl Catalog {
             "files.open_in_tracker" => Command::enabled(self.tracker).named(olo_kit_base::tracker::LABEL),
             "rex.routes" => always.named("Routes and Forwards…"),
             "app.pair_device" => always.named("Pair a Device…"),
+            "client.permissions" => always.named("Permissions…"),
             "app.add_host" => always.named("Add Host…"),
             "app.hosts" => always.named("Hosts and Ports…"),
             "host.manage" => remote.named("Manage Host…"),

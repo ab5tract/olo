@@ -36,6 +36,7 @@ impl Reported {
 #[derive(Clone, Copy)]
 enum Action {
     Command(&'static str),
+    Preferences(&'static str, &'static str),
     Restart,
     Edit,
     Routes,
@@ -65,6 +66,9 @@ const TOOLS: &[(&str, &str, Action)] = &[
     ("host-sign-in", "Sign In…", Action::SignIn),
     ("host-details", "Running Server…", Action::Inspect(inspection::Topic::Build)),
     ("host-access", "Device Access…", Action::Inspect(inspection::Topic::Access)),
+    ("host-grants", "Host Permissions…", Action::Command("host.permissions")),
+    ("host-sound", "Sound Preferences…", Action::Preferences("sound", "Devices")),
+    ("host-notifications", "Notifications…", Action::Preferences("notifications", "Applications")),
     ("host-tailnet", "Tailscale Status…", Action::Inspect(inspection::Topic::Tailnet)),
     ("host-server", "Manage Rex Server…", Action::Server { update: false }),
     ("host-update", "Check Server Update…", Action::Server { update: true }),
@@ -174,7 +178,8 @@ impl Facts {
             "host-edit" | "host-remove" => has("remote") && has("saved"),
             "host-new-session" => has("ready") && !has("pinned"),
             "host-sessions" => has("ready") && has("session") && !has("pinned"),
-            "host-routes" | "host-diagnostics" => has("local") || has("remote"),
+            "host-grants" => has("local") || has("remote") && has("saved"),
+            "host-sound" | "host-notifications" | "host-routes" | "host-diagnostics" => has("local") || has("remote"),
             "host-forward" | "host-after" | "host-idle" => has("ready") && has("forward"),
             "host-stop-forward" => has("listening"),
             "host-agent" => has("ssh"),
@@ -191,7 +196,7 @@ impl Facts {
 }
 
 impl RexWindow {
-    fn host_tools_blocked(&self) -> bool {
+    pub(super) fn host_tools_blocked(&self) -> bool {
         crate::alternate::profile().is_none() || self.role != WinRole::Workspace || self.active_screen.is_some() || self.overlay.is_some()
     }
 
@@ -252,6 +257,13 @@ impl RexWindow {
                     self.run_command(command, None, cx).local(self.id);
                 }
             }
+            Action::Preferences(panel, tab) => {
+                super::windows::blocking(move || {
+                    super::windows::preferences(panel, Some(tab.into()))?;
+                    Ok(serde_json::Value::Null)
+                })
+                .local(self.id);
+            }
             Action::Restart => self.restart_selected_host().local(self.id),
             Action::Edit => super::host_actions::saved::edit(&self.active_host).local(self.id),
             Action::Routes => routes::open(&self.active_host),
@@ -301,6 +313,23 @@ mod tests {
             if let Action::Command(command) = action {
                 assert!(keymap::action_spec(command).is_some(), "{command}");
             }
+        }
+    }
+
+    #[test]
+    fn permission_tools_have_fixed_targets_and_never_choose_another_host() {
+        assert!(Facts(vec!["local", "offline"]).admits("host-grants"));
+        assert!(Facts(vec!["remote", "saved", "offline"]).admits("host-grants"));
+        assert!(!Facts(vec!["remote", "ready"]).admits("host-grants"));
+        assert!(!Facts(vec!["remote", "saved", "retry", "server"]).admits("host-access"));
+        for id in ["host-grants", "host-access", "host-notifications", "host-sound"] {
+            assert!(Facts(vec!["remote", "saved", "ready", "server"]).admits(id));
+            assert!(!Facts(vec!["missing"]).admits(id));
+            assert!(!Facts(vec!["blocked", "local"]).admits(id));
+            assert!(named(&format!("{id}:other")).is_none());
+        }
+        for name in ["client.permissions", "host.permissions"] {
+            assert_eq!(keymap::action_spec(name).unwrap().permission, keymap::Permission::LocalOnly);
         }
     }
 

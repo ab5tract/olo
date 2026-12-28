@@ -42,7 +42,7 @@ pub(super) fn open_with(host_key: &str, limit: Option<Lifetime>) {
     if !LIMITS.iter().any(|(_, known)| *known == limit) {
         return;
     }
-    olo_kit::open_window(WindowOptions::new("Routes and Forwards", 552., 480.).dialog(), move |cx| {
+    crate::ui::open_tool_window(WindowOptions::new("Routes and Forwards", 552., 480.).dialog(), move |cx| {
         let mut panel = Panel::new(pin, cx);
         panel.limit = limit;
         panel

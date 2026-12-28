@@ -28,7 +28,7 @@ fn show<V: View>(slot: &Guard<Option<WindowHandle<V>>>, title: &'static str, bui
         window.with(|cx| cx.activate_window());
     } else {
         let options = WindowOptions::new(title, 548., 362.).min_size(344., 224.).floating().fits_content();
-        *slot = Some(olo_kit::open_window(options, build));
+        *slot = Some(crate::ui::open_tool_window(options, build));
     }
     Ok(())
 }

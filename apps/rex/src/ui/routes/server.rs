@@ -36,7 +36,7 @@ pub(crate) fn open(key: &str, update: bool) {
         return;
     }
     let options = WindowOptions { fixed: true, ..WindowOptions::new("Rex Server", server_panel::SERVER_WIDTH, 120.).dialog() };
-    *WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(olo_kit::open_window(options, move |cx| {
+    *WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::ui::open_tool_window(options, move |cx| {
         let log = widgets::text_view(cx, |v| v.mono(true).size(style::SMALL_SIZE).wrap(false).clear_top(true).empty_text("Reading the log…"));
         cx.send(Event::Changed);
         ServerWindow { list: ListModel::new(false), rows: Rc::default(), chosen: None, log, log_key: None, phase: 0., timer: None }
@@ -114,6 +114,7 @@ impl View for ServerWindow {
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
         let Some(current) = server::current() else { return div() };
+        crate::ui::tool_confirmation(cx, matches!(current.stage, Stage::Confirm { .. }));
         self.rows = Rc::new(server_panel::person_rows(&current));
         let chosen = self.chosen.as_ref().and_then(|name| self.rows.iter().position(|p| &p.name == name));
         if self.list.state().single() != chosen {

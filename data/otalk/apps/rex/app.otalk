@@ -49,6 +49,7 @@ app Rex {
     action receiveHosts(event: Text) for line rex.hosts {
         if event == "hosts:close" { hostPage = ""; return }
         if event == "hosts:open" { quickOpen = false; pauseSetup(); hostPage = "connection"; return }
+        if event == "hosts:permissions" { quickOpen = false; pauseSetup(); hostPage = "permissions"; return }
         if !event.starts_with("hosts:") { return }
         let pieces = event.split(by: ":")
         if pieces.count != 2 { return }

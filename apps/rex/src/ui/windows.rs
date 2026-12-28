@@ -8,9 +8,21 @@ pub(super) struct WindowRequests {
     pub(super) review: updates::Review,
     fullscreen: Option<(bool, oneshot::Sender<Value>)>,
     close: Option<oneshot::Sender<Value>>,
+    page: Option<ToolPage>,
+}
+
+struct ToolPage {
+    sheet: &'static str,
+    host: String,
+    instance: u64,
+    done: oneshot::Sender<Value>,
 }
 
 impl WindowRequests {
+    pub(super) fn pending_sheet(&self) -> Option<&'static str> {
+        self.page.as_ref().filter(|p| !p.done.is_closed()).map(|p| p.sheet)
+    }
+
     fn observed(&mut self, full: bool) {
         if self.fullscreen.as_ref().is_some_and(|(wanted, tx)| *wanted == full || tx.is_closed())
             && let Some((_, tx)) = self.fullscreen.take()
@@ -21,6 +33,7 @@ impl WindowRequests {
 
     pub(super) fn closing(&mut self) {
         self.review.cancel();
+        self.page = None;
         if let Some(tx) = self.close.take() {
             let _ = tx.send(Value::Null);
         }
@@ -38,6 +51,20 @@ fn wait_for_window(rx: oneshot::Receiver<Value>, patience: Duration) -> Provider
 }
 
 impl RexWindow {
+    pub(super) fn page_presented(&mut self, cx: &mut olo_kit::Cx<Self>) {
+        let Some(page) = self.window_requests.page.take() else { return };
+        if page.host != self.active_host {
+            return;
+        }
+        let id = self.id;
+        cx.on_next_frame(move |_| {
+            let selected = wins().map.get(&id).is_some_and(|w| w.selection.host == page.host);
+            if selected && the_hub().state.lock().unwrap_or_else(|e| e.into_inner()).hosts.get(&page.host).is_some_and(|h| h.host_instance_id == page.instance) {
+                let _ = page.done.send(Value::Null);
+            }
+        });
+    }
+
     pub(super) fn observe_window_state(&mut self, cx: &WindowCx) {
         if self.window_requests.fullscreen.is_some() {
             self.window_requests.observed(cx.is_fullscreen());
@@ -129,13 +156,31 @@ impl RexWindow {
             }
             "client.visibility.toggle" => {
                 let id = self.id;
-                Some(blocking(move || toggle_visibility(id)))
+                Some(ProviderRun::waiting(|permit| async move { tokio::task::spawn_blocking(move || toggle_visibility(id, &permit)).await.map_err(|e| e.to_string())? }))
             }
             "app.diagnostics" if crate::alternate::profile().is_some() => Some(preferences::diagnostics(&self.active_host)),
             "app.diagnostics" => Some(blocking(|| {
                 preferences("rex", Some("diagnostics".into()))?;
                 Ok(Value::Null)
             })),
+            "client.permissions" if crate::alternate::profile().is_some() => {
+                if self.host_tools_blocked() || !sign_in::available() {
+                    return Some(ProviderRun::refused("Return to the workspace to use host tools."));
+                }
+                if self.window_requests.pending_sheet().is_some() {
+                    return Some(ProviderRun::refused("Finish opening the previous page first."));
+                }
+                let (tx, rx) = oneshot::channel();
+                {
+                    let state = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(host) = state.hosts.get(&self.active_host) else { return Some(ProviderRun::refused("The selected host is no longer available.")) };
+                    let saved = host.is_local || state.settings.saved_hosts.iter().any(|h| h.id == self.active_host);
+                    self.window_requests.page =
+                        Some(ToolPage { sheet: if saved { "host-grants" } else { "host-notifications" }, host: self.active_host.clone(), instance: host.host_instance_id, done: tx });
+                }
+                cx.emit("hosts:permissions".to_owned());
+                Some(confirmation(rx))
+            }
             "client.permissions" | "host.permissions" => {
                 let key = self.active_host.clone();
                 if !the_hub().state.lock().unwrap_or_else(|e| e.into_inner()).hosts.contains_key(&key) {
@@ -276,24 +321,120 @@ fn panel_id(windows: &[olo_protocol::WindowInfo], app: &str, surface: u32) -> Op
     (surface != 0 && !app.is_empty() && found.next().is_none()).then_some(id)
 }
 
-fn toggle_visibility(id: WinId) -> Result<Value, String> {
+// Only independent tools opt in. A confirmation, a picker waiting for
+// a reply or a window owned by a different app must stay where it is.
+#[derive(Default)]
+struct ClientTool {
+    registered: bool,
+    pending: bool,
+}
+
+impl ClientTool {
+    fn in_group(&self) -> bool {
+        self.registered && !self.pending
+    }
+}
+
+// An inline question needs the same protection as a separate alert.
+pub(crate) fn tool_confirmation(cx: &mut WindowCx, pending: bool) {
+    cx.window_state::<ClientTool>().pending = pending;
+}
+
+#[cfg(test)]
+pub(super) fn tool_in_visibility_group(cx: &mut WindowCx) -> bool {
+    cx.window_state::<ClientTool>().in_group()
+}
+
+pub(crate) fn open_tool_window<V: View>(options: WindowOptions, build: impl FnOnce(&mut olo_kit::Cx<V>) -> V + Send + 'static) -> WindowHandle<V> {
+    olo_kit::open_window(options, move |cx| {
+        cx.window_state::<ClientTool>().registered = true;
+        build(cx)
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Surface {
+    Ordinary,
+    Tool,
+    Layer,
+}
+
+fn visibility_group(
+    windows: &[olo_protocol::WindowInfo],
+    app: &str,
+    source: u32,
+    workspaces: &HashSet<u32>,
+    answers: Option<&HashMap<u32, Surface>>,
+) -> Result<(Vec<olo_protocol::WindowId>, bool), String> {
+    let pid = Some(std::process::id() as i32);
+    let mut group = Vec::new();
+    let mut seen = HashSet::new();
+    for window in windows.iter().filter(|w| w.pid == pid && w.app_id == app) {
+        if answers.is_none() && !window.surface.is_some_and(|s| workspaces.contains(&s)) {
+            continue;
+        }
+        let Some(surface) = window.surface.filter(|&s| s != 0 && seen.insert(s)) else {
+            return Err("Couldn’t identify the Rex windows.".into());
+        };
+        if let Some(answers) = answers {
+            match answers.get(&surface) {
+                Some(Surface::Tool) => {}
+                Some(Surface::Ordinary) if workspaces.contains(&surface) => {}
+                Some(Surface::Ordinary) => return Err("Answer the prompt first.".into()),
+                _ => return Err("Couldn’t identify the Rex windows.".into()),
+            }
+        }
+        group.push(window);
+    }
+    // A pinned Quick Terminal layer has its own shortcut and does not
+    // appear in ListWindows. It can still be the last active workspace.
+    let layer = matches!(answers.and_then(|a| a.get(&source)), Some(Surface::Layer));
+    if !group.iter().any(|w| w.surface.is_some_and(|s| s == source || layer && workspaces.contains(&s))) {
+        return Err("The workspace changed.".into());
+    }
+    let hide = group.iter().any(|w| w.focused);
+    if hide {
+        group.retain(|w| !w.minimized);
+        // Minimizing the front window first would give another Rex
+        // window focus and change which one ActivateAll brings back.
+        if answers.is_some() {
+            group.sort_by_key(|w| w.focused);
+        }
+    }
+    Ok((group.into_iter().map(|w| w.id).collect(), hide))
+}
+
+fn toggle_visibility(id: WinId, permit: &automation::Permit) -> Result<Value, String> {
+    // Ask loopers from the worker. Only a surface ID and its role cross
+    // this boundary, even for a private diagnostic report.
+    let answers = crate::alternate::profile().map(|_| {
+        olo_kit::ask_windows(Duration::from_secs(1), |cx| {
+            let kind = if cx.is_shell_surface() {
+                Surface::Layer
+            } else if cx.window_state::<ClientTool>().in_group() {
+                Surface::Tool
+            } else {
+                Surface::Ordinary
+            };
+            Some((cx.surface_id()?, kind))
+        })
+        .into_iter()
+        .collect()
+    });
     let mut client = olo_protocol::Client::connect_until(Instant::now() + Duration::from_secs(3)).map_err(|e| e.to_string())?;
     let Reply::Windows { windows } = client.request(&Request::ListWindows).map_err(|e| e.to_string())? else {
         return Err("Couldn’t identify the Rex windows.".into());
     };
-    let pid = Some(std::process::id() as i32);
-    let app = olo_kit::app_id();
-    let (ids, hide) = {
+    let (source, workspaces) = {
         let registry = wins();
         let surface = registry.map.get(&id).and_then(|slot| slot.selection.surface).ok_or("The workspace closed.")?;
-        let ours: HashSet<_> = registry.map.values().filter(|slot| slot.role == WinRole::Workspace).filter_map(|slot| slot.selection.surface).collect();
-        let group: Vec<_> = windows.iter().filter(|w| w.pid == pid && w.app_id == app && w.surface.is_some_and(|s| ours.contains(&s))).collect();
-        if !group.iter().any(|w| w.surface == Some(surface)) {
-            return Err("The workspace changed.".into());
-        }
-        let hide = group.iter().any(|w| w.focused);
-        (group.iter().filter(|w| !hide || !w.minimized).map(|w| w.id).collect::<Vec<_>>(), hide)
+        let ours = registry.map.values().filter(|slot| slot.role == WinRole::Workspace).filter_map(|slot| slot.selection.surface).collect();
+        (surface, ours)
     };
+    let (ids, hide) = visibility_group(&windows, olo_kit::app_id(), source, &workspaces, answers.as_ref())?;
+    // Until the first request to move windows we can still refuse a
+    // pending prompt or an expired command without affecting the desktop.
+    permit.begin()?;
     let mut request = |r: Request| match client.request(&r) {
         Ok(Reply::Ok) => Ok(()),
         Err(error) => Err(error.to_string()),
@@ -331,6 +472,46 @@ mod tests {
         assert_eq!(panel_id(&windows, "client", 11), Some(4));
         windows.push(window(5, pid, "client", 11));
         assert_eq!(panel_id(&windows, "client", 11), None);
+    }
+
+    #[test]
+    fn an_inline_question_pauses_only_its_tool() {
+        let mut tool = ClientTool { registered: true, ..Default::default() };
+        let inspector = ClientTool { registered: true, ..Default::default() };
+        assert!(tool.in_group());
+        tool.pending = true;
+        assert!(!tool.in_group());
+        assert!(inspector.in_group());
+        tool.pending = false;
+        assert!(tool.in_group());
+        assert!(!ClientTool::default().in_group());
+    }
+
+    #[test]
+    fn tools_group_with_their_workspace_and_its_focus_owner_hides_last() {
+        let pid = std::process::id() as i32;
+        let row = |id: u32, pid: i32, app: &str, focused: bool| -> olo_protocol::WindowInfo {
+            serde_json::from_value(json!({
+                "id": id, "surface": id, "pid": pid, "app_id": app,
+                "title": "Preferences", "workspace": 0, "minimized": false, "focused": focused,
+            }))
+            .unwrap()
+        };
+        let mut windows = vec![row(12, pid, "client", true), row(10, pid, "client", false), row(11, pid, "client", false), row(13, pid + 1, "client", false), row(14, pid, "other", false)];
+        let workspaces = HashSet::from([10, 11, 20]);
+        let mut answers = HashMap::from([(10, Surface::Ordinary), (11, Surface::Ordinary), (12, Surface::Tool), (20, Surface::Layer)]);
+        let group = |source, replies| visibility_group(&windows, "client", source, &workspaces, replies);
+        assert_eq!(group(11, Some(&answers)).unwrap(), (vec![10, 11, 12], true));
+        assert_eq!(group(11, None).unwrap(), (vec![10, 11], false));
+        assert_eq!(group(20, Some(&answers)).unwrap(), (vec![10, 11, 12], true));
+        assert!(group(99, Some(&answers)).is_err());
+        windows[0].focused = false;
+        windows[0].minimized = true;
+        assert_eq!(visibility_group(&windows, "client", 11, &workspaces, Some(&answers)).unwrap(), (vec![12, 10, 11], false));
+        answers.insert(12, Surface::Ordinary);
+        assert!(visibility_group(&windows, "client", 11, &workspaces, Some(&answers)).is_err());
+        answers.remove(&12);
+        assert!(visibility_group(&windows, "client", 11, &workspaces, Some(&answers)).is_err());
     }
 
     #[tokio::test]

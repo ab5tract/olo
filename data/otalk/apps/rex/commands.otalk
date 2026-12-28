@@ -79,7 +79,7 @@ view palettePages() for line rex.commands {
         }
         CommandItem("Choose a host", command: "client.host.switch")
         CommandItem("Pair a device", command: "client.pair_device")
-        CommandItem("Review host permissions", command: "client.permissions")
+        CommandItem("Review permissions and devices", command: "client.permissions")
     }
     CommandPage("Preferences", id: "choices", keywords: ["settings", "interface", "theme", "font", "notifications"]) {
         CommandPage("Appearance", id: "looks", groups: ["View", "Interface", "Themes"],

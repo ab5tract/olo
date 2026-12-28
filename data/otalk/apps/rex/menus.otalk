@@ -55,6 +55,7 @@ view workspaceMenus() for line rex.menus {
     AppMenu("Hosts", id: "hosts") {
         CommandItem("Routes and Forwards…", command: "rex.routes")
         CommandItem("Pair a Device…", command: "app.pair_device")
+        CommandItem("Permissions…", command: "client.permissions")
         Line()
         CommandItem("Add Host…", command: "app.add_host")
         CommandItem("Hosts and Ports…", command: "app.hosts")

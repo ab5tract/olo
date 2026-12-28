@@ -255,6 +255,15 @@ impl TerminalSurface {
         })
     }
 
+    /// Complete a page request only when its tool appears in the accepted view.
+    pub fn confirm_tools(&self, visible: impl FnOnce(&str) -> bool, cx: &mut WindowCx) {
+        if let Some(sheet) = self.0.read(cx).window_requests.pending_sheet()
+            && visible(sheet)
+        {
+            self.0.update(cx, |p, cx| p.page_presented(cx));
+        }
+    }
+
     pub fn open_sheet(&self, sheet: TerminalSheet, cx: &mut WindowCx) {
         self.open_tool(sheet, "", cx);
     }
@@ -278,7 +287,7 @@ impl TerminalSurface {
                 TerminalSheet::QuickApply => quick_terminal::layout::submit(p.id, data),
                 TerminalSheet::Appearance => preferences::open(Some("client.setting.interface.appearance.style")),
                 TerminalSheet::Palette => return p.execute_action("client.palette.toggle", None, cx),
-                TerminalSheet::Permissions => return p.execute_action("client.permissions", None, cx),
+                TerminalSheet::Permissions => return p.execute_action("host.permissions", None, cx),
                 TerminalSheet::Shortcuts => return p.execute_action("client.shortcuts.edit", None, cx),
                 TerminalSheet::Agents => migration::agents(),
                 TerminalSheet::Migration => migration::open(),

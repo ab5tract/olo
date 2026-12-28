@@ -125,7 +125,7 @@ impl RexWindow {
         let id = next_win_id();
         let role = WinRole::Activity(owner);
         let options = WindowOptions::new(navigator.activity_title(), 380., 480.).min_size(300., 210.).floating();
-        let handle = olo_kit::open_window(options, move |cx| {
+        let handle = crate::ui::open_tool_window(options, move |cx| {
             let mut view = RexWindow::new_panel(id, role, cx);
             view.presentation.navigator = Some(navigator);
             let field = search(cx);

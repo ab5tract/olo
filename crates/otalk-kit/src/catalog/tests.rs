@@ -1,4 +1,5 @@
 use super::*;
+use crate::controls::Props as _;
 use otalk_lang::{Inputs, compile};
 use otalk_runtime::Runtime;
 use serde_json::json;
@@ -288,7 +289,7 @@ fn german_rex_setup_and_host_guidance_follow_the_current_page() -> Result<()> {
     }
     let view = render(&mut vm, &mut words)?;
     let menu = view.walk().find(|n| n.key == "host-page").unwrap();
-    assert_eq!(menu.props["options"], json!(["Verbindung", "Sitzungen", "Server", "Wiederherstellung"]));
+    assert_eq!(menu.props["options"], json!(["Verbindung", "Sitzungen", "Server", "Wiederherstellung", "Berechtigungen"]));
     assert_eq!(view.walk().find(|n| n.key == "host-status").unwrap().text(), "Verbunden");
     vm.invoke(menu.callbacks["change"], &[json!(2)])?;
     let page = render(&mut vm, &mut words)?;
@@ -296,6 +297,15 @@ fn german_rex_setup_and_host_guidance_follow_the_current_page() -> Result<()> {
     assert!(advice.contains("ohne Anmeldung"), "{advice}");
     assert!(page.walk().any(|n| n.key == "host-access"));
     assert_eq!(vm.state()["hostPage"], "server");
+    let layout = page.walk().find(|n| n.kind == "TerminalLayout").unwrap();
+    vm.invoke(layout.callbacks["change"], &[json!("hosts:permissions")])?;
+    let access = render(&mut vm, &mut words)?;
+    assert_eq!(vm.state()["hostPage"], "permissions");
+    assert_eq!(access.walk().find(|n| n.key == "access-host").unwrap().text(), "Ausgewählter Host");
+    let sharing = access.walk().find(|n| n.key == "access-sharing").unwrap().text();
+    assert!(sharing.contains("„Bildschirm teilen“") && sharing.contains("„Teilen“ oder „Abbrechen“"), "{sharing}");
+    let sheets = access.walk().filter(|n| n.kind == "TerminalTool").map(|n| n.string("sheet")).collect::<Vec<_>>();
+    assert_eq!(sheets, ["host-grants", "host-access", "host-sound", "host-notifications"]);
     Ok(())
 }
 

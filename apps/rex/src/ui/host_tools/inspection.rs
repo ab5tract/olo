@@ -260,7 +260,7 @@ pub(super) fn open(key: &str, topic: Topic) {
     let key = key.to_owned();
     let screen = sign_in::screen();
     let options = WindowOptions::new(topic.title(), 480., 1.).dialog().fits_content();
-    olo_kit::open_window(options, move |cx| {
+    crate::ui::open_tool_window(options, move |cx| {
         olo_kit::agent::protect(cx, true);
         let watched = client.clone();
         let to = cx.messenger();

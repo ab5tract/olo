@@ -14,6 +14,7 @@ fn hostPages(flags: List<Text>) -> List<Text> for line rex.hosts {
     if flags.contains("ready") && flags.contains("server") { pages.add("server") }
     if flags.contains("manage") || flags.contains("package") { pages.add("updates") }
     pages.add("recovery")
+    pages.add("permissions")
     pages
 }
 
@@ -26,6 +27,7 @@ fn hostPageTitle(page: Text) -> Text for line rex.hosts {
         "server" => "Server"
         "updates" => "Updates"
         "recovery" => "Recovery"
+        "permissions" => "Permissions"
         _ => "Connection"
     }
 }
@@ -127,6 +129,10 @@ fn hostOperations(page: Text, flags: List<Text>) -> List<Text> for line rex.host
             tools.add("host-remove")
         }
     }
+    if page == "permissions" {
+        if flags.contains("local") || flags.contains("saved") { tools.add("host-grants") }
+        if flags.contains("ready") && flags.contains("server") { tools.add("host-access") }
+    }
     if page == "server" && flags.contains("ready") && flags.contains("server") {
         tools.add("host-details")
         tools.add("host-access")
@@ -161,12 +167,29 @@ view hostTools(page: Text, flags: List<Text>) for line rex.hosts {
     let current = if hostPages(flags).contains(page) { page } else { "connection" }
     let tools = hostOperations(current, flags)
     Section(density: .compact) {
-        Text(hostGuidance(current, flags), id: "host-guidance", name: "Host guidance", lines: 3)
+        if current == "permissions" {
+            if !tools.is_empty {
+                Text("Selected host", id: "access-host", emphasis: true)
+            }
+        } else {
+            Text(hostGuidance(current, flags), id: "host-guidance", name: "Host guidance", lines: 3)
+        }
         if !tools.is_empty {
             Toolbar(density: .compact) {
                 for tool in tools {
                     TerminalTool(tool, name: tool, id: tool)
                 }
+            }
+        }
+        if current == "permissions" {
+            Text("On this computer", id: "access-desktop", emphasis: true)
+            if !window.short {
+                Text("Review sound devices and app notifications here. When “Share Screen” opens, choose a window or screen and click “Share”, or click “Cancel”.",
+                    id: "access-sharing", lines: 5)
+            }
+            Toolbar(density: .compact) {
+                TerminalTool("host-sound", name: "Sound Preferences…", id: "host-sound")
+                TerminalTool("host-notifications", name: "Notifications…", id: "host-notifications")
             }
         }
     }
