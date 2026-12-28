@@ -831,6 +831,104 @@ async fn pinned_creator_options_follow_each_selected_revision() -> Result {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "needs the four verified OLO_REX_TEST_BUILDS archives unpacked by version"]
+async fn pinned_client_membership_and_window_transfer() -> Result {
+    let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_BUILDS").ok_or("Set OLO_REX_TEST_BUILDS")?);
+    for (version, maximum) in PINNED_BUILDS {
+        let server = Scratch::start_with(Some(root.join(version).join("rex"))).await?.ok_or("Could not launch the selected server")?;
+        timeout(Duration::from_secs(20), client_membership_and_transfer(&server, version, maximum)).await??;
+        eprintln!("PASS {version} client inspection, detach and transfer at 21 and 22");
+    }
+    Ok(())
+}
+
+// Check a peer by its ID even when both clients have the same label.
+// Keep principals, action arguments and session IDs out of the test output.
+async fn inspect_peer(caller: &ControlClient, target: &str, sessions: &[String], action: &str) -> Result {
+    #[derive(serde::Deserialize)]
+    struct Inspection {
+        client: ConnectedClient,
+        actions: Option<Vec<KeymapAction>>,
+    }
+    let clients = caller.client_list().await?.payload;
+    assert_eq!(clients.len(), 2);
+    let listed = clients.iter().find(|c| c.client_id == target).ok_or("Missing peer in client.list")?;
+    let report = caller.call::<Inspection>("client.inspect", Some(json!({"client_id":target}))).await?.payload;
+    assert!(report.client.client_id == target && report.client.principal == listed.principal);
+    assert!(report.client.connected_at == listed.connected_at && !listed.connected_at.is_empty());
+    for client in [listed, &report.client] {
+        assert!(client.info.as_ref().is_some_and(|info| info.label.as_deref() == Some("Fixture") && info.kind.as_deref() == Some("app")));
+        assert!(client.session_ids.as_deref().unwrap_or_default() == sessions);
+    }
+    let actions = report.actions.unwrap_or_default();
+    assert!(actions.len() == 1 && actions[0].name == action);
+    Ok(())
+}
+
+async fn client_membership_and_transfer(server: &Scratch, version: &str, maximum: u32) -> Result {
+    let (writer, mut events) = server.connect_with_range(ApiRange::pinned(22)).await?;
+    let (reader, _events) = server.connect_with_range(ApiRange::pinned(21)).await?;
+    writer.session_bootstrap("all", None, Some(&[]), &[]).await?;
+    let writer_id = writer.client_id().ok_or("Missing writer ID")?;
+    let reader_id = reader.client_id().ok_or("Missing reader ID")?;
+    assert!(writer_id != reader_id);
+    let declare = |name: &str| [KeymapAction { name: name.to_owned(), kind: Some("client".into()), ..Default::default() }];
+    for (client, selected, action) in [(&writer, 22, "fixture.writer"), (&reader, 21, "fixture.reader")] {
+        assert_eq!((client.api_revision(), client.welcome.api_server_revision), (selected, maximum));
+        assert_eq!(client.server_version().await?.payload.version, version);
+        client.client_set_label("Fixture").await?;
+        client.client_keymap(&declare(action), &[], &[]).await?;
+    }
+    let (from, tab, pane) = server.session(&writer, "Source").await?;
+    let (to, other, sibling) = server.session(&writer, "Destination").await?;
+    writer.session_attach(&from).await?;
+    writer.session_attach(&to).await?;
+    reader.session_attach(&from).await?;
+    let mut both = [from.clone(), to.clone()];
+    both.sort_unstable();
+    inspect_peer(&reader, writer_id, &both, "fixture.writer").await?;
+    inspect_peer(&writer, reader_id, std::slice::from_ref(&from), "fixture.reader").await?;
+
+    let pid = writer.terminal_process(&from, &pane).await?.payload.child.ok_or("Missing source shell")?.pid;
+    reader.session_detach(&from).await?;
+    reader.client_keymap(&declare("fixture.changed"), &[], &[]).await?;
+    inspect_peer(&writer, reader_id, &[], "fixture.changed").await?;
+    let scoped = reader.call_raw("client.list", Some(json!({"session_id":from}))).await?.payload;
+    assert!(scoped["clients"].as_array().is_some_and(|items| items.len() == 1 && items[0]["client_id"].as_str() == Some(writer_id)));
+    reader.session_attach(&from).await?;
+    reader.session_attach(&to).await?;
+    inspect_peer(&writer, reader_id, &both, "fixture.changed").await?;
+
+    // Leave a second tab behind so both session revisions remain observable.
+    writer.session_new_window_with_focus(&from, None, Some(json!({"command":["/bin/bash"], "cwd":server.dir.join("home")})), false).await?;
+    let denied = reader.session_transfer_window(&from, &tab, &to, Some(&other), Some(true)).await;
+    assert!(matches!(denied, Err(RexError::UnsupportedRevision { selected: 21, required: 22, .. })));
+    let left = writer.session_view(&from).await?.payload;
+    let right = writer.session_view(&to).await?.payload;
+    assert!(left.find_block(&pane).is_some() && right.find_block(&pane).is_none());
+    let transfer = writer.session_transfer_window(&from, &tab, &to, Some(&other), Some(true)).await?.payload;
+    assert!(transfer.revision > left.revision && transfer.to_revision > right.revision);
+    for client in [&writer, &reader] {
+        let left = client.session_view(&from).await?.payload;
+        let right = client.session_view(&to).await?.payload;
+        assert!(left.revision >= transfer.revision && right.revision >= transfer.to_revision);
+        assert!(left.find_block(&pane).is_none());
+        assert!(right.find_block(&pane).is_some_and(|(window, _, _)| window.window_id == tab));
+        assert!(right.find_block(&sibling).is_some_and(|(window, _, _)| window.window_id == other));
+        assert!(right.windows.first().is_some_and(|w| w.window_id == tab));
+        assert!(client.terminal_process(&to, &pane).await?.payload.child.is_some_and(|child| child.pid == pid));
+    }
+    reader.close();
+    event(&mut events, |e| matches!(e, ControlEvent::ClientLeft { client_id } if client_id == reader_id)).await?;
+    assert!(matches!(writer.call_raw("client.inspect", Some(json!({"client_id":reader_id}))).await, Err(RexError::Api(_))));
+    let remaining = writer.client_list().await?.payload;
+    assert!(remaining.len() == 1 && remaining[0].client_id == writer_id);
+    writer.session_destroy(&from).await?;
+    writer.session_destroy(&to).await?;
+    Ok(())
+}
+
 /// All six connections see the same private session. Hold the installed
 /// build fixed while crossing the Undo, tiled zoom and creation boundaries.
 #[tokio::test]
