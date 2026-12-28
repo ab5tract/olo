@@ -135,6 +135,7 @@ async fn unix_forwards_connect_only_the_owner_and_resume_after_interruption() ->
         timeout(Duration::from_secs(3), control.disconnected()).await?;
         (control, events) = server.connect().await?;
         control.session_bootstrap("all", None, None, &[]).await?;
+        control.session_attach(&session).await?;
         let handle = record.restore(control.clone(), endpoint.clone(), None).await?;
         timeout(Duration::from_secs(6), round_trip(&listener, &socket, &control, &mut events, &handle)).await??;
 
@@ -143,9 +144,27 @@ async fn unix_forwards_connect_only_the_owner_and_resume_after_interruption() ->
             let (other, _) = server.connect().await?;
             other.session_bootstrap("all", None, None, &[]).await?;
             control.session_disown_block(&session, handle.block()).await?;
-            let takeover = other.session_own_block(&session, handle.block()).await?;
-            assert!(!handle.release(&previous, takeover.seq));
-            assert!(handle.release(&control, takeover.seq));
+            other.session_own_block(&session, handle.block()).await?;
+            // The other client's RPC watermark cannot order events on the
+            // original connection. Follow the ownership event the hub sees.
+            let owner = other.client_id().ok_or("missing new client ID")?;
+            let revoked = timeout(Duration::from_secs(3), async {
+                loop {
+                    let event = events.recv().await.ok_or("the original client disconnected")?;
+                    if let ControlEvent::BlockOwnerChanged { session_id, block_id, owner: Some(next) } = event.event
+                        && session_id == session
+                        && block_id == handle.block()
+                        && next == owner
+                    {
+                        break Ok::<_, &'static str>(event.seq);
+                    }
+                }
+            })
+            .await??;
+            assert_ne!(revoked, 0);
+            assert!(!handle.release(&previous, revoked));
+            assert!(!handle.release(&other, revoked));
+            assert!(handle.release(&control, revoked));
             timeout(Duration::from_secs(3), stopped).await?;
             // The original listener must not close the other client's block.
             other.tunnel_info(&session, handle.block()).await?;
