@@ -318,3 +318,78 @@ fn a_forwarded_key_releases_once_on_focus_loss_before_key_up() {
     desk.hub.rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), barrier()).await.unwrap().unwrap() });
     assert!(requests.try_recv().is_err());
 }
+
+#[test]
+fn legacy_shortcut_names_keep_their_commands_and_arguments() {
+    let Some(_desk) = crate::ui::client_tests::Desk::open_otalk("ui::shortcuts::tests::legacy_shortcut_names_keep_their_commands_and_arguments") else { return };
+    // Resolve the binding without sending its command to the workspace.
+    let key = KeyDownEvent { keystroke: olo_kit::Keystroke::parse("ctrl-f8").unwrap(), is_held: false };
+    let mut seen = HashSet::new();
+    let mut check = |old: &str, current: &str, args: Option<Value>| {
+        assert!(seen.insert(old.to_owned()), "{old} listed twice");
+        let binding = KeymapBinding { keys: vec!["ctrl+f8".into()], action: old.into(), ..Default::default() };
+        let mut engine = KeymapEngine::new(&[binding], &[], &[]);
+        let matched = engine.handle_event(&key, false, None, Some("com.superlogical.terminal"), |_, _| true);
+        let KeyMatch::Execute { target: KeyTarget::Client, action, args: actual, .. } = matched else { panic!("{old} did not match a local command") };
+        let decoded = keymap::decode_action(&action, actual).unwrap_or_else(|e| panic!("{old} failed to decode: {e}"));
+        assert_eq!(decoded.id, current, "{old}");
+        assert_eq!(decoded.args, args, "{old}");
+        assert_eq!(decoded.provider, keymap::action_spec(current).unwrap().provider, "{old}");
+    };
+    for (old, current) in [
+        ("app.new_window", "client.window.new"),
+        ("app.close_window", "client.window.close"),
+        ("app.settings", "client.settings"),
+        ("app.diagnostics", "client.diagnostics"),
+        ("app.pair_device", "client.pair_device"),
+        ("app.add_host", "client.host.add"),
+        ("window.new", "client.tab.new"),
+        ("window.close", "client.tab.close"),
+        ("window.rename", "client.tab.rename"),
+        ("window.next", "client.tab.next"),
+        ("window.previous", "client.tab.previous"),
+        ("back", "client.navigate.back"),
+        ("forward", "client.navigate.forward"),
+        ("layer.new_floating", "pane.new_floating"),
+        ("pane.zoom_toggle", "pane.zoom"),
+        ("app.view_activity", "pane.view_activity"),
+        ("terminal.paste", "pane.paste"),
+        ("terminal.copy", "pane.copy"),
+        ("terminal.select_all", "pane.select_all"),
+        ("terminal.prompt_prev", "client.prompt.previous"),
+        ("terminal.prompt_next", "client.prompt.next"),
+        ("terminal.scroll_page_up", "client.scroll.page_up"),
+        ("terminal.scroll_page_down", "client.scroll.page_down"),
+        ("terminal.scroll_top", "client.scroll.top"),
+        ("terminal.scroll_bottom", "client.scroll.bottom"),
+        ("files.quick_look", "client.quick_look"),
+        ("terminal.find", "client.find.open"),
+        ("terminal.find_next", "client.find.next"),
+        ("terminal.find_previous", "client.find.previous"),
+        ("terminal.font_increase", "client.font.increase"),
+        ("terminal.font_decrease", "client.font.decrease"),
+        ("terminal.font_reset", "client.font.reset"),
+        ("app.toggle_sidebar", "client.sidebar.toggle"),
+        ("app.reload_config", "client.config.reload"),
+    ] {
+        check(old, current, None);
+    }
+    for (old, current, direction) in [
+        ("window.move_left", "client.tab.move.backward", "backward"),
+        ("window.move_right", "client.tab.move.forward", "forward"),
+        ("pane.split_right", "pane.split.right", "right"),
+        ("pane.split_down", "pane.split.down", "down"),
+        ("pane.split_best_fit", "pane.split.auto", "auto"),
+        ("pane.focus_left", "pane.focus.left", "left"),
+        ("pane.focus_right", "pane.focus.right", "right"),
+        ("pane.focus_up", "pane.focus.up", "up"),
+        ("pane.focus_down", "pane.focus.down", "down"),
+    ] {
+        check(old, current, Some(json!({"direction":direction})));
+    }
+    for i in 1..=9 {
+        check(&format!("window.select_{i}"), "client.tab.goto", Some(json!({"index":i})));
+    }
+    let aliases: HashSet<_> = keymap::action_catalog().iter().flat_map(|spec| spec.aliases.iter().map(|s| s.to_string())).collect();
+    assert_eq!(seen, aliases);
+}

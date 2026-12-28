@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 #[path = "live/early.rs"]
 mod early;
+#[path = "live/helper.rs"]
+mod helper;
 #[path = "live/providers.rs"]
 mod providers;
 mod scratch;

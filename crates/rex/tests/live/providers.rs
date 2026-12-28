@@ -148,6 +148,59 @@ async fn the_selected_revision_and_catalog_choose_the_audio_format() -> Result {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "read only the private preview and snapshot catalogs, with pairing and routing off"]
+async fn advertised_capabilities_do_not_enable_devices_or_host_routes() -> Result {
+    use olo_rex_client::data::{MICROPHONE, SPEAKER};
+    const ADMIT: &str = "server.pairing.admit";
+    for (version, maximum) in PINNED_BUILDS {
+        if maximum < 69 {
+            continue;
+        }
+        let server = start(version).await?;
+        for revision in [68, 69, 75].into_iter().filter(|&rev| rev <= maximum) {
+            let ctrl = pinned(&server, version, revision).await?;
+            let help = ctrl.call_raw("help.all", None).await?.payload;
+            let methods = help["methods"].as_array().ok_or("Missing API list")?;
+            let method = |key: &str| methods.iter().find(|item| item["name"] == key);
+            let guest = revision >= 69;
+            assert_eq!(ctrl.supports(ADMIT), guest);
+            assert_eq!(method(ADMIT).is_some(), guest);
+            if let Some(admit) = method(ADMIT) {
+                for field in ["device_id", "session_id", "block_id"] {
+                    assert!(admit["input_schema"]["properties"].get(field).is_some());
+                }
+            }
+            let create = method("session.new_block").ok_or("Missing hosted block contract")?;
+            assert!(create["input_schema"]["properties"].get("host").is_some());
+            let status = method("server.status").ok_or("Missing server status")?;
+            let fields = &status["output_schema"]["properties"];
+            assert!(fields["tailscale"]["properties"].get("outbound").is_some());
+            assert!(fields["pairing"]["properties"].get("devices").is_some());
+            if guest {
+                assert!(fields["pairing"]["properties"].get("guests").is_some());
+            }
+            let creators = ctrl.block_creator_list().await?.payload;
+            for flavor in [BROWSER, VIEWER] {
+                assert!(creators.creators.iter().any(|c| c.availability.as_ref().is_none_or(|a| a.is_ready())
+                    && c.flavors.iter().any(|f| f.flavor == flavor)));
+            }
+            assert_eq!(ctrl.audio_protocol("com.superlogical.audio.microphone"), Some(MICROPHONE));
+            assert_eq!(ctrl.audio_protocol("com.superlogical.audio.speaker"), Some(SPEAKER));
+            let status = ctrl.server_status().await?.payload;
+            let pairing = status.pairing.ok_or("Missing pairing state")?;
+            assert!(pairing.state == "off" && pairing.open_until.is_none() && pairing.request.is_none());
+            assert!(pairing.devices.is_empty() && pairing.guests.is_empty());
+            let network = status.tailscale.ok_or("Missing tailnet state")?;
+            assert!(network.state == "disabled" && network.outbound != Some(true));
+            assert!(ctrl.hosts_list().await?.payload.hosts.is_empty());
+            assert!(ctrl.session_list().await?.payload.is_empty());
+            eprintln!("PASS {version} API {revision} guest method={guest}, paired and routed devices off, media formats read only");
+        }
+    }
+    Ok(())
+}
+
 async fn select_last(ctrl: &ControlClient, sid: &str, browser: &str, wanted: &OpenItem) -> Result {
     // Directory enumeration can finish after session.new_window returns.
     timeout(Duration::from_secs(5), async {
@@ -200,18 +253,12 @@ async fn browser_folder_changes_follow_the_selected_api() -> Result {
         let parent = server.dir.join("home");
         let path_is = |name: &str, folder: &std::path::Path| name.trim_end_matches('/').ends_with(folder.to_str().unwrap());
         let description = reader.session_describe_block(&sid, &bid).await?.payload;
-        let advertised = description.api.as_ref().is_some_and(|api| api.methods.contains_key("pwd"));
-        let before = match report(&reader).await {
-            Ok(reply) => reply.payload.pwd,
-            Err(RexError::Api(err)) if !advertised => {
-                eprintln!("{version} API 61 browser has no pwd method in its catalog, block.method returned {}", err.status);
-                None
-            }
-            Err(error) => return Err(error.into()),
-        };
-        if let Some(path) = &before {
-            assert!(path_is(path, &parent.join("Reading")));
-        }
+        assert_eq!(description.block.block_id.as_deref(), Some(bid.as_str()));
+        assert_eq!(description.block.creator_name, "com.superlogical.fs");
+        assert_eq!(description.block.flavor, BROWSER);
+        assert!(description.api.as_ref().is_some_and(|api| api.methods.contains_key("pwd")));
+        let before = report(&reader).await?.payload.pwd.ok_or("Missing browser folder at API 61")?;
+        assert!(path_is(&before, &parent.join("Reading")));
         call(&owner, &sid, &bid, "com.superlogical.fs.go_parent", None).await?;
         let changed = event(&mut events, |ev| {
             matches!(ev,
@@ -222,14 +269,12 @@ async fn browser_folder_changes_follow_the_selected_api() -> Result {
         })
         .await?;
         let ControlEvent::BlockEvent { payload, .. } = changed else { unreachable!() };
-        if advertised || before.is_some() {
-            let after = report(&reader).await?.payload.pwd.ok_or("Missing new folder")?;
-            assert!(path_is(&after, &parent));
-            assert!(payload["pwd"].as_str() == Some(after.as_str()));
-        }
+        let after = report(&reader).await?.payload.pwd.ok_or("Missing new folder")?;
+        assert!(path_is(&after, &parent));
+        assert!(payload["pwd"].as_str() == Some(after.as_str()));
         assert!(items.iter().all(|item| std::path::Path::new(&item.path).is_file()));
         owner.session_destroy(&sid).await?;
-        eprintln!("PASS {version} API 61 browser pwd_changed reached the parent, method={} advertised={advertised} API60_method={old_report}", before.is_some());
+        eprintln!("PASS {version} API 61 browser folder reads and event matched, API60_method={old_report}");
     }
     Ok(())
 }
