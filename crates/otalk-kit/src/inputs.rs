@@ -357,6 +357,7 @@ impl Inputs {
                             }
                         }
                         f.set_name(node.string("name").to_owned(), cx);
+                        f.set_path(node.kind == "Field" && !readout && !node.flag("secret") && node.flag("path"), cx);
                         if !readout {
                             f.set_font((count || node.flag("mono")).then(|| style::mono_font(olo_kit::FontWeight::NORMAL)), node.font_size(), cx);
                         }

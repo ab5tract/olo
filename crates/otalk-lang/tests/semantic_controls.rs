@@ -56,6 +56,26 @@ fn completions_and_documentation_include_native_layout_choices() {
 }
 
 #[test]
+fn field_path_is_an_optional_display_flag() {
+    let field = guide::operations("Field").into_iter().find(|op| op.name == "Field").unwrap();
+    let path = field.arguments.iter().find(|arg| arg.name == "path").unwrap();
+    assert_eq!(path.ty, "Bool");
+    assert!(!path.required);
+    let file = &guide::operations("opens_file")[0].arguments[0];
+    assert_eq!(file.name, "path");
+    assert_eq!(file.ty, "Text");
+
+    let app = r#"app Files {
+        state path = "Reports/Friday.txt"
+        view { Field(path, name: "File", path: true, change: s => path = s) }
+    }"#;
+    index(app);
+    let wrong = app.replace("path: true", "path: path");
+    let error = compile(Inputs { app: &wrong, ..Default::default() }).unwrap_err().show();
+    assert!(error.contains("Bool"), "{error}");
+}
+
+#[test]
 fn local_names_still_resolve_to_the_apps_types() {
     let idx = index(
         r#"app Reading {

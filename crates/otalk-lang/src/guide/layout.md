@@ -108,6 +108,13 @@ app Delivery {
 }
 ```
 
+For a file name or path, use a single-line field such as
+`Field(filename, name: "Name", path: true, change: s => filename = s)`.
+The first argument holds the text. The `path` flag changes only how Olo
+shows it. When a long name won’t fit, the idle field shows both ends
+with an ellipsis in the middle. Hover or edit to see the full name.
+Checks and screen readers still get the full text.
+
 A `DatePicker` accepts a typed date or a day from the calendar. If the
 window has one date field and enough room, Olo can show the month
 below the field. Otherwise it opens a popup. Press Alt+Down to enter

@@ -103,6 +103,9 @@ pub struct TextField {
     name: SharedString,
     unlabelled: bool,
     may_shorten: bool,
+    path: bool,
+    /// Byte offsets in the original name on either side of the ellipsis.
+    path_gap: Cell<Option<PathGap>>,
     undo: Vec<(String, Range<usize>)>,
     redo: Vec<(String, Range<usize>)>,
     /// A run of typing (when, and where it got to): one undo step, as the
@@ -197,6 +200,8 @@ impl TextField {
             name: SharedString::default(),
             unlabelled: false,
             may_shorten: false,
+            path: false,
+            path_gap: Cell::new(None),
             undo: Vec::new(),
             typed: None,
             replace_next_typed: None,
@@ -233,6 +238,21 @@ impl TextField {
     pub fn may_shorten(mut self) -> Self {
         self.may_shorten = true;
         self
+    }
+
+    /// Keep the beginning, end and extension of a long file name visible
+    /// while idle. Editing, copying and the agent tree use the full text.
+    pub fn path(mut self) -> Self {
+        self.path = true;
+        self
+    }
+
+    /// A change of presentation keeps the text, selection and composition.
+    pub fn set_path(&mut self, path: bool, cx: &mut Cx<Self>) {
+        if self.path != path {
+            self.path = path;
+            cx.notify();
+        }
     }
 
     /// Several lines, wrapped to its width; Return sends (`Entered`)
@@ -1098,7 +1118,10 @@ impl TextField {
             return self.from_shown(self.shown_index_at(point(local.x, local.y + self.scroll.get())));
         }
         match (self.line.borrow().as_ref(), self.drawn.get()) {
-            (Some(line), Some(drawn)) => self.from_shown(line.closest_index_for_x(at.x - drawn.origin.x)),
+            (Some(line), Some(drawn)) => {
+                let at = line.closest_index_for_x(at.x - drawn.origin.x);
+                self.from_shown(self.path_gap.get().map_or(at, |gap| gap.original(at)))
+            }
             _ => 0,
         }
     }
@@ -1112,6 +1135,14 @@ impl TextField {
         cx.focus();
         self.selecting = true;
         let at = self.index_at(event.position, cx);
+        // Opening a shortened name at the suffix should keep the rest
+        // of that suffix visible while the user drags or clicks again.
+        if self.path_gap.get().is_some_and(|gap| at >= gap.end)
+            && let Some(drawn) = self.drawn.get()
+        {
+            // Paint clamps this to the last scroll position.
+            self.scroll_x.set(drawn.size.width);
+        }
         if event.click_count >= 2 {
             // A word (or, a third time, everything).
             if event.click_count >= 3 {
@@ -1188,7 +1219,8 @@ impl TextField {
             return Some(Bounds { origin: point(o.x + a.x, o.y + a.y), size: size(px(1.0), self.line_height.get()) });
         }
         let line = self.line.borrow();
-        let x = drawn.origin.x + line.as_ref()?.x_for_index(self.to_shown(self.caret()));
+        let at = self.to_shown(self.caret());
+        let x = drawn.origin.x + line.as_ref()?.x_for_index(self.path_gap.get().map_or(at, |gap| gap.visible(at, false)));
         Some(Bounds { origin: point(x, drawn.top()), size: size(px(1.0), drawn.size.height) })
     }
 
@@ -1596,21 +1628,30 @@ impl TextField {
         // edge with nothing to say so, mid-word ("…cmake, go, jav" read
         // as the list's end: both reviewers, four times, 2026-11-20). (In
         // the one colour: a field's coloured parts are for editing.)
+        let path = field.path && !field.secret && !field.password;
+        let mut gap = None;
         let cut = (tip && field.marked.is_none()).then(|| {
-            let fit = if bare { style::fit_secret(g, text.clone(), size_px, &field.face(), bounds.size.width) } else { style::fit(g, text.clone(), size_px, &field.face(), bounds.size.width) };
-            let shown = whole_words(&text, fit);
+            let shown = if path && line.width > bounds.size.width {
+                let (shown, hidden) = PathGap::fit(&text, |s| shape(g, s.to_owned().into(), &[TextRun { len: s.len(), ..plain.clone() }]).width <= bounds.size.width);
+                gap = Some(hidden);
+                shown.into()
+            } else {
+                let fit = if bare { style::fit_secret(g, text.clone(), size_px, &field.face(), bounds.size.width) } else { style::fit(g, text.clone(), size_px, &field.face(), bounds.size.width) };
+                whole_words(&text, fit)
+            };
             shape(g, shown.clone(), &[TextRun { len: shown.len(), ..plain.clone() }])
         });
-        if cut.is_some() && line.width > bounds.size.width && !field.may_shorten {
+        if cut.as_ref().is_some_and(|shown| gap.is_none() || shown.width > bounds.size.width) && line.width > bounds.size.width && !field.may_shorten {
             crate::review::field_cut(g, bounds, &field.name, line.width);
         }
+        let painted = cut.as_ref().filter(|_| gap.is_some()).unwrap_or(&line);
         // (A line longer than the field scrolls across it: what the field
         // cuts is scrolled out of sight, not cut off.)
         crate::review::scroll_area(g, bounds);
         g.with_content_mask(Some(ContentMask { bounds }), |g| {
             if !selected.is_empty() {
-                let x0 = left + line.x_for_index(selected.start);
-                let x1 = left + line.x_for_index(selected.end);
+                let x0 = left + painted.x_for_index(gap.map_or(selected.start, |g| g.visible(selected.start, false)));
+                let x1 = left + painted.x_for_index(gap.map_or(selected.end, |g| g.visible(selected.end, true)));
                 let sel = Bounds::from_corners(point(x0, top), point(x1, top + height));
                 // The kit's selection: the highlight, see-through.
                 style::fill_rect(g, sel, style::selection_behind(&palette, focused));
@@ -1633,12 +1674,13 @@ impl TextField {
                 let w = style::hairline(g);
                 style::fill_rect(g, Bounds { origin: point(x, top), size: size(w, height) }, style::c(palette.navigation_base));
             }
-            // Cut off the field's end (never a secret's): whole in a tip.
+            // A tip gives the whole value unless the field holds a secret.
             if tip && !bare {
                 g.note_cut(text.clone(), bounds);
             }
         });
-        *self.line.borrow_mut() = Some(line);
+        self.path_gap.set(gap);
+        *self.line.borrow_mut() = Some(cut.filter(|_| gap.is_some()).unwrap_or(line));
         self.drawn.set(Some(drawn));
         self.scroll_x.set(scroll_x);
     }
@@ -1798,417 +1840,36 @@ pub fn text_field<V: View>(cx: &mut Cx<V>, build: impl FnOnce(TextField) -> Text
 }
 
 #[cfg(test)]
-mod whole_words_tests {
-    use super::whole_words;
+mod whole_words_tests;
 
-    #[test]
-    fn a_cut_inside_a_word_goes_back_to_the_last_whole_one() {
-        let names = "rustc, cargo, cc1, cmake, go, javac, gradle";
-        // Cut inside "go" and inside "javac": back to the name before.
-        assert_eq!(whole_words(names, "rustc, cargo, cc1, cmake, g…".into()).as_ref(), "rustc, cargo, cc1, cmake…");
-        assert_eq!(whole_words(names, "rustc, cargo, cc1, cmake, go, jav…".into()).as_ref(), "rustc, cargo, cc1, cmake, go…");
-        // Cut between names already (the kit's cut drops the comma): as it is.
-        assert_eq!(whole_words(names, "rustc, cargo, cc1, cmake, go…".into()).as_ref(), "rustc, cargo, cc1, cmake, go…");
-        // One long word, or a path: nowhere to go back to.
-        assert_eq!(whole_words("/home/someone/a-very-long-name", "/home/someone/a-very-lo…".into()).as_ref(), "/home/someone/a-very-lo…");
-        assert_eq!(whole_words("incomprehensibilities", "incompreh…".into()).as_ref(), "incompreh…");
-        // Not cut at all: as it is.
-        assert_eq!(whole_words("Olo", "Olo".into()).as_ref(), "Olo");
-        // A sentence: at a word's end, its comma gone with it.
-        assert_eq!(whole_words("Several words, then more of them", "Several words, then mo…".into()).as_ref(), "Several words, then…");
+/// The idle line and the editor use different byte positions after a
+/// middle ellipsis. The suffix still needs to take clicks and selections.
+#[derive(Clone, Copy)]
+struct PathGap {
+    start: usize,
+    end: usize,
+}
+
+impl PathGap {
+    fn fit(full: &str, fits: impl Fn(&str) -> bool) -> (String, Self) {
+        let (shown, range) = style::fit_name_with_gap(full, fits);
+        (shown, Self { start: range.start, end: range.end })
     }
 
-    /// What the cut adds to a paint of a field that isn't being edited
-    /// and whose text runs past it (`cargo test --release -p olo-kit
-    /// what_the_cut_costs -- --ignored --nocapture`).
-    #[test]
-    #[ignore = "a timing, to read"]
-    fn what_the_cut_costs() {
-        use crate::style;
-        use olo_interface::{Hsla, SharedString, TextRun, px};
-        let ts = olo_interface::thread_text_system();
-        let text: SharedString = "rustc, cargo, cc1, cc1plus, cc, c++, gcc, g++, clang, clang++, ld, ld.lld, lld, mold, ld.bfd, ld.gold, as, make, ninja, cmake, go, javac, gradle, npm, bun".into();
-        let font = style::ui_font(olo_interface::FontWeight::NORMAL);
-        let run = |len| TextRun { len, font: font.clone(), color: Hsla::default(), background_color: None, underline: None, strikethrough: None, size: None };
-        let once = || {
-            let shown = whole_words(&text, style::fit_with(&ts, text.clone(), style::PLAIN_SIZE, &font, px(620.0)));
-            ts.shape_line(shown.clone(), px(style::PLAIN_SIZE), &[run(shown.len())], None).width
-        };
-        let whole = || ts.shape_line(text.clone(), px(style::PLAIN_SIZE), &[run(text.len())], None).width;
-        assert!(once() < px(620.0) && whole() > px(620.0));
-        let n = 20_000;
-        let t = std::time::Instant::now();
-        for _ in 0..n {
-            std::hint::black_box(whole());
+    fn original(self, at: usize) -> usize {
+        if at <= self.start { at } else { self.end + at.saturating_sub(self.start + '…'.len_utf8()) }
+    }
+
+    fn visible(self, at: usize, end: bool) -> usize {
+        if at <= self.start {
+            at
+        } else if at < self.end && !end {
+            self.start
+        } else {
+            self.start + '…'.len_utf8() + at.saturating_sub(self.end)
         }
-        let plain = t.elapsed();
-        let t = std::time::Instant::now();
-        for _ in 0..n {
-            std::hint::black_box(once());
-        }
-        let cut = t.elapsed();
-        println!("the line as it was painted: {:.2} µs; the cut besides: {:.2} µs", plain.as_secs_f64() * 1e6 / f64::from(n), cut.as_secs_f64() * 1e6 / f64::from(n));
     }
 }
 
 #[cfg(test)]
-mod input_method_tests {
-    use std::{
-        sync::mpsc,
-        time::{Duration, Instant},
-    };
-
-    use olo_interface::{Child, Cx, Element, TextInputEvent, View, WindowHandle};
-
-    use super::{TextField, TextFieldEvent, text_field};
-
-    /// A window with one field.
-    struct Form {
-        field: Child<TextField>,
-        changes: usize,
-    }
-
-    impl View for Form {
-        type Message = ();
-
-        fn body(&mut self, _: &mut Cx<Self>) -> Element {
-            self.field.element()
-        }
-    }
-
-    /// `f` on the window's looper, what it changed shown, and what it gave.
-    fn on<R: Send + 'static>(window: &WindowHandle<Form>, deadline: Instant, f: impl FnOnce(&mut Form, &mut Cx<Form>) -> R + Send + 'static) -> R {
-        let (tx, rx) = mpsc::channel();
-        window.update(move |form, cx| {
-            let _ = tx.send(f(form, cx));
-        });
-        let (flushed, done) = mpsc::channel();
-        window.with(move |cx| {
-            // A pointer event can still need the previous layout.
-            cx.flush_then(move |_| {
-                let _ = flushed.send(());
-            });
-        });
-        done.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the window draws");
-        rx.try_recv().expect("the window answers")
-    }
-
-    #[test]
-    fn centered_digits_place_the_caret_under_the_pointer() {
-        use olo_interface::{MouseButton, point, px};
-
-        let _lint = crate::lint::Lint::new();
-        let window =
-            crate::open_window(crate::WindowOptions::new("Count", 241., 80.), |cx| Form { field: text_field(cx, |f| f.name("Count").align(super::Align::Center).with_text("12")), changes: 0 });
-        let field = || crate::lint::nodes(&window).into_iter().find(|n| n.role == "TextInput").unwrap();
-        for scale in [1., 1.25, 1.5, 1.75, 2.] {
-            crate::lint::drawn(&window, move |cx| cx.set_headless_scale(scale));
-            crate::lint::until_drawn(&window, "the scaled count", move |_, cx| cx.scale_factor() == scale);
-            let line = crate::lint::drawn(&window, crate::review::drawn_text).into_iter().find(|t| t.label == "12").unwrap();
-            let field = field();
-            assert!((line.rect.center().x - (field.x + field.width * 0.5)).abs() * scale <= 0.51, "{scale}×");
-        }
-        let field = field();
-        let at = point(px(field.x + field.width * 0.5), px(field.y + field.height * 0.5));
-        let deadline = Instant::now() + crate::lint::DRAWN_GUARD;
-        for down in [true, false] {
-            on(&window, deadline, move |_, cx| cx.headless_button(at, MouseButton::Left, down)).recv_timeout(crate::lint::DRAWN_GUARD).unwrap();
-        }
-        on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Insert("3".into())));
-        assert_eq!(on(&window, deadline, |form, cx| form.field.read(cx).text().to_owned()), "132");
-        window.close();
-    }
-
-    #[test]
-    fn changing_a_fields_font_and_label_keeps_its_composition() {
-        let wait = crate::lint::DRAWN_GUARD;
-        let deadline = Instant::now() + wait;
-        let _lint = crate::lint::Lint::new();
-        let window = crate::open_window(crate::WindowOptions::new("Field", 240., 80.), |cx| Form { field: text_field(cx, |f| f.name("First").with_text("A")), changes: 0 });
-        on(&window, deadline, |form, cx| form.field.focus(cx));
-        on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Mark("木".into())));
-        on(&window, deadline, |form, cx| {
-            form.field.update(cx, |field, cx| {
-                assert!(field.is_composing());
-                field.set_name("Second", cx);
-                field.set_font(Some(crate::style::mono_font(olo_interface::FontWeight::NORMAL)), 16., cx);
-                field.set_keeps_enter(true);
-            });
-        });
-        on(&window, deadline, |form, cx| {
-            let field = form.field.read(cx);
-            assert!(field.is_composing() && field.keeps_enter);
-            assert_eq!(field.text(), "A木");
-            assert_eq!(field.name.as_ref(), "Second");
-            assert_eq!(field.face(), crate::style::mono_font(olo_interface::FontWeight::NORMAL));
-            assert_eq!(field.font_size, 16.);
-            assert!(field.drawn.get().is_some());
-        });
-        on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Insert("木曜".into())));
-        on(&window, deadline, |form, cx| {
-            form.field.update(cx, |field, cx| {
-                assert_eq!(field.text(), "A木曜");
-                field.undo_step(cx);
-                assert_eq!(field.text(), "A");
-            });
-        });
-        window.close();
-    }
-
-    #[test]
-    fn a_discarded_ime_commit_removes_the_mark_and_keeps_click_offsets_valid() {
-        use olo_interface::{MouseButton, point, px};
-
-        let wait = crate::lint::DRAWN_GUARD;
-        let deadline = Instant::now() + wait;
-        let _lint = crate::lint::Lint::new();
-        let (cancelled, cancellations) = mpsc::channel();
-        let window = crate::open_window(crate::WindowOptions::new("Field", 240.0, 80.0), move |cx| {
-            let field = text_field(cx, |f| f.with_text("123").max_len(3));
-            cx.subscribe(&field, move |_: &mut Form, _: &super::CompositionCancelled, _| cancelled.send(()).unwrap());
-            cx.subscribe(&field, |form: &mut Form, event: &TextFieldEvent, _| {
-                if matches!(event, TextFieldEvent::Changed) {
-                    form.changes += 1;
-                }
-            });
-            Form { field, changes: 0 }
-        });
-        on(&window, deadline, |form, cx| form.field.focus(cx));
-        let painted = |form: &mut Form, cx: &mut Cx<Form>| {
-            let field = form.field.read(cx);
-            field.line.borrow().as_ref().unwrap().text.to_string()
-        };
-        let mark = |_: &mut Form, cx: &mut Cx<Form>| cx.headless_text_input(TextInputEvent::Mark("x".into()));
-        on(&window, deadline, mark);
-        assert_eq!(on(&window, deadline, painted), "123x");
-        on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Insert("x".into())));
-        let after_commit = on(&window, deadline, painted);
-        on(&window, deadline, mark);
-        let at = on(&window, deadline, |form, cx| {
-            let field = form.field.read(cx);
-            let drawn = field.drawn.get().unwrap();
-            point(drawn.origin.x + field.line.borrow().as_ref().unwrap().width + px(4.0), drawn.center().y)
-        });
-        let (queued, ready) = mpsc::channel();
-        window.update(move |_, cx| {
-            cx.headless_text_input(TextInputEvent::Unmark);
-            for down in [true, false] {
-                cx.headless_button(at, MouseButton::Left, down).recv_timeout(wait).unwrap();
-            }
-            queued.send(()).unwrap();
-        });
-        ready.recv_timeout(wait).unwrap();
-        let (selection, changes) = crate::lint::drawn(&window, |cx| cx.update_main_view(|form: &mut Form, cx| (form.field.read(cx).selection(), form.changes)).unwrap());
-        assert_eq!((after_commit.as_str(), selection, changes), ("123", 3..3, 0));
-        assert_eq!(cancellations.try_iter().count(), 2, "Both Insert and Unmark were rejected by the length limit");
-        on(&window, deadline, |_, cx| cx.headless_key("backspace")).recv_timeout(wait).unwrap();
-        on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Insert("4".into())));
-        assert_eq!(on(&window, deadline, painted), "124");
-        window.close();
-    }
-
-    /// An input method's replacement round the caret (app_server putting
-    /// a held letter's accent in its place) counts bytes, as text-input-v3
-    /// does, and a field of letters of two bytes takes whole letters out
-    /// on both sides of its caret: never half of one, which would panic.
-    #[test]
-    fn an_input_method_replaces_whole_letters_round_the_caret() {
-        const INITIAL: &str = "Ærøe";
-        const HANG_GUARD: Duration = Duration::from_secs(75);
-        let deadline = Instant::now() + HANG_GUARD;
-        let _lint = crate::lint::Lint::new();
-        let window = crate::open_window(crate::WindowOptions::new("Field", 240.0, 80.0), |cx| {
-            let field = text_field(cx, |f| f.with_text(INITIAL));
-            cx.subscribe(&field, |form: &mut Form, event: &TextFieldEvent, _| {
-                if matches!(event, TextFieldEvent::Changed) {
-                    form.changes += 1;
-                }
-            });
-            Form { field, changes: 0 }
-        });
-        on(&window, deadline, |form, cx| form.field.focus(cx));
-        let replaced = |caret: usize, before: usize, after: usize, text: &str| {
-            let text = text.to_owned();
-            on(&window, deadline, move |form, cx| {
-                form.field.update(cx, |f, cx| f.set_selection(caret..caret, cx));
-                cx.headless_text_input(TextInputEvent::ReplaceSurrounding { before, after, text });
-            });
-            on(&window, deadline, |form, cx| form.field.read(cx).text().to_owned())
-        };
-        // Replace the final e after two multibyte letters and an ASCII r.
-        assert_eq!(replaced(INITIAL.len(), 1, 0, "é"), "Ærøé");
-        // After Æ: Æ's two bytes before the caret and r's one after it.
-        assert_eq!(replaced(2, 2, 1, "A"), "Aøé");
-        // After ø: a byte before it and one after it, each inside a
-        // letter, take ø and é whole.
-        assert_eq!(replaced(3, 1, 1, "o"), "Ao");
-        // An empty edit adds neither a notification nor an undo step.
-        assert_eq!(replaced(2, 0, 0, ""), "Ao");
-        assert_eq!(on(&window, deadline, |form, _| form.changes), 3);
-        on(&window, deadline, |form, cx| form.field.update(cx, |f, cx| f.undo_step(cx)));
-        assert_eq!(on(&window, deadline, |form, cx| form.field.read(cx).text().to_owned()), "Aøé");
-        window.close();
-    }
-
-    /// A field that keeps no control characters (`no_controls`, as for a
-    /// header kept beside a file) turns a tab put in into a space and
-    /// drops the rest before its length is counted: what is pasted can't
-    /// make the value longer than its limit allows, or break it over
-    /// lines. What an input method composed and left is held to the same,
-    /// where it was kept raw. In a field of one line, with control
-    /// characters kept or not, each line break pasted or put in by an
-    /// input method is one space, a CR LF too. Before, an input method's
-    /// line break was dropped in such a field, and a CR LF was two spaces.
-    #[test]
-    fn a_field_without_control_characters_keeps_what_is_put_in_on_one_line() {
-        const HANG_GUARD: Duration = Duration::from_secs(75);
-        let deadline = Instant::now() + HANG_GUARD;
-        let _lint = crate::lint::Lint::new();
-        let window = crate::open_window(crate::WindowOptions::new("Field", 240.0, 80.0), |cx| {
-            let field = text_field(cx, |f| f.max_len(6).no_controls());
-            Form { field, changes: 0 }
-        });
-        on(&window, deadline, |form, cx| form.field.focus(cx));
-        on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Insert("a\tb\r\nc\u{7}d\u{1b}efgh".into())));
-        assert_eq!(on(&window, deadline, |form, cx| form.field.read(cx).text().to_owned()), "a b cd");
-        on(&window, deadline, |form, cx| form.field.update(cx, |f, cx| f.set_text(String::new(), cx)));
-        on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Mark("x\ty\nzwvu".into())));
-        on(&window, deadline, |_, cx| cx.headless_text_input(TextInputEvent::Unmark));
-        assert_eq!(on(&window, deadline, |form, cx| form.field.read(cx).text().to_owned()), "x y zw");
-        window.close();
-        for clean in [false, true] {
-            let window = crate::open_window(crate::WindowOptions::new("Field", 240.0, 80.0), move |cx| {
-                let field = text_field(cx, |f| if clean { f.no_controls() } else { f });
-                Form { field, changes: 0 }
-            });
-            on(&window, deadline, |form, cx| form.field.focus(cx));
-            for line_end in ["\n", "\r", "\r\n"] {
-                for pasted in [true, false] {
-                    let text = format!("North{line_end}West");
-                    on(&window, deadline, |form, cx| form.field.update(cx, |f, cx| f.set_text(String::new(), cx)));
-                    on(&window, deadline, move |form, cx| match pasted {
-                        true => form.field.update(cx, |f, cx| f.insert(&text, cx)),
-                        false => cx.headless_text_input(TextInputEvent::Insert(text)),
-                    });
-                    let got = on(&window, deadline, |form, cx| form.field.read(cx).text().to_owned());
-                    assert_eq!(got, "North West", "{line_end:?}, pasted: {pasted}, without control characters: {clean}");
-                }
-            }
-            window.close();
-        }
-    }
-
-    /// While an input method composes, Undo and Redo do nothing and say
-    /// so (`can_undo` and `can_redo` false, so a menu dims them): the
-    /// input method ends its own composition. What it commits is an undo
-    /// step of its own, ended with an Unmark or put in without one,
-    /// whatever was typed just before or after it. In a single-line
-    /// field what it commits stays on one line. Before, Undo during a
-    /// composition left the range it marked pointing into the text it
-    /// brought back, for the next Mark to replace; a letter committed
-    /// joined the letters typed beside it; and a committed line break
-    /// went into a field of one line.
-    #[test]
-    fn undo_waits_for_a_composition_and_takes_what_it_commits_back_alone() {
-        const HANG_GUARD: Duration = Duration::from_secs(75);
-        let deadline = Instant::now() + HANG_GUARD;
-        let _lint = crate::lint::Lint::new();
-        let field = || {
-            let window = crate::open_window(crate::WindowOptions::new("Field", 240.0, 80.0), |cx| Form { field: text_field(cx, |f| f), changes: 0 });
-            on(&window, deadline, |form, cx| form.field.focus(cx));
-            window
-        };
-        let input = |window: &WindowHandle<Form>, event: TextInputEvent| on(window, deadline, move |_, cx| cx.headless_text_input(event));
-        let undo = |window: &WindowHandle<Form>| on(window, deadline, |form, cx| form.field.update(cx, |f, cx| f.undo_step(cx)));
-        let state = |window: &WindowHandle<Form>| {
-            on(window, deadline, |form, cx| {
-                let f = form.field.read(cx);
-                (f.text().to_owned(), f.marked.clone(), f.can_undo(), f.can_redo())
-            })
-        };
-        let window = field();
-        input(&window, TextInputEvent::Insert("x".into()));
-        input(&window, TextInputEvent::Mark("に".into()));
-        undo(&window);
-        on(&window, deadline, |form, cx| form.field.update(cx, |f, cx| f.redo_step(cx)));
-        assert_eq!(state(&window), ("xに".to_owned(), Some(1..4), false, false), "Undo or Redo changed a composition under way");
-        input(&window, TextInputEvent::Mark("にほ".into()));
-        input(&window, TextInputEvent::Unmark);
-        assert_eq!(state(&window), ("xにほ".to_owned(), None, true, false));
-        undo(&window);
-        assert_eq!(state(&window).0, "x");
-        undo(&window);
-        assert_eq!(state(&window).0, "");
-        window.close();
-        for unmarked in [true, false] {
-            let window = field();
-            input(&window, TextInputEvent::Insert("x".into()));
-            input(&window, TextInputEvent::Mark("日".into()));
-            input(&window, if unmarked { TextInputEvent::Unmark } else { TextInputEvent::Insert("日".into()) });
-            input(&window, TextInputEvent::Insert("!".into()));
-            let mut steps = vec![state(&window).0];
-            for _ in 0..3 {
-                undo(&window);
-                steps.push(state(&window).0);
-            }
-            assert_eq!(steps, ["x日!", "x日", "x", ""], "unmarked: {unmarked}");
-            input(&window, TextInputEvent::Insert("a\nb".into()));
-            input(&window, TextInputEvent::ReplaceSurrounding { before: 0, after: 0, text: "\r\nc".into() });
-            assert_eq!(state(&window).0, "a b c", "unmarked: {unmarked}");
-            window.close();
-        }
-    }
-
-    /// What an input method composes over a selection goes in as one
-    /// step, ended with an Unmark or put in without one: Undo brings back
-    /// the words the selection held, selected, not a text with them gone,
-    /// and a letter typed after it is a step of its own. A composition
-    /// taken away leaves the field as it was, its selection kept.
-    #[test]
-    fn what_an_input_method_composes_over_a_selection_undoes_in_one_step() {
-        const HANG_GUARD: Duration = Duration::from_secs(75);
-        let deadline = Instant::now() + HANG_GUARD;
-        let _lint = crate::lint::Lint::new();
-        let window = crate::open_window(crate::WindowOptions::new("Field", 240.0, 80.0), |cx| {
-            let field = text_field(cx, |f| f.with_text("one two"));
-            Form { field, changes: 0 }
-        });
-        let shown = |window: &WindowHandle<Form>| {
-            on(window, deadline, |form, cx| {
-                let f = form.field.read(cx);
-                (f.text().to_owned(), f.selection())
-            })
-        };
-        let input = |window: &WindowHandle<Form>, event: TextInputEvent| on(window, deadline, move |_, cx| cx.headless_text_input(event));
-        let undo = |window: &WindowHandle<Form>| on(window, deadline, |form, cx| form.field.update(cx, |f, cx| f.undo_step(cx)));
-        let two_selected = |window: &WindowHandle<Form>| {
-            on(window, deadline, |form, cx| {
-                form.field.focus(cx);
-                form.field.update(cx, |f, cx| {
-                    f.set_text("one two", cx);
-                    f.set_selection(4..7, cx);
-                });
-            });
-        };
-        for unmarked in [true, false] {
-            two_selected(&window);
-            input(&window, TextInputEvent::Mark("に".into()));
-            input(&window, TextInputEvent::Mark("日本".into()));
-            input(&window, if unmarked { TextInputEvent::Unmark } else { TextInputEvent::Insert("日本".into()) });
-            assert_eq!(shown(&window), ("one 日本".to_owned(), 10..10), "unmarked: {unmarked}");
-            input(&window, TextInputEvent::Insert("!".into()));
-            assert_eq!(shown(&window).0, "one 日本!", "unmarked: {unmarked}");
-            undo(&window);
-            assert_eq!(shown(&window).0, "one 日本", "unmarked: {unmarked}");
-            undo(&window);
-            assert_eq!(shown(&window), ("one two".to_owned(), 4..7), "unmarked: {unmarked}");
-        }
-        for taken_away in [TextInputEvent::Mark(String::new()), TextInputEvent::DeleteMarked] {
-            two_selected(&window);
-            input(&window, TextInputEvent::Mark("に".into()));
-            input(&window, taken_away);
-            assert_eq!(shown(&window), ("one two".to_owned(), 4..7));
-        }
-        window.close();
-    }
-}
+mod input_method_tests;

@@ -69,7 +69,7 @@ app Screenshot {
                     }
                     Line()
                     Labeled("Name:", id: "name-label") {
-                        Field(filename, name: "Name", id: "filename", disabled: busy, change: text => { filename = text; nameEdited = true })
+                        Field(filename, name: "Name", id: "filename", path: true, disabled: busy, change: text => { filename = text; nameEdited = true })
                         if filename.trim().starts_with(".") || filename.contains("/") {
                             Problem("Use a name without a leading dot or a slash.", id: "invalid-name")
                         } else if nameIssue == "long" {

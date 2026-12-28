@@ -1454,7 +1454,7 @@ const WIDGETS: &str = r#"app Counter {
             Slider(gain, name: "Volume", from: -1.0, to: 1.0, step: 0.25, change: n => gain = n)
             Bar(share: 0.75, name: "Uploaded")
             Field(note, id: "reference", name: "Reference", size: 15, mono: true, bare: true,
-                  at_end: true, many_lines: false, secret: false, change: s => note = s)
+                  at_end: true, many_lines: false, secret: false, path: true, change: s => note = s)
             Field(note, id: "description", name: "Description", many_lines: true, height: 56, change: s => note = s)
             Rich() {
                 Span("Units", name: "Legend", weight: 600, size: 14, color: theme.text, mono: false, align: .start, digits: false, lines: 1)

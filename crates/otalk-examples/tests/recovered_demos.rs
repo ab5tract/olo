@@ -88,6 +88,22 @@ fn screenshot(version: u32, name: Option<&str>) -> Result<Runtime> {
 }
 
 #[test]
+fn screenshot_keeps_the_full_name_when_a_narrow_window_reopens() -> Result<()> {
+    let name = "Réserve naturelle, sentier des Chênes, observation du matin 2026-12-27";
+    for version in [1, 2] {
+        let mut next = screenshot(version, Some(name))?;
+        let view = next.render(320., 240.)?;
+        let field = view.walk().find(|n| n.key == "filename").unwrap();
+        assert_eq!(field.props["path"], true);
+        assert_eq!(field.text(), name);
+        assert_eq!(next.state()["filename"], name);
+        assert_eq!(view.walk().find(|n| n.key == "preview").unwrap().props["filename"], name);
+        assert!(!view.walk().find(|n| n.key == "delay").unwrap().props.contains_key("path"));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_new_suggestion_replaces_only_the_old_suggestion() -> Result<()> {
     for version in [1, 2] {
         let mut next = screenshot(version, None)?;

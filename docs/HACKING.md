@@ -5617,8 +5617,11 @@ it.
   shown or not, and the text gets no tip and stays out of the caches of
   laid-out text.
   The review reports the name and widths of a single-line field whose
-  value shortens while idle. Use `TextField::may_shorten()` where a
-  long title or path can show an ellipsis.
+  value shortens while idle. Use `TextField::may_shorten()` for long
+  titles. Use `TextField::path()` or OTalk’s `Field(name, path: true)`
+  for a file name or path. It keeps both ends visible, including a
+  short extension. Clicking the visible suffix edits that part of
+  the full name. Hovering shows the full value.
 - `widgets::open_alert(cx, title, icon, message, buttons, on_choose)`:
   a whole BAlert (sized from its message and buttons before it opens;
   Return the last, Escape the first of several; `on_choose(None)` when
