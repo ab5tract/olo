@@ -11,6 +11,11 @@ use std::{
 };
 
 pub(super) const SKILL: &str = include_str!("olo-rex.md");
+const NAMING: &str = include_str!("session-labels.md");
+
+pub(super) fn instructions(name_sessions: bool) -> String {
+    if name_sessions { format!("{SKILL}\n{NAMING}") } else { SKILL.to_owned() }
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Target {
@@ -23,6 +28,7 @@ pub(super) struct Target {
 pub(super) struct Installation {
     target: Target,
     id: Identity,
+    name_sessions: bool,
     made: Vec<(PathBuf, u64, u64)>,
 }
 
@@ -37,7 +43,7 @@ fn target(name: String, root: PathBuf) -> Target {
     Target { name, folder, available }
 }
 
-pub(super) fn detect(home: &Path, claude: Option<PathBuf>, codex: Option<PathBuf>) -> Vec<Target> {
+pub(super) fn detect(home: &Path, claude: Option<PathBuf>, codex: Option<PathBuf>, opencode: Option<PathBuf>) -> Vec<Target> {
     let mut targets = Vec::new();
     if !plain_dir(home) {
         return targets;
@@ -57,6 +63,9 @@ pub(super) fn detect(home: &Path, claude: Option<PathBuf>, codex: Option<PathBuf
     }
     if plain_dir(&home.join(".gemini")) {
         shared.push("Antigravity");
+    }
+    if plain_dir(&opencode.unwrap_or_else(|| home.join(".config/opencode"))) {
+        shared.push("OpenCode");
     }
     if plain_dir(&home.join(".pi/agent")) {
         shared.push("Pi");
@@ -85,7 +94,7 @@ fn entry(folder: &Path) -> Result<Entry, String> {
 }
 
 impl Target {
-    pub fn install(self) -> Result<Installation, String> {
+    pub fn install(self, name_sessions: bool) -> Result<Installation, String> {
         const TAKEN: &str = "The skill folder is already in use. Rex left it alone.";
         if !self.available {
             return Err(TAKEN.into());
@@ -110,7 +119,7 @@ impl Target {
             }
             let entry = entry(&self.folder)?;
             let mut draft = entry.draft(0o600).map_err(|e| e.to_string())?;
-            draft.file().write_all(SKILL.as_bytes()).map_err(|e| e.to_string())?;
+            draft.file().write_all(instructions(name_sessions).as_bytes()).map_err(|e| e.to_string())?;
             let id = draft.seal(None).map_err(|e| e.to_string())?;
             entry.put_new(draft, &System).map_err(|_| "Rex couldn’t add the skill under a new name.")?;
             Ok(id)
@@ -122,7 +131,7 @@ impl Target {
                 return Err(e);
             }
         };
-        Ok(Installation { target: self, id, made })
+        Ok(Installation { target: self, id, name_sessions, made })
     }
 }
 
@@ -133,9 +142,10 @@ impl Installation {
         if entry.look().ok() != Some(Held::File(self.id)) {
             return Err(CHANGED.into());
         }
+        let expected = instructions(self.name_sessions);
         let mut bytes = Vec::new();
-        entry.read_file().map_err(|e| e.to_string())?.take(SKILL.len() as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        if bytes != SKILL.as_bytes() || entry.in_its_folder().is_err() || entry.look().ok() != Some(Held::File(self.id)) {
+        entry.read_file().map_err(|e| e.to_string())?.take(expected.len() as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        if bytes != expected.as_bytes() || entry.in_its_folder().is_err() || entry.look().ok() != Some(Held::File(self.id)) {
             return Err(CHANGED.into());
         }
         fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
@@ -157,15 +167,15 @@ mod tests {
             fs::create_dir(home.join(name)).unwrap();
         }
         fs::write(home.join(".claude/settings.md"), "mine").unwrap();
-        let mut agents = detect(home, None, None);
+        let mut agents = detect(home, None, None, None);
         assert_eq!(agents.len(), 2);
         assert!(!home.join(".agents").exists());
         let shared = agents.pop().unwrap();
         assert_eq!(shared.name, "Codex, Antigravity");
         let path = shared.folder.join("SKILL.md");
-        let receipt = shared.clone().install().unwrap();
+        let receipt = shared.clone().install(false).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), SKILL);
-        assert!(shared.install().is_err());
+        assert!(shared.install(false).is_err());
         receipt.undo().unwrap();
         assert!(!home.join(".agents").exists());
         assert_eq!(fs::read_to_string(home.join(".claude/settings.md")).unwrap(), "mine");
@@ -177,22 +187,48 @@ mod tests {
         let home = dir.path();
         let base = home.join("private");
         fs::create_dir(&base).unwrap();
-        let target = detect(home, Some(base.clone()), None).pop().unwrap();
+        let target = detect(home, Some(base.clone()), None, None).pop().unwrap();
         let path = target.folder.join("SKILL.md");
         fs::create_dir_all(&target.folder).unwrap();
         fs::write(&path, "personal").unwrap();
-        assert!(target.clone().install().is_err());
+        assert!(target.clone().install(false).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "personal");
-        assert!(!detect(home, Some(base), None).pop().unwrap().available);
+        assert!(!detect(home, Some(base), None, None).pop().unwrap().available);
         fs::remove_file(&path).unwrap();
         fs::remove_dir(&target.folder).unwrap();
         symlink(home, &target.folder).unwrap();
-        assert!(target.clone().install().is_err());
+        assert!(target.clone().install(false).is_err());
         assert!(!home.join("SKILL.md").exists());
         fs::remove_file(&target.folder).unwrap();
-        let receipt = target.install().unwrap();
+        let receipt = target.install(false).unwrap();
         fs::write(&path, "edited").unwrap();
         assert!(receipt.undo().is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), "edited");
+    }
+
+    #[test]
+    fn opencode_and_pi_share_one_reviewed_skill_and_naming_starts_off() {
+        let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+        let home = dir.path();
+        let custom = home.join("configured");
+        fs::create_dir_all(home.join(".config/opencode")).unwrap();
+        assert_eq!(detect(home, None, None, None)[0].name, "OpenCode");
+        assert!(detect(home, None, None, Some(custom.clone())).is_empty());
+        fs::create_dir(&custom).unwrap();
+        fs::create_dir_all(home.join(".pi/agent")).unwrap();
+        let agents = detect(home, None, None, Some(custom));
+        let [agent] = &agents[..] else { panic!("Expected one shared skill") };
+        assert_eq!(agent.name, "OpenCode, Pi");
+        assert!(!instructions(false).contains("session rename"));
+        let path = agent.folder.join("SKILL.md");
+        let receipt = agent.clone().install(true).unwrap();
+        assert!(instructions(true).contains("session rename"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), instructions(true));
+        receipt.undo().unwrap();
+        assert!(!path.exists());
+        let receipt = agent.clone().install(true).unwrap();
+        fs::write(&path, instructions(false)).unwrap();
+        assert!(receipt.undo().is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), instructions(false));
     }
 }

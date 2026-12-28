@@ -277,6 +277,7 @@ enum AgentEvent {
 
 struct Setup {
     preview: Child<TextView>,
+    name_sessions: bool,
     targets: Vec<agent::Target>,
     selected: usize,
     installed: Option<agent::Installation>,
@@ -286,8 +287,15 @@ struct Setup {
 
 impl Setup {
     fn new(cx: &mut Cx<Self>) -> Self {
-        let mut setup =
-            Self { preview: widgets::text_view(cx, |view| view.wrap(true).with_text(agent::SKILL, None)), targets: vec![], selected: 0, installed: None, busy: false, status: String::new() };
+        let mut setup = Self {
+            preview: widgets::text_view(cx, |view| view.wrap(true).with_text(agent::SKILL, None)),
+            name_sessions: false,
+            targets: vec![],
+            selected: 0,
+            installed: None,
+            busy: false,
+            status: String::new(),
+        };
         setup.scan(cx);
         setup
     }
@@ -302,14 +310,15 @@ impl Setup {
         let send = cx.messenger();
         the_hub().rt.spawn_blocking(move || {
             let directory = |name| std::env::var_os(name).filter(|s| !s.is_empty()).map(PathBuf::from);
-            send.send(AgentEvent::Detected(agent::detect(&home, directory("CLAUDE_CONFIG_DIR"), directory("CODEX_HOME"))));
+            let opencode = directory("OPENCODE_CONFIG_DIR").or_else(|| directory("XDG_CONFIG_HOME").filter(|p| p.is_absolute()).map(|p| p.join("opencode")));
+            send.send(AgentEvent::Detected(agent::detect(&home, directory("CLAUDE_CONFIG_DIR"), directory("CODEX_HOME"), opencode)));
         });
         cx.invalidate();
     }
 
     fn explain(&mut self) {
         self.status = match self.targets.get(self.selected) {
-            None => "Rex found no Claude Code, Codex, Antigravity or Pi folder.".into(),
+            None => "Rex found no Claude Code, Codex, Antigravity, OpenCode or Pi folder.".into(),
             Some(target) if !target.available => "This folder is already in use or linked. Rex will leave it alone.".into(),
             Some(_) => "Review the skill below. Setup grants no access and starts no agent.".into(),
         };
@@ -321,11 +330,12 @@ impl Setup {
         }
         let Some(target) = self.targets.get(self.selected).filter(|t| t.available).cloned() else { return };
         let installed = self.installed.clone();
+        let name_sessions = self.name_sessions;
         let send = cx.messenger();
         self.busy = true;
         self.status = if installed.is_some() { "Removing the skill…" } else { "Installing the skill…" }.into();
         the_hub().rt.spawn_blocking(move || {
-            send.send(if let Some(installed) = installed { AgentEvent::Removed(installed.undo()) } else { AgentEvent::Installed(target.install()) });
+            send.send(if let Some(installed) = installed { AgentEvent::Removed(installed.undo()) } else { AgentEvent::Installed(target.install(name_sessions)) });
         });
         cx.invalidate();
     }
@@ -375,7 +385,15 @@ impl View for Setup {
                     v.explain();
                     cx.invalidate();
                 })))
-                .child(StringView::new(target.folder.join("SKILL.md").display().to_string()).wrap(true));
+                .child(StringView::new(target.folder.join("SKILL.md").display().to_string()).wrap(true))
+                .child(CheckBox::new("Ask agents to name new sessions", self.name_sessions).enabled(editable && target.available).on_toggle(cx.listener(|v: &mut Self, _, cx| {
+                    if v.busy || v.installed.is_some() {
+                        return;
+                    }
+                    v.name_sessions = !v.name_sessions;
+                    v.preview.update(cx, |view, cx| view.set_text(agent::instructions(v.name_sessions), None, cx));
+                    cx.invalidate();
+                })));
         }
         body = body.child(StringView::new(self.status.clone()).wrap(true)).child(div().min_h_0().flex_1().child(&self.preview));
         let mut buttons = div().flex().items_center().gap(px(m::SPACING));
