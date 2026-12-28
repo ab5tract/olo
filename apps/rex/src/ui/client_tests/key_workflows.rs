@@ -342,6 +342,31 @@ fn mac_navigation_switches_sidebar_and_activity_then_leaves_filter_text_alone() 
 }
 
 #[test]
+fn the_terminal_yields_keyboard_focus_to_the_sidebar_and_find() {
+    let Some(desk) = Desk::open_otalk("key_workflows::the_terminal_yields_keyboard_focus_to_the_sidebar_and_find") else { return };
+    select_copy_test_pane(&desk);
+    let keyboard = |role: &'static str| {
+        drawn(&desk.window, move |cx| {
+            let nodes = cx.agent_nodes();
+            assert_eq!(nodes.iter().filter(|n| n.role == "Terminal").count(), 1);
+            let receivers: Vec<_> = nodes.iter().filter(|n| n.focused && matches!(n.role, "TextInput" | "Terminal")).map(|n| n.role).collect();
+            assert_eq!(receivers, [role]);
+        });
+    };
+    keyboard("Terminal");
+    desk.run("pane.view_activity");
+    desk.run("client.sidebar.filter.focus");
+    desk.key("h->h");
+    keyboard("TextInput");
+    desk.run("client.sidebar.activity.toggle");
+    keyboard("Terminal");
+    desk.run("client.find.open");
+    keyboard("TextInput");
+    desk.key("escape");
+    keyboard("Terminal");
+}
+
+#[test]
 fn mac_find_shortcuts_step_both_directions_without_taking_the_field() {
     let Some(desk) = Desk::open_otalk("key_workflows::mac_find_shortcuts_step_both_directions_without_taking_the_field") else { return };
     let block = select_copy_test_pane(&desk);

@@ -55,27 +55,55 @@ impl RexWindow {
         ProviderRun::done(json!({"session_id":id,"expanded":self.presentation.groups.open(host,id,self.active_session.as_deref()==Some(id))}))
     }
 
-    pub(crate) fn session_tabs(&self, state: &HubState, host: &str, session: &SessionView, labels: &[String]) -> Vec<SessionTab> {
+    pub(crate) fn session_tabs(&self, state: &HubState, host: &str, session: &SessionView, labels: &[String], group: Option<&str>, terms: &[String]) -> Vec<SessionTab> {
         let selected = host == self.active_host && self.active_session.as_ref() == Some(&session.session_id);
-        if !self.presentation.groups.open(host, &session.session_id, selected) {
+        if group.is_none() && !self.presentation.groups.open(host, &session.session_id, selected) {
             return vec![];
         }
         let tree = state.tab_tree(host, &session.session_id);
         let (live, top) = top_level_window_indices(tree, host, session);
         top.into_iter()
-            .map(|i| {
+            .filter_map(|i| {
                 let top = &session.windows[i].window_id;
                 let id = self.tab_to_show(state, host, session, top, &live);
                 let active = session.active_window_id.as_deref().is_some_and(|id| tree.root_ancestor(host, &session.session_id, id, &live) == *top);
-                SessionTab { id, title: labels.get(i).cloned().unwrap_or_else(|| top.clone()), selected: selected && active }
+                let title = labels.get(i).cloned().unwrap_or_else(|| top.clone());
+                if let Some(group) = group {
+                    // Search names only. The terminal contents never enter the filter.
+                    let names = format!("{} {}", group, title.to_ascii_lowercase());
+                    if !terms_match(&names, terms)
+                        && !session.windows[i].all_blocks().any(|pane| {
+                            let key = BlockKey { host_key: host.into(), session_id: session.session_id.clone(), block_id: pane.block_id.clone() };
+                            state.blocks.get(&key).is_some_and(|pane| {
+                                let pane = pane.lock().unwrap_or_else(|e| e.into_inner());
+                                terms_match(&format!("{names} {} {}", pane.title, pane.label).to_ascii_lowercase(), terms)
+                            })
+                        })
+                    {
+                        return None;
+                    }
+                }
+                Some(SessionTab { id, title, selected: selected && active })
             })
             .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn group_rows(&self, host: &str, session: &str, title: String, heading: Element, tabs: Vec<SessionTab>, size: f32, selected: bool, cx: &mut olo_kit::Cx<Self>) -> Element {
+    pub(crate) fn group_rows(
+        &self,
+        host: &str,
+        session: &str,
+        title: String,
+        heading: Element,
+        tabs: Vec<SessionTab>,
+        size: f32,
+        selected: bool,
+        filtering: bool,
+        cx: &mut olo_kit::Cx<Self>,
+    ) -> Element {
         let (hk, sid) = (host.to_owned(), session.to_owned());
-        let open = self.presentation.groups.open(host, session, selected);
+        // Search reveals matches without changing the saved disclosure.
+        let open = filtering || self.presentation.groups.open(host, session, selected);
         // Snap the pitch once so adjacent session and tab highlights
         // stay the same height at 1.25 and 1.75 scale.
         let scale = cx.scale_factor();
@@ -88,6 +116,7 @@ impl RexWindow {
         })
         .look(open)
         .agent("DisclosureTriangle", title, Some(open))
+        .enabled(!filtering)
         .focusable()
         .pointing()
         .on_click(cx.listener(move |v: &mut Self, _, cx| {
@@ -311,6 +340,82 @@ async fn show(window: WindowHandle<RexWindow>, host: String, session: String, ta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cycling_keeps_the_selection_until_the_next_session_is_attached() {
+        use olo_kit::lint::drawn;
+        let Some(desk) = crate::ui::client_tests::Desk::open_otalk("ui::workspace_actions::navigation::tests::cycling_keeps_the_selection_until_the_next_session_is_attached") else { return };
+        let run = |id: &'static str| {
+            let request = drawn(&desk.window, move |cx| cx.update_main_view(|view: &mut RexWindow, cx| view.workspace_action(id, None, None, None, None, cx).unwrap()).unwrap());
+            desk.hub.rt.block_on(request.finish()).map_err(|e| e.message)
+        };
+        let selected = || drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.active_session.clone()).unwrap());
+        let blocked = Err("The requested session is not attached.".to_owned());
+        for id in ["session.next", "session.previous"] {
+            assert_eq!(run(id), blocked);
+            assert_eq!(selected(), None);
+        }
+
+        let session = |id: &str| SessionView { session_id: id.to_owned(), ..Default::default() };
+        {
+            let mut st = desk.hub.state.lock().unwrap();
+            let local = st.hosts.get_mut("local").unwrap();
+            local.session_summaries = ["first", "second"].map(|id| olo_rex_client::SessionSummary { session_id: id.into(), label: "Report".into() }).into();
+            local.sessions.insert("first".into(), session("first"));
+        }
+        drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession("local".into(), "first".into()), cx)).unwrap());
+        for id in ["session.next", "session.previous"] {
+            assert_eq!(run(id), blocked);
+            assert_eq!(selected().as_deref(), Some("first"));
+        }
+        desk.hub.state.lock().unwrap().hosts.get_mut("local").unwrap().sessions.insert("second".into(), session("second"));
+        for (id, target) in [("session.next", "second"), ("session.next", "first"), ("session.previous", "second"), ("session.previous", "first")] {
+            assert_eq!(run(id).unwrap(), json!({"session_id":target}));
+            assert_eq!(selected().as_deref(), Some(target));
+        }
+    }
+
+    #[test]
+    fn a_late_refresh_does_not_replace_the_displayed_tab() {
+        use olo_kit::lint::drawn;
+        let Some(desk) = crate::ui::client_tests::Desk::open_otalk("ui::workspace_actions::navigation::tests::a_late_refresh_does_not_replace_the_displayed_tab") else { return };
+        let (ctrl, mut wire) = desk.hub.rt.block_on(desk.hub.test_requests_at(Some(31)));
+        let view = |revision: u64, tab: &str| SessionView {
+            session_id: "s".into(),
+            revision,
+            active_window_id: Some(tab.into()),
+            windows: vec![olo_rex_client::WindowView { window_id: tab.into(), label: tab.into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let worker = desk.hub.test_workspace_request(&ctrl);
+        {
+            let mut st = desk.hub.state.lock().unwrap();
+            let local = st.hosts.get_mut("local").unwrap();
+            local.session_summaries.push(olo_rex_client::SessionSummary { session_id: "s".into(), label: "Report".into() });
+            local.sessions.insert("s".into(), view(1, "original"));
+        }
+        let current = || {
+            drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::Redraw, cx)).unwrap());
+            drawn(&desk.window, |_| ());
+            crate::ui::automation::inventory().unwrap().current.unwrap().window_id.unwrap()
+        };
+        drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession("local".into(), "s".into()), cx)).unwrap());
+        assert_eq!(current(), "original");
+        let request = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.run_command("session.refresh", None, cx)).unwrap());
+        desk.hub.rt.block_on(async {
+            let peer = async {
+                let (call, reply) = wire.recv().await.unwrap();
+                assert_eq!(call["method"], "session.view");
+                assert_eq!(call["payload"]["session_id"], "s");
+                desk.hub.state.lock().unwrap().hosts.get_mut("local").unwrap().sessions.insert("s".into(), view(3, "latest"));
+                assert_eq!(current(), "latest");
+                reply.send(json!(view(2, "late"))).unwrap();
+            };
+            let answer = async { tokio::join!(worker, peer, request.finish()).2 };
+            assert_eq!(tokio::time::timeout(Duration::from_secs(5), answer).await.unwrap().map_err(|e| e.message).unwrap(), json!({"session_id":"s"}));
+        });
+        assert_eq!(current(), "latest");
+    }
 
     #[test]
     fn a_new_workspace_requires_the_requested_tab_and_focused_pane() {

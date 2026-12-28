@@ -1795,6 +1795,7 @@ pub struct RexWindow {
     last_transcript_ptr: usize,
     last_transcript_gen: u64,
     activity_search_field: Option<Child<TextField>>,
+    session_search_field: Option<Child<TextField>>,
     host_filter: host_filter::HostFilter,
     activity_type_filter: ActivityTypeFilter,
     activity_state_filter: ActivityStateFilter,
@@ -1878,12 +1879,46 @@ impl TerminalGamut {
     }
 }
 
+/// Canvas painting supplies the final cell after padding, scrolling and
+/// scaling. Only the selected terminal may move the input method's popup.
+#[derive(Default)]
+struct TerminalIme {
+    painted: Rc<std::cell::Cell<Option<olo_kit::Bounds<Pixels>>>>,
+    sent: Option<olo_kit::Bounds<Pixels>>,
+}
+
+impl TerminalIme {
+    fn capture(cx: &mut olo_kit::Cx<PanesView>) -> Rc<std::cell::Cell<Option<olo_kit::Bounds<Pixels>>>> {
+        let painted = cx.window_state::<Self>().painted.clone();
+        painted.set(None);
+        cx.after_flush(|cx| {
+            let receiving = cx.is_window_active() && cx.window_state::<TerminalInputView>().receiving();
+            let ime = cx.window_state::<Self>();
+            let at = ime.painted.get().filter(|_| receiving);
+            if ime.sent != at {
+                ime.sent = at;
+                if let Some(bounds) = at {
+                    cx.set_ime_position(bounds);
+                }
+            }
+        });
+        painted
+    }
+}
+
 /// The root view receives composition and window focus events. Its child paints the caret.
 #[derive(Default, Clone, PartialEq)]
 struct TerminalInputView {
     active: bool,
+    owns_keys: bool,
     find_open: bool,
     preedit: Option<String>,
+}
+
+impl TerminalInputView {
+    fn receiving(&self) -> bool {
+        self.active && self.owns_keys
+    }
 }
 
 impl RexWindow {
@@ -3180,6 +3215,7 @@ impl RexWindow {
             transcript_scroll: olo_kit::ScrollHandle::new(),
             last_transcript_ptr: 0,
             last_transcript_gen: 0,
+            session_search_field: None,
             activity_search_field: Some(activity_search_field),
             activity_type_filter: ActivityTypeFilter::All,
             activity_state_filter: ActivityStateFilter::All,
@@ -3267,6 +3303,7 @@ impl RexWindow {
             transcript_scroll: olo_kit::ScrollHandle::new(),
             last_transcript_ptr: 0,
             last_transcript_gen: 0,
+            session_search_field: None,
             activity_search_field: None,
             host_filter: Default::default(),
             activity_type_filter: ActivityTypeFilter::All,
@@ -4359,7 +4396,11 @@ impl RexWindow {
                             let _ = g.terminal.scroll_to_top();
                         }
                         "terminal.scroll_bottom" => {
-                            let _ = g.terminal.scroll_to_bottom();
+                            if g.terminal.scroll_to_bottom().is_ok()
+                                && let Some(visual) = cx.window_state::<PaneVisuals>().0.get(&bk)
+                            {
+                                visual.align_scroll();
+                            }
                         }
                         "terminal.prompt_prev" => {
                             let _ = g.terminal.scroll_prompt_delta(-1);
@@ -4530,6 +4571,13 @@ impl RexWindow {
                     self.step_find(back, cx);
                     cx.stop_propagation();
                 }
+            }
+            return;
+        }
+        if let Some(field) = self.session_search_field.as_ref().filter(|f| f.is_focused(cx)) {
+            if e.keystroke.key == "escape" && !field.read(cx).is_composing() {
+                self.close_session_filter(cx);
+                cx.stop_propagation();
             }
             return;
         }
@@ -5103,15 +5151,6 @@ impl RexWindow {
         // (What its panes view may take its terminals by, as it is now.)
         self.terminals_shown.set(self.shows_terminals(f32::from(viewport.width)));
         let active = self.window_active && self.terminals_shown.get() && !self.find_open;
-        let input = cx.window_state::<TerminalInputView>();
-        if input.active != active || input.preedit != self.preedit || input.find_open != self.find_open {
-            input.active = active;
-            input.find_open = self.find_open;
-            input.preedit.clone_from(&self.preedit);
-            if let Some(panes) = &self.panes_view {
-                panes.update(cx, |_, cx| cx.invalidate());
-            }
-        }
         let scale = cx.scale_factor();
         let surface = cx.surface_id();
         let hub = the_hub().clone();
@@ -5288,11 +5327,25 @@ impl RexWindow {
         let side_w = side_layout.width();
         // A hidden filter has no parent to receive the next terminal key.
         // Leave the query in place and move focus before detaching the field.
-        if crate::alternate::profile().is_some()
-            && (settings.sidebar_mode != SidebarMode::Activity || matches!(side_layout, SidePanes::Rest))
-            && self.activity_search_field.as_ref().is_some_and(|field| field.is_focused(cx))
-        {
-            self.focus.focus(cx);
+        if crate::alternate::profile().is_some() {
+            let hidden = matches!(side_layout, SidePanes::Rest);
+            let inactive = |mode, field: &Option<Child<TextField>>| (hidden || settings.sidebar_mode != mode) && field.as_ref().is_some_and(|f| f.is_focused(cx));
+            if inactive(SidebarMode::Activity, &self.activity_search_field) || inactive(SidebarMode::Sessions, &self.session_search_field) {
+                self.focus.focus(cx);
+            }
+        }
+
+        // A pane stays selected while a search field receives the keys.
+        let owns_keys = crate::alternate::profile().is_none() || (!self.find_open && self.focus.is_focused(cx));
+        let input = cx.window_state::<TerminalInputView>();
+        if input.active != active || input.owns_keys != owns_keys || input.preedit != self.preedit || input.find_open != self.find_open {
+            input.active = active;
+            input.owns_keys = owns_keys;
+            input.find_open = self.find_open;
+            input.preedit.clone_from(&self.preedit);
+            if let Some(panes) = &self.panes_view {
+                panes.update(cx, |_, cx| cx.invalidate());
+            }
         }
 
         let active_screen_id = self.active_screen.as_ref().map(|s| s.id.clone());
@@ -5552,6 +5605,12 @@ impl RexWindow {
             .flex()
             .flex_col()
             .track_focus(&self.focus)
+            // A newly mounted search field takes the keys after this view has rendered.
+            .on_focus_changed(|_, cx| {
+                if crate::alternate::profile().is_some() {
+                    cx.invalidate_owner();
+                }
+            })
             .capture_key_down(cx.listener(|w, e: &KeyDownEvent, cx| {
                 if let Some(picker) = &mut w.overlay {
                     if e.keystroke.composing {
@@ -5821,7 +5880,7 @@ impl RexWindow {
 
         // Mode pill (Copy Mode or Key Mode) anchored bottom-left.
         let alternate = crate::alternate::profile().is_some();
-        let receiving = alternate && active && self.terminals_shown.get() && self.pending_focus.is_none() && self.focus.is_focused(cx);
+        let receiving = alternate && active && owns_keys && self.terminals_shown.get() && self.pending_focus.is_none();
         let (terminal, copy_mode, target) = self
             .focused_block_key()
             .and_then(|bk| {
@@ -5904,6 +5963,10 @@ impl RexWindow {
         let active_screen_id = self.active_screen.as_ref().map(|s| s.id.clone());
         let active_screen_controlling = self.screen_controlling();
         let detached = matches!(self.role, WinRole::Activity(_));
+        let query_now = self.activity_search_field.as_ref().map(|f| f.read(cx).text().to_owned()).unwrap_or_default();
+        let query_terms: Vec<String> = query_now.split_whitespace().map(|w| w.to_ascii_lowercase()).collect();
+        let include_aliases = !query_terms.is_empty() && crate::alternate::profile().is_some();
+        let session_terms: Vec<String> = self.session_search_field.as_ref().map(|f| f.read(cx).text().split_whitespace().map(|word| word.to_ascii_lowercase()).collect()).unwrap_or_default();
         let mut targets = detached.then(activity_window::Targets::default);
         let shown = match self.role {
             WinRole::Activity(owner) => activity_window::selected(owner),
@@ -5924,9 +5987,11 @@ impl RexWindow {
                     continue;
                 }
                 let Some(h) = st.hosts.get(hk) else { continue };
+                let searching = mode == SidebarMode::Sessions && !session_terms.is_empty();
                 let source = if detached { crate::hub::client::Source::capture(&st, hk) } else { None };
                 let mut sessions = Vec::new();
                 for s in &h.session_summaries {
+                    let group = searching.then(|| format!("{} {}", h.label, s.label).to_ascii_lowercase());
                     let view = h.sessions.get(&s.session_id);
                     let mut sess_act = AgentActivity::Idle;
                     let mut sess_help = crate::agent::Help::default();
@@ -5935,7 +6000,7 @@ impl RexWindow {
                     if let Some(v) = view {
                         let tab_names = crate::hub::session_tab_names(&st, &h.key, v);
                         if mode == SidebarMode::Sessions && crate::alternate::profile().is_some() && !v.windows.is_empty() {
-                            tabs = Some(self.session_tabs(&st, &h.key, v, &tab_names));
+                            tabs = Some(self.session_tabs(&st, &h.key, v, &tab_names, group.as_deref(), &session_terms));
                         }
                         let live: HashSet<String> = v.windows.iter().map(|w| w.window_id.clone()).collect();
                         for (tab, w) in v.windows.iter().enumerate() {
@@ -6014,6 +6079,7 @@ impl RexWindow {
                                         let program = g.program_title();
                                         let home = process.and_then(|p| p.home.clone()).or_else(|| h.is_local.then(crate::hub::local_home).flatten());
                                         let pane = crate::hub::pane_title(&g.title, &g.label, program.as_deref(), "");
+                                        let search_names = if include_aliases { format!("{} {}", s.label, pane) } else { String::new() };
                                         let label = activity_title(tab_names.get(tab).map(String::as_str), agents_here.max(1), pane);
                                         let (detail, progress) = if crate::alternate::profile().is_some() {
                                             activity_preview::report(&g.program_statuses)
@@ -6041,6 +6107,7 @@ impl RexWindow {
                                             Vec::new()
                                         };
                                         activity_rows.push(ActivityRow {
+                                            search_names,
                                             pane_map: map.as_ref().and_then(|map| map.icon(&bk.block_id)),
                                             bk,
                                             host_key: h.key.clone(),
@@ -6059,8 +6126,17 @@ impl RexWindow {
                             }
                         }
                     }
+                    if let Some(group) = &group
+                        && tabs.as_ref().is_none_or(Vec::is_empty)
+                        && !terms_match(group, &session_terms)
+                    {
+                        continue;
+                    }
                     let label = if !s.label.is_empty() { s.label.clone() } else { s.session_id.clone() };
                     sessions.push((s.session_id.clone(), label, sess_act, sess_help, unread_count, tabs));
+                }
+                if searching && sessions.is_empty() && !terms_match(&h.label.to_ascii_lowercase(), &session_terms) {
+                    continue;
                 }
                 let silent = st.host_silent(&h.key).map(crate::hub::silent_tip);
                 hosts_snap.push((h.key.clone(), h.label.clone(), h.conn_state.clone(), sessions, silent));
@@ -6086,6 +6162,9 @@ impl RexWindow {
         let mut list = div().flex_shrink_0().w_full().p(px(m::SPACING)).flex().flex_col().gap(px(m::SPACING)).children(filter);
         let host_order_labels: Vec<(String, String)> = hosts_snap.iter().map(|(hk, hl, ..)| (hk.clone(), hl.clone())).collect();
         if rail.list() == NavigationList::HostTree {
+            if !session_terms.is_empty() && hosts_snap.is_empty() {
+                list = list.child(StringView::new(olo_kit::words::tr("No matches")).dim(true).cut(true));
+            }
             for (hk, hlabel, conn, sessions, silent) in hosts_snap.drain(..) {
                 let connected = conn == HostConnState::Connected;
                 let tip = match &conn {
@@ -6095,7 +6174,7 @@ impl RexWindow {
                     HostConnState::Disconnected => olo_kit::words::tr("Disconnected").into(),
                     HostConnState::Error(why) | HostConnState::Reconnecting { last_error: why, .. } => olo_kit::tr!("Disconnected: {}", why),
                 };
-                let selected = self.active_host == hk && !sessions.iter().any(|(s, ..)| self.active_session.as_ref() == Some(s));
+                let selected = self.active_host == hk && (self.active_session.is_none() || (session_terms.is_empty() && !sessions.iter().any(|(s, ..)| self.active_session.as_ref() == Some(s))));
                 // (A host that is connected and silent about something
                 // typed waits: the light the status bar's word has. The
                 // second design review: the bar said it hadn't answered
@@ -6191,7 +6270,7 @@ impl RexWindow {
                             },
                         ));
                     group = group.child(match tabs {
-                        Some(tabs) => self.group_rows(&hk, &group_id, name, heading, tabs, sidebar_size, is_active, cx),
+                        Some(tabs) => self.group_rows(&hk, &group_id, name, heading, tabs, sidebar_size, is_active, !session_terms.is_empty(), cx),
                         None => heading,
                     });
                 }
@@ -6200,8 +6279,6 @@ impl RexWindow {
         }
         // Compute filtered Activity rows BEFORE rendering the filter bar so the
         // bar can show exact match counts ("1 of 5 shown") + a bevelled Show All button.
-        let query_now = self.activity_search_field.as_ref().map(|f| f.read(cx).text().to_owned()).unwrap_or_default();
-        let query_terms: Vec<String> = query_now.split_whitespace().map(|w| w.to_ascii_lowercase()).collect();
         let filter_active = !query_terms.is_empty() || self.activity_type_filter != ActivityTypeFilter::All || self.activity_state_filter != ActivityStateFilter::All;
 
         let mut total_activity_entities = 0usize;
@@ -6737,7 +6814,25 @@ impl RexWindow {
             list = list.child(rows);
         }
 
-        rail.render(activity_filter_bar, list, &self.sidebar_scroll, cx)
+        let filters = if rail.list() == NavigationList::HostTree {
+            self.session_search_field.as_ref().map(|field| {
+                let clear = GlyphButton::new("Clear Filter", Glyph::Close).on_click(cx.listener(|v: &mut Self, _, cx| v.close_session_filter(cx)));
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .px(px(m::SPACING))
+                    .pt(px(m::TIGHT))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(m::TIGHT))
+                    .child(div().flex_1().min_w_0().child(TextControl::new(cx, field)))
+                    .child(clear)
+            })
+        } else {
+            activity_filter_bar
+        };
+        rail.render(filters, list, &self.sidebar_scroll, cx)
     }
 
     fn render_secondary_panel(&mut self, cx: &mut olo_kit::Cx<Self>) -> Element {
@@ -8813,6 +8908,7 @@ fn render_single_pane(
 
     let hub_paint = hub.clone();
     let hosted = preferences.is_some();
+    let ime = (hosted && focused).then(|| TerminalIme::capture(cx));
     let report_point = move |block: &crate::hub::BlockRuntime, vis: &PaneVisualState, m: &Metrics, pos: Point<Pixels>, cell: (u16, u16)| {
         use olo_rex_term::mouse::ReportPoint;
         if !hosted || !block.terminal.dec_mode(1016) {
@@ -8853,7 +8949,7 @@ fn render_single_pane(
 
         let mut guard = br_paint.lock().unwrap_or_else(|e| e.into_inner());
         let now = std::time::Instant::now();
-        if hosted && focused && input.active && vis_paint.drag_anchor.get().is_some() {
+        if hosted && focused && input.receiving() && vis_paint.drag_anchor.get().is_some() {
             let owner = guard.frame.owner;
             let (again, changed) = vis_paint.scroll_selection(&mut guard.terminal, owner, now);
             if let Some(delay) = again {
@@ -8890,7 +8986,7 @@ fn render_single_pane(
         if let Some(at) = wake {
             hub_paint.wake_predictions(&br_paint, br_ref, &bk_paint, at);
         }
-        let _ime_rect = terminal_pane::paint_pane(
+        let ime_rect = terminal_pane::paint_pane(
             g,
             rect,
             PanePaintArgs {
@@ -8899,15 +8995,21 @@ fn render_single_pane(
                 theme: &theme_paint,
                 metrics: &metrics_paint,
                 focused,
-                window_active: input.active,
+                window_active: input.receiving(),
                 copy_mode: copy_mode.as_ref(),
                 search_matches: &search_matches,
                 hover_link: hover.as_ref(),
-                preedit: input.preedit.as_deref().filter(|_| focused && input.active && !br_ref.password_prompt),
+                preedit: input.preedit.as_deref().filter(|_| focused && input.receiving() && !br_ref.password_prompt),
                 predicted: predicted.as_ref().filter(|_| !br_ref.password_prompt && input.preedit.is_none()),
             },
             &vis_paint,
         );
+        if let Some(ime) = &ime {
+            ime.set(ime_rect.filter(|_| !br_ref.password_prompt && copy_mode.is_none()).map(|mut bounds| {
+                bounds.origin = bounds.origin + g.scrolled_by();
+                bounds
+            }));
+        }
         let pointer = if hover.is_some() {
             CursorStyle::PointingHand
         } else if hosted && copy_mode.is_none() && !br_ref.password_prompt {
@@ -8917,7 +9019,7 @@ fn render_single_pane(
         };
         g.set_cursor_style(pointer, rect);
 
-        g.agent(agent::Node { role: "Terminal", name: Some(said_paint.clone().into()), bounds: rect, focused, enabled: true, clickable: false, ..Default::default() });
+        g.agent(agent::Node { role: "Terminal", name: Some(said_paint.clone().into()), bounds: rect, focused: focused && input.owns_keys, enabled: true, clickable: false, ..Default::default() });
     })
     .size_full()
     // The link under the pointer, while the key that opens one is held
@@ -8933,7 +9035,10 @@ fn render_single_pane(
                 && !focused
                 && e.pressed_button.is_none()
                 && cx.is_window_active()
-                && cx.window_state::<TerminalInputView>().active
+                && {
+                    let input = cx.window_state::<TerminalInputView>();
+                    input.receiving() && input.preedit.as_deref().is_none_or(str::is_empty)
+                }
                 && crate::alternate::profile().is_some()
                 && crate::settings::otalk::current().flag("client.setting.interface.splits_focus.focus_follows_mouse")
             {
@@ -11097,6 +11202,7 @@ fn activity_title(tab: Option<&str>, agents_in_tab: usize, pane: String) -> Stri
 }
 
 struct ActivityRow {
+    search_names: String,
     pane_map: Option<pane_map::Icon>,
     bk: BlockKey,
     host_key: String,
@@ -11405,7 +11511,14 @@ fn parent_matches_state(act: AgentActivity, sf: ActivityStateFilter) -> bool {
 }
 
 fn terms_match(haystack_lower: &str, terms: &[String]) -> bool {
-    terms.iter().all(|t| haystack_lower.contains(t.as_str()))
+    terms.iter().all(|term| {
+        haystack_lower.contains(term.as_str())
+            || (crate::alternate::profile().is_some()
+                && haystack_lower.split_whitespace().any(|word| {
+                    let mut letters = word.chars();
+                    term.chars().all(|wanted| letters.any(|c| c == wanted))
+                }))
+    })
 }
 
 struct ActivityFilterMatch {
@@ -11427,7 +11540,7 @@ fn filter_activity_entry(row: &ActivityRow, query: &str, tf: &ActivityTypeFilter
         return Some(ActivityFilterMatch { screens: row.screens.clone(), subs: row.children.clone(), force_expand: false, parent_matched: true });
     }
 
-    let parent_hay = format!("{} {} {} {}", row.host, row.title, row.detail, row.parent_agent.as_deref().unwrap_or("")).to_ascii_lowercase();
+    let parent_hay = format!("{} {} {} {} {}", row.host, row.title, row.detail, row.parent_agent.as_deref().unwrap_or(""), row.search_names).to_ascii_lowercase();
     let parent_ok = parent_matches_type(row, tf) && parent_matches_state(row.act, sf) && terms_match(&parent_hay, &terms);
 
     let matched_direct_screens: Vec<crate::activity_screens::ActivityScreenItem> =
@@ -11456,7 +11569,7 @@ fn filter_activity_entry(row: &ActivityRow, query: &str, tf: &ActivityTypeFilter
                     AgentActivity::Idle => "idle",
                 };
                 let sub_hay = format!(
-                    "{} {} {} {} {} {} {} {} {} {}",
+                    "{} {} {} {} {} {} {} {} {} {} {}",
                     child_title,
                     c.row.entry.role.as_deref().unwrap_or(""),
                     c.row.entry.cli.binary(),
@@ -11466,7 +11579,8 @@ fn filter_activity_entry(row: &ActivityRow, query: &str, tf: &ActivityTypeFilter
                     c.detail,
                     state_w,
                     row.host,
-                    row.title
+                    row.title,
+                    row.search_names
                 )
                 .to_ascii_lowercase();
                 self_matched[i] = terms_match(&sub_hay, &terms);
@@ -12116,6 +12230,7 @@ mod activity_tests {
             harness: None,
         };
         let row = ActivityRow {
+            search_names: String::new(),
             pane_map: None,
             bk: BlockKey { host_key: "local".into(), session_id: "s1".into(), block_id: "b1".into() },
             host_key: "local".into(),
@@ -12301,6 +12416,7 @@ mod activity_tests {
             depth: 3,
         };
         let row = ActivityRow {
+            search_names: String::new(),
             pane_map: None,
             bk: BlockKey { host_key: "dev-box".into(), session_id: "s1".into(), block_id: "b-lead".into() },
             host_key: "dev-box".into(),

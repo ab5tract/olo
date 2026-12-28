@@ -35,6 +35,7 @@ view workspaceMenus() for line rex.menus {
         CommandItem("Command Palette", command: "client.palette.toggle")
         Line()
         CommandItem("Show Sidebar", command: "app.toggle_sidebar")
+        CommandItem("Filter Sidebar", command: "client.sidebar.filter.focus")
         CommandItem("Show Pane Headers", command: "panes.headers")
         CommandItem("Show Idle Panes in Activity", command: "activity.include_idle")
         CommandItem("Follow Live", command: "activity.follow_live")

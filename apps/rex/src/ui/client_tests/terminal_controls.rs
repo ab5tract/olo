@@ -103,6 +103,29 @@ fn terminal_pages_stop_at_both_ends_and_zero_keeps_the_visible_row() {
 }
 
 #[test]
+fn scroll_to_bottom_clears_a_partial_row_even_if_the_terminal_is_already_live() {
+    let Some((desk, block)) = shell("scroll_to_bottom_clears_a_partial_row_even_if_the_terminal_is_already_live") else { return };
+    edit(&desk, "client.setting.terminal.scrolling.smooth", json!({"value":true}));
+    block.lock().unwrap().terminal.vt_write(&b"history\r\n".repeat(320));
+    redraw(&desk);
+    let shift = || {
+        drawn(&desk.window, |cx| {
+            let key = cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap();
+            cx.window_state::<PaneVisuals>().0[&key].shift.get()
+        })
+    };
+    let origin = shift();
+    let at = cell(&desk, 2, 2);
+    drawn(&desk.window, move |cx| cx.headless_wheel(at, point(px(0.), px(-4.)))).recv_timeout(WAIT).unwrap();
+    redraw(&desk);
+    assert_eq!(block.lock().unwrap().terminal.scrollbar().display_offset_from_bottom(), 0);
+    assert_eq!(shift(), origin + 4.);
+    desk.run("client.scroll.bottom");
+    redraw(&desk);
+    assert_eq!(shift(), origin);
+}
+
+#[test]
 fn find_and_page_commands_act_on_the_visible_transcript_and_leave_the_terminal_alone() {
     use olo_rex_client::activity::{BodySegment, Speaker, TranscriptEntry};
     let Some((desk, block)) = shell("find_and_page_commands_act_on_the_visible_transcript_and_leave_the_terminal_alone") else { return };
@@ -481,4 +504,246 @@ fn a_late_yank_reply_neither_clears_nor_flashes_a_new_selection() {
     assert_eq!(clipboard_text(), "no");
     assert_eq!(block.lock().unwrap().terminal.selection_text().unwrap().as_deref(), Some("south"));
     assert!(!copy_notice(&desk));
+}
+
+#[test]
+fn the_input_method_tracks_marked_text_inside_the_visible_terminal() {
+    let Some((desk, block)) = shell("the_input_method_tracks_marked_text_inside_the_visible_terminal") else { return };
+    {
+        let mut state = block.lock().unwrap();
+        state.data_connected = true;
+        state.input_ready = true;
+        state.terminal.vt_write(b"\x1b[2J\x1b[3;4H");
+    }
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    redraw(&desk);
+    let caret = || drawn(&desk.window, |cx| cx.window_state::<TerminalIme>().sent);
+    let compose = |event| {
+        drawn(&desk.window, move |cx| cx.headless_text_input(event));
+        drawn(&desk.window, |_| ());
+    };
+    for scale in [1., 1.5, 2.] {
+        drawn(&desk.window, move |cx| cx.set_headless_scale(scale));
+        olo_kit::lint::until_drawn(&desk.window, "the terminal caret", move |v: &mut RexWindow, cx| {
+            cx.scale_factor() == scale && v.focus.is_focused(cx) && cx.window_state::<TerminalIme>().sent.is_some()
+        });
+        let start = caret().unwrap();
+        compose(olo_kit::TextInputEvent::Mark("xx".into()));
+        let marked = caret().unwrap();
+        assert_eq!(marked.size, start.size);
+        assert_eq!(marked.top(), start.top());
+        assert!((f32::from(marked.left() - start.left()) - 2. * f32::from(start.size.width)).abs() * scale < 0.1);
+        compose(olo_kit::TextInputEvent::Mark("ら".repeat(640)));
+        let last = caret().unwrap();
+        let pane = drawn(&desk.window, |cx| cx.agent_nodes().iter().find(|n| n.role == "Terminal" && n.focused).unwrap().bounds);
+        assert!(last.left() > marked.left() && last.right() <= pane.right());
+        assert_eq!(last.top(), start.top());
+        compose(olo_kit::TextInputEvent::Unmark);
+        assert_eq!(caret(), Some(start));
+    }
+    block.lock().unwrap().password_prompt = true;
+    redraw(&desk);
+    compose(olo_kit::TextInputEvent::Mark("x".into()));
+    assert_eq!(caret(), None);
+    compose(olo_kit::TextInputEvent::Unmark);
+    block.lock().unwrap().password_prompt = false;
+    redraw(&desk);
+    assert!(caret().is_some());
+    desk.run("client.find.open");
+    drawn(&desk.window, |_| ());
+    assert_eq!(caret(), None);
+}
+
+fn input_split(desk: &Desk) -> (BlockKey, BlockKey) {
+    let (first, other) = second_tab(desk, b"");
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        for key in [&first, &other] {
+            let mut block = state.blocks[key].lock().unwrap();
+            block.data_connected = true;
+            block.input_ready = true;
+        }
+        let session = state.hosts.get_mut(&first.host_key).unwrap().sessions.get_mut(&first.session_id).unwrap();
+        let mut next = session.windows.pop().unwrap();
+        let tab = &mut session.windows[0];
+        session.active_window_id = Some(tab.window_id.clone());
+        tab.focused_block_id = Some(first.block_id.clone());
+        let layer = &mut tab.layers[0];
+        layer.blocks.append(&mut next.layers[0].blocks);
+        layer.layout = Some(
+            serde_json::from_value(json!({"split":{
+                "split_id":"divider","direction":"horizontal","ratio":0.5,
+                "before":{"block_id":first.block_id},"after":{"block_id":other.block_id}
+            }}))
+            .unwrap(),
+        );
+    }
+    (first, other)
+}
+
+#[test]
+fn marked_text_tracks_the_padded_split_with_or_without_headers() {
+    let Some((desk, block)) = shell("marked_text_tracks_the_padded_split_with_or_without_headers") else { return };
+    let (first, _) = input_split(&desk);
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    let geometry = || {
+        drawn(&desk.window, |cx| {
+            let pane = cx.agent_nodes().iter().find(|n| n.role == "Terminal" && n.focused).unwrap().bounds;
+            (pane, cx.window_state::<TerminalIme>().sent.unwrap())
+        })
+    };
+    let compose = |event| {
+        drawn(&desk.window, move |cx| cx.headless_text_input(event));
+        drawn(&desk.window, |_| ());
+    };
+    let mut writes = desk.hub.test_terminal_writes(&first.host_key);
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        drawn(&desk.window, move |cx| cx.set_headless_scale(scale));
+        let mut visible = None;
+        for (headers, anchor, x, y) in [("always_show", "top", 19., 13.), ("hidden", "top", 19., 13.), ("hidden", "bottom", 27., 21.), ("always_show", "bottom", 27., 21.)] {
+            edit(&desk, "client.setting.interface.panes.headers", json!({"value": headers}));
+            edit(&desk, "client.setting.interface.pane_padding.horizontal", json!({"value": x}));
+            edit(&desk, "client.setting.interface.pane_padding.vertical", json!({"value": y}));
+            edit(&desk, "client.setting.developer.experimental.terminal_anchor", json!({"value": anchor}));
+            redraw(&desk);
+            block.lock().unwrap().terminal.vt_write(b"\x1b[2J\x1b[H");
+            redraw(&desk);
+            let (pane, first_cell) = geometry();
+            if headers == "always_show" {
+                visible = Some(pane.top());
+            } else {
+                assert!(pane.top() < visible.unwrap());
+            }
+            let rows = block.lock().unwrap().frame.order.len();
+            let dx = f32::from(first_cell.left() - pane.left());
+            let dy = if anchor == "top" { f32::from(first_cell.top() - pane.top()) } else { f32::from(pane.bottom() - first_cell.top()) - rows as f32 * f32::from(first_cell.size.height) };
+            assert!((dx - x).abs() * scale <= 1.01 && (dy - y).abs() * scale <= 1.01, "{headers}, {anchor}, {scale}: {dx}, {dy}");
+            compose(olo_kit::TextInputEvent::Mark("ab".into()));
+            let (same, marked) = geometry();
+            assert_eq!(same, pane);
+            assert_eq!(marked.top(), first_cell.top());
+            assert!((f32::from(marked.left() - first_cell.left()) - 2. * f32::from(first_cell.size.width)).abs() * scale < 0.1);
+            compose(olo_kit::TextInputEvent::Mark("ら".repeat(160)));
+            let (_, end) = geometry();
+            assert_eq!(end.top(), first_cell.top());
+            assert!(end.left() > marked.left() && end.right() <= pane.right() - px(x) + px(0.01));
+            compose(olo_kit::TextInputEvent::Unmark);
+            assert_eq!(geometry(), (pane, first_cell));
+        }
+    }
+    assert!(writes().is_empty());
+}
+
+#[test]
+fn pointer_entry_preserves_the_terminal_composing_text_until_commit() {
+    let Some((desk, _)) = shell("pointer_entry_preserves_the_terminal_composing_text_until_commit") else { return };
+    let (first, other) = input_split(&desk);
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    edit(&desk, "client.setting.interface.splits_focus.focus_follows_mouse", json!({"value":true}));
+    redraw(&desk);
+    olo_kit::lint::until_drawn(&desk.window, "two terminals with input focus", |v: &mut RexWindow, cx| {
+        v.focus.is_focused(cx) && v.terminal_focus.is_some() && cx.agent_nodes().iter().filter(|n| n.role == "Terminal").count() == 2
+    });
+    let mut writes = desk.hub.test_terminal_writes(&first.host_key);
+    let hover = |key: &BlockKey| {
+        let key = key.clone();
+        let at = drawn(&desk.window, move |cx| cx.window_state::<PaneVisuals>().0[&key].bounds.get().center());
+        drawn(&desk.window, move |cx| cx.headless_move(at, None, Default::default())).recv_timeout(WAIT).unwrap();
+        drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap())
+    };
+    assert_eq!(hover(&first), first);
+    drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Mark("ら".into())));
+    drawn(&desk.window, |cx| assert_eq!(cx.window_state::<TerminalInputView>().preedit.as_deref(), Some("ら")));
+    assert_eq!(hover(&other), first);
+    drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert("ら".into())));
+    drawn(&desk.window, |_| ());
+    assert_eq!(writes(), [json!([first.session_id, first.block_id, "ら"])]);
+    assert_eq!(hover(&first), first);
+    assert_eq!(hover(&other), other);
+}
+
+#[test]
+fn history_revisits_a_demo_screen_and_close_returns_to_the_original_terminal() {
+    use olo_screen_pane::{ScreenId, rex_sock::RexHostConn};
+    let Some((desk, block)) = shell("history_revisits_a_demo_screen_and_close_returns_to_the_original_terminal") else { return };
+    assert!(crate::server::demo_mode());
+    let key = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap());
+    let screen = {
+        let mut state = desk.hub.state.lock().unwrap();
+        let host = state.hosts.get_mut(&key.host_key).unwrap();
+        host.screens_conn_id = 1;
+        let instance = host.host_instance_id;
+        let screen = ScreenId::host(key.host_key.clone(), host.label.clone(), "synthetic");
+        state.host_screens.insert(
+            key.host_key.clone(),
+            crate::screens_sock::LiveHostScreens {
+                host_instance_id: instance,
+                conn_id: 1,
+                rev: 1,
+                conn_state: RexHostConn::Connected,
+                has_follow_snapshot: true,
+                screens: vec![
+                    serde_json::from_value(json!({
+                        "name":"synthetic","title":"Demo workspace","state":olo_rex_link::screen_wire::HostScreenState::Running,
+                        "width":640,"height":400,"started":20,"actions":3
+                    }))
+                    .unwrap(),
+                ],
+                ..Default::default()
+            },
+        );
+        state.screens_rev += 1;
+        screen
+    };
+    let active = || {
+        drawn(&desk.window, |cx| {
+            cx.update_main_view(|v: &mut RexWindow, _| {
+                v.active_screen.as_ref().map(|item| {
+                    assert!(!item.controlling && !item.pending_take_control);
+                    assert!(matches!(item.source.as_ref(), Some(BoundScreenSource::Demo(_))));
+                    item.id.clone()
+                })
+            })
+            .unwrap()
+        })
+    };
+    let id = screen.clone();
+    drawn(&desk.window, move |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.open_screen(id, Some(olo_screen_pane::Tab::History), false, ScreenOpenExpectation::default(), cx)).unwrap());
+    redraw(&desk);
+    assert_eq!(active(), Some(screen.clone()));
+    desk.run("client.close");
+    redraw(&desk);
+    assert_eq!(active(), None);
+    let previous = desk.run("client.navigate.back");
+    assert_eq!(previous["screen"], json!(screen));
+    redraw(&desk);
+    assert_eq!(active(), Some(screen));
+    let next = desk.run("client.navigate.forward");
+    assert_eq!(next["session_id"], key.session_id);
+    assert_eq!(next["block_id"], key.block_id);
+    redraw(&desk);
+    assert_eq!(active(), None);
+    assert!(Arc::ptr_eq(&desk.hub.state.lock().unwrap().blocks[&key], &block));
+}
+
+#[test]
+fn close_finishes_search_before_closing_the_visible_transcript() {
+    let Some((desk, block)) = shell("close_finishes_search_before_closing_the_visible_transcript") else { return };
+    assert!(crate::server::demo_mode());
+    let key = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap());
+    crate::activity_watch::open_pane_transcript(&desk.hub, &key, "Build log".into());
+    let transcript = crate::activity_watch::active_transcript().unwrap();
+    redraw(&desk);
+    let searching = || drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.find_open).unwrap());
+    desk.run("client.find.open");
+    assert!(searching());
+    desk.run("client.close");
+    assert!(!searching());
+    assert!(Arc::ptr_eq(&transcript, &crate::activity_watch::active_transcript().unwrap()));
+    desk.run("client.close");
+    redraw(&desk);
+    assert!(crate::activity_watch::active_view_target().is_none());
+    let current = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap());
+    assert_eq!(key, current);
+    assert!(Arc::ptr_eq(&desk.hub.state.lock().unwrap().blocks[&key], &block));
 }

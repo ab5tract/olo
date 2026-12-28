@@ -101,6 +101,111 @@ fn take() -> Vec<Sent> {
 }
 
 #[test]
+fn the_activity_filter_tracks_the_chosen_half_of_a_split_when_hidden_and_reopened() {
+    let Some(desk) = fixture("the_activity_filter_tracks_the_chosen_half_of_a_split_when_hidden_and_reopened") else { return };
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let host = state.hosts.get_mut("local").unwrap();
+        host.label = "North".into();
+        let tab = &mut host.sessions.get_mut("s").unwrap().windows[0];
+        tab.layers[0] = serde_json::from_value(json!({
+            "kind":"tiled","layer_id":"main","blocks":[{"block_id":"edit"},{"block_id":"notes"}],
+            "layout":{"split":{"split_id":"pair","direction":"horizontal","ratio":0.5,"before":{"block_id":"edit"},"after":{"block_id":"notes"}}}
+        }))
+        .unwrap();
+        let key = |id: &str| BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: id.into() };
+        state.blocks[&key("edit")].lock().unwrap().title = "Review".into();
+        let mut notes = crate::hub::BlockRuntime::new(40, 10, &TerminalTheme::default());
+        notes.title = "Notes".into();
+        state.blocks.insert(key("notes"), Arc::new(Mutex::new(notes)));
+    }
+    switch(&desk, "idle_in_activity", true);
+    desk.run("client.sidebar.activity.toggle");
+    assert_eq!(desk.hub.state.lock().unwrap().settings.sidebar_mode, SidebarMode::Sessions);
+    desk.run("pane.view_activity");
+    let rows = |query: Option<&'static str>| {
+        drawn(&desk.window, move |cx| {
+            let nodes = cx.agent_nodes();
+            if let Some(query) = query {
+                assert!(nodes.iter().any(|n| n.role == "TextInput" && n.focused && n.value.as_ref().is_some_and(|v| v.as_str() == query)));
+            }
+            let mut result: Vec<_> = nodes
+                .iter()
+                .filter(|n| n.role == "ListItem" && n.name.as_deref().is_some_and(|name| name.starts_with("Editor")))
+                .map(|n| (n.name.as_deref().unwrap().to_string(), n.selected.unwrap()))
+                .collect();
+            result.sort();
+            result
+        })
+    };
+    let all = vec![("Editor · Notes".to_string(), false), ("Editor · Review".to_string(), true)];
+    assert_eq!(rows(None), all);
+    desk.run("client.sidebar.filter.focus");
+    drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert("rvw".into())));
+    desk.run("client.sidebar.toggle");
+    assert!(rows(None).is_empty());
+    desk.run("client.sidebar.filter.focus");
+    assert_eq!(rows(Some("rvw")), [all[1].clone()]);
+    drawn(&desk.window, |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert(" nth std edt".into())));
+    assert_eq!(rows(Some("rvw nth std edt")), [all[1].clone()]);
+    desk.key("escape");
+    assert_eq!(rows(None), all);
+    assert_eq!(desk.hub.state.lock().unwrap().hosts["local"].sessions["s"].windows[0].focused_block_id.as_deref(), Some("edit"));
+}
+
+#[test]
+fn filtering_sessions_reveals_matching_tabs_without_changing_fold_or_focus() {
+    let Some(desk) = fixture("filtering_sessions_reveals_matching_tabs_without_changing_fold_or_focus") else { return };
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        state.hosts.get_mut("local").unwrap().label = "North".into();
+        let key = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "task".into() };
+        state.blocks[&key].lock().unwrap().title = "Review".into();
+    }
+    desk.run("client.sidebar.activity.toggle");
+    desk.run("session.collapse");
+    let tree = |query: Option<&'static str>| {
+        drawn(&desk.window, move |cx| {
+            let nodes = cx.agent_nodes();
+            let field = nodes.iter().find(|n| n.role == "TextInput" && n.name.as_ref().is_some_and(|n| n.as_str() == olo_kit::words::tr("Filter Sidebar")));
+            assert_eq!(field.map(|n| (n.focused, n.value.as_ref().map_or("", |v| v.as_str()))), query.map(|q| (true, q)));
+            let tabs: Vec<_> = nodes.iter().filter(|n| n.role == "Tab" && n.checked.is_some()).map(|n| n.name.as_ref().unwrap().to_string()).collect();
+            assert_eq!(nodes.iter().filter(|n| n.role == "Terminal" && n.focused).count(), usize::from(query.is_none()));
+            tabs
+        })
+    };
+    assert!(tree(None).is_empty());
+    desk.run("client.sidebar.toggle");
+    desk.run("client.sidebar.filter.focus");
+    assert!(tree(Some("")).is_empty());
+    let insert = |text: &'static str| drawn(&desk.window, move |cx| cx.headless_text_input(olo_kit::TextInputEvent::Insert(text.into())));
+    insert("nth std");
+    assert_eq!(tree(Some("nth std")), ["Editor", "Build"]);
+    insert(" bld rvw");
+    assert_eq!(tree(Some("nth std bld rvw")), ["Build"]);
+    desk.run("client.sidebar.activity.toggle");
+    desk.run("client.sidebar.filter.focus");
+    insert("editor");
+    desk.run("client.sidebar.activity.toggle");
+    desk.run("client.sidebar.filter.focus");
+    assert_eq!(tree(Some("nth std bld rvw")), ["Build"]);
+    insert(" zz");
+    assert!(tree(Some("nth std bld rvw zz")).is_empty());
+    desk.key("escape");
+    assert!(tree(None).is_empty());
+    desk.run("client.sidebar.filter.focus");
+    insert("build");
+    assert_eq!(tree(Some("build")), ["Build"]);
+    desk.click(olo_kit::words::tr("Clear Filter"));
+    assert!(tree(None).is_empty());
+    desk.run("session.expand");
+    assert_eq!(tree(None), ["Editor", "Build"]);
+    let state = desk.hub.state.lock().unwrap();
+    assert_eq!(state.settings.sidebar_mode, SidebarMode::Sessions);
+    assert_eq!(state.hosts["local"].sessions["s"].active_window_id.as_deref(), Some("front"));
+}
+
+#[test]
 fn each_program_status_routes_to_the_selected_channels() {
     let Some(desk) = fixture("each_program_status_routes_to_the_selected_channels") else { return };
     for id in ["tab_activity", "dock_badge", "system_notifications", "sounds"] {
@@ -219,6 +324,53 @@ fn master_switches_and_mute_leave_the_activity_row_independent() {
 }
 
 #[test]
+fn generated_titles_keep_later_manual_names_in_the_strip_and_the_sidebar() {
+    let Some(desk) = fixture("generated_titles_keep_later_manual_names_in_the_strip_and_the_sidebar") else { return };
+    let preference = "client.setting.terminal.titles.prefer_generated";
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let host = state.hosts.get_mut("local").unwrap();
+        let tabs = &mut host.sessions.get_mut("s").unwrap().windows;
+        tabs[0].label.clear();
+        tabs[1].label = "Studio".into();
+        for (id, name) in [("package", ""), ("notes", "Studio 2")] {
+            tabs.push(
+                serde_json::from_value(json!({
+                    "window_id": id, "label": name, "focused_block_id": id,
+                    "layers": [{"kind":"tiled","layer_id":id,"blocks":[{"block_id":id}]}]
+                }))
+                .unwrap(),
+            );
+        }
+        for (id, title) in [("edit", "Compiler"), ("task", "Task"), ("package", "Package"), ("notes", "Notes")] {
+            let key = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: id.into() };
+            let pane = state.blocks.entry(key).or_insert_with(|| Arc::new(Mutex::new(crate::hub::BlockRuntime::new(40, 10, &TerminalTheme::default()))));
+            let mut pane = pane.lock().unwrap();
+            pane.title = title.into();
+            pane.pwd = format!("/{id}/Studio");
+        }
+    }
+    desk.run("client.sidebar.activity.toggle");
+    let names = |generated: bool, expected: [&'static str; 4]| {
+        assert_eq!(command(&desk, preference, json!({"value":generated})), generated);
+        drawn(&desk.window, move |cx| {
+            let nodes = cx.agent_nodes();
+            for strip in [true, false] {
+                let rows: Vec<_> = nodes.iter().filter(|n| n.role == "Tab" && n.selected.is_some() == strip).collect();
+                let labels: Vec<_> = rows.iter().map(|n| n.name.as_ref().unwrap().as_str()).collect();
+                assert_eq!(labels, expected);
+                let selected: Vec<_> = rows.iter().map(|n| n.selected.or(n.checked).unwrap()).collect();
+                assert_eq!(selected, [true, false, false, false]);
+            }
+        });
+    };
+    let titles = ["Compiler", "Studio", "Package", "Studio 2"];
+    names(false, titles);
+    names(true, ["Studio 3", "Studio", "Studio 4", "Studio 2"]);
+    names(false, titles);
+}
+
+#[test]
 fn answering_a_waiting_task_can_send_a_different_sound_without_a_new_banner() {
     let Some(desk) = fixture("answering_a_waiting_task_can_send_a_different_sound_without_a_new_banner") else { return };
     switch(&desk, "sounds", true);
@@ -240,4 +392,64 @@ fn answering_a_waiting_task_can_send_a_different_sound_without_a_new_banner() {
     assert_eq!(app().attention.event(click()), None);
     assert!(events.contains(&Sent::Cue("complete".into(), 0.50)), "{events:?}");
     assert_eq!(events.len(), 2);
+}
+
+#[test]
+fn terminal_notices_replace_and_withdraw_only_their_own_pane() {
+    let Some(desk) = fixture("terminal_notices_replace_and_withdraw_only_their_own_pane") else { return };
+    let key = |id: &str| BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: id.into() };
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let tabs = &mut state.hosts.get_mut("local").unwrap().sessions.get_mut("s").unwrap().windows;
+        tabs.push(
+            serde_json::from_value(json!({
+                "window_id":"other","label":"Logs","focused_block_id":"watch",
+                "layers":[{"kind":"tiled","layer_id":"logs2","blocks":[{"block_id":"watch"}]}]
+            }))
+            .unwrap(),
+        );
+        state.blocks.insert(key("watch"), Arc::new(Mutex::new(crate::hub::BlockRuntime::new(40, 10, &TerminalTheme::default()))));
+    }
+    switch(&desk, "sounds", false);
+    switch(&desk, "dock_badge", false);
+    switch(&desk, "system_notifications", true);
+    let enabled = |value: bool| {
+        assert_eq!(command(&desk, "client.setting.notifications.macos.terminal_notifications", json!({"value":value})), value);
+    };
+    let post = |seq, pane: &str, title: &str, body: &str| {
+        // Use the server's normalized event. The notifier is disconnected.
+        let event = json!({"session_id":"s","event":{"type":"block_event","payload":{
+            "block_id":pane,"creator_name":"com.superlogical.terminal","event":"desktop_notification","payload":{"title":title,"body":body}
+        }}});
+        desk.hub.rt.block_on(desk.hub.test_event_at(&desk.ctrl, seq, "session_event", event));
+        drawn(&desk.window, |_| ());
+        take()
+    };
+    let shown = |events: Vec<Sent>, pane: &str, caption: &str, body: &str| {
+        let [Sent::Show(id, note)] = events.as_slice() else { panic!("Expected one banner, got {events:?}") };
+        assert_eq!(note.summary, format!("Studio · {caption}"));
+        assert_eq!(note.body, body);
+        assert!(note.silent && note.cue.is_none());
+        assert_eq!(note.shows, ["--focus-block", "local", "s", pane]);
+        *id
+    };
+    let click = |id| app().attention.event(NoteEvent::Action { id, key: "default".into(), token: None });
+    enabled(false);
+    assert!(post(1, "task", "Run", "Blocked").is_empty());
+    enabled(true);
+    assert!(post(1, "task", "Run", "Blocked").is_empty());
+    let job = shown(post(2, "task", "Run\n", "Start\t"), "task", "Run", "Start");
+    let logs = shown(post(3, "watch", "Logs", "Check"), "watch", "Logs", "Check");
+    assert_ne!(job, logs);
+    assert_eq!(shown(post(4, "task", "Run", "Done"), "task", "Run", "Done"), job);
+    assert_eq!(click(job), Some((Target::Pane(key("task")), None)));
+    read(&desk);
+    assert_eq!(take(), [Sent::Close(job)]);
+    assert_eq!(click(job), None);
+    assert_eq!(click(logs), Some((Target::Pane(key("watch")), None)));
+    assert_eq!(command(&desk, "client.tab.mute", json!({"window_id":"other","muted":true})), true);
+    assert_eq!(take(), [Sent::Close(logs)]);
+    assert_eq!(click(logs), None);
+    assert!(post(5, "watch", "Logs", "Quiet").is_empty());
+    assert_eq!(desk.hub.state.lock().unwrap().hosts["local"].sessions["s"].active_window_id.as_deref(), Some("front"));
 }

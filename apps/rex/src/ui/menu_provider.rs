@@ -186,6 +186,7 @@ impl Catalog {
             "back" => Command::enabled(self.back),
             "forward" => Command::enabled(self.forward),
             "app.toggle_sidebar" => always.checked(self.sidebar),
+            "client.sidebar.filter.focus" => always,
             "panes.headers" => always.checked(self.headers),
             "activity.include_idle" => always.checked(self.idle),
             "activity.follow_live" => Command::enabled(self.follow.is_some()).checked(self.follow == Some(true)),

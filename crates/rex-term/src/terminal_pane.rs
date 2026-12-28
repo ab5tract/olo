@@ -152,11 +152,13 @@ struct SmoothScroll {
     pos: f32,
     /// Last whole-row display offset applied to Ghostty.
     rows: u64,
+    row_height: f32,
 }
 
 impl SmoothScroll {
     fn sync(&mut self, display_from_bottom: u64, history: u64, view_h: f32, ch: f32) -> (Point<Pixels>, f32) {
-        if display_from_bottom != self.rows {
+        if display_from_bottom != self.rows || self.row_height != ch {
+            self.row_height = ch;
             self.pos = display_from_bottom as f32 * ch;
             self.rows = display_from_bottom;
         }
@@ -210,7 +212,7 @@ pub struct PaneVisualState {
     selection_drag: StdCell<Option<drag::SelectionDrag>>,
     smooth: RefCell<SmoothScroll>,
     find_open: StdCell<bool>,
-    blink: StdCell<Option<(std::time::Duration, (u16, u16))>>,
+    blink: StdCell<Option<(std::time::Duration, (u16, u16), u32)>>,
     pub cursor_look: StdCell<CursorLook>,
     glide: effects::Glide,
     copy_pulse: effects::CopyPulse,
@@ -246,9 +248,10 @@ impl PaneVisualState {
             self.blink.set(None);
             return None;
         };
-        let since = self.blink.get().filter(|&(_, old)| old == pos).map_or(now, |(at, _)| at);
-        self.blink.set(Some((since, pos)));
-        let interval = u128::from(interval.clamp(100, 2000));
+        let interval = interval.clamp(100, 2000);
+        let since = self.blink.get().filter(|&(_, old, ms)| old == pos && ms == interval).map_or(now, |(at, ..)| at);
+        self.blink.set(Some((since, pos, interval)));
+        let interval = u128::from(interval);
         let elapsed = now.saturating_sub(since).as_millis();
         Some(((elapsed / interval).is_multiple_of(2), (interval - elapsed % interval) as f64 / 1000.0))
     }
@@ -261,9 +264,15 @@ impl PaneVisualState {
     /// partial wheel step or a pixel offset across either transition.
     pub fn set_find_open(&self, open: bool) {
         if self.find_open.replace(open) != open {
-            self.wheel_rest.set(0.);
-            *self.smooth.borrow_mut() = SmoothScroll::default();
+            self.align_scroll();
         }
+    }
+
+    /// An explicit jump to the live row can leave Ghostty's row number
+    /// unchanged even when the last wheel step moved the text a few pixels.
+    pub fn align_scroll(&self) {
+        self.wheel_rest.set(0.);
+        *self.smooth.borrow_mut() = SmoothScroll::default();
     }
 
     pub fn smooth_enabled(&self, preference: bool) -> bool {
@@ -550,6 +559,7 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         caret.style = shape;
     }
 
+    let mut ime_rect = None;
     let contents = |g: &mut Painter| {
         // 1. Kitty graphics BelowBackground.
         paint_kitty_layer(g, frame, ImageLayer::BelowBackground, origin, (cw, ch), m.scale);
@@ -668,19 +678,34 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
         // 7. IME Preedit composition text at cursor.
         let mut preedit_advance = 0.0f32;
         if let Some(text) = preedit.filter(|t| !t.is_empty())
+            && copy_mode.is_none()
+            && !cursor.password_input
             && let Some((cx, cy)) = cursor.viewport_pos
         {
             let x = origin.0 + cx as f32 * cw;
             let y = origin.1 + cy as f32 * ch;
             let font = pane_font(&m.style, m.font_family.as_deref(), false, false);
             let run = TextRun { len: text.len(), font, color: hsla(default_fg), background_color: None, underline: None, strikethrough: None, size: None };
-            let shaped = g.text_system().shape_line(text.to_owned().into(), px(m.size), &[run], Some(px(cw)));
-            let w = f32::from(shaped.width).max(cw);
-            g.paint_quad(olo_kit::fill(Bounds::new(point(px(x), px(y)), size(px(w), px(ch))), bg_hsla));
-            let h = shaped.ascent + shaped.descent;
-            let _ = shaped.paint(point(px(x), px(y + m.baseline) - shaped.ascent), h, g);
-            g.paint_quad(olo_kit::fill(Bounds::new(point(px(x), px(y + ch - 2.0 * line_px)), size(px(w), px((2.0 * line_px).max(1.0)))), hsla(default_fg)));
-            preedit_advance = w;
+            // ASCII occupies one cell per character. A combining mark
+            // or a wide glyph needs the advance of its shaped cluster.
+            let shaped = g.text_system().shape_line(text.to_owned().into(), px(m.size), &[run], text.is_ascii().then_some(px(cw)));
+            let width = if text.is_ascii() { text.len() as f32 * cw } else { (f32::from(shaped.width) * m.scale).ceil() / m.scale };
+            // Keep the end of a long composition visible next to its caret.
+            // Clip the overlay without changing any cells in the terminal.
+            let last = origin.0 + f32::from(term.size().0.saturating_sub(1)) * cw;
+            let limit = last.min(f32::from(rect.right()) - pad.0 - cw).max(x);
+            let end = (x + width.max(cw)).min(limit);
+            let left = x.min(end - cw).max(origin.0);
+            let area = Bounds::new(point(px(left), px(y)), size(px(end - left), px(ch)));
+            if !area.is_empty() {
+                g.with_content_mask(Some(ContentMask { bounds: area }), |g| {
+                    g.paint_quad(olo_kit::fill(area, bg_hsla));
+                    let h = shaped.ascent + shaped.descent;
+                    let _ = shaped.paint(point(px(end - width.max(cw)), px(y + m.baseline) - shaped.ascent), h, g);
+                    g.paint_quad(olo_kit::fill(Bounds::new(point(px(left), px(y + ch - 2.0 * line_px)), size(area.size.width, px((2.0 * line_px).max(1.0)))), hsla(default_fg)));
+                });
+            }
+            preedit_advance = end - x;
         }
 
         // 8. Cursor (Copy Mode cursor takes precedence when active; else live terminal cursor).
@@ -736,12 +761,17 @@ pub fn paint_pane(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
             g.paint_quad(olo_kit::fill(Bounds::new(point(px(x), px(y)), size(px(cw), px(ch))), cm_color));
         } else {
             paint_cursor(g, &caret, caret_origin, (cw, ch), preedit_advance, cursor_color, line_px, focused && window_active, look);
+            if !caret.password_input
+                && let Some((col, row)) = caret.viewport_pos
+            {
+                let at = point(px(caret_origin.0 + f32::from(col) * cw + preedit_advance), px(caret_origin.1 + f32::from(row) * ch));
+                let visible = Bounds::new(at, size(px(cw), px(ch))).intersect(&rect);
+                ime_rect = (!visible.is_empty()).then_some(visible);
+            }
         }
     };
     g.with_content_mask(Some(ContentMask { bounds: rect }), |g| g.with_element_opacity(content_opacity, contents));
-
-    // Compute IME cursor rect.
-    caret.viewport_pos.map(|(cx, cy)| Bounds::new(point(px(origin.0 + cx as f32 * cw), px(origin.1 + cy as f32 * ch)), size(px(cw), px(ch))))
+    ime_rect
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1524,6 +1554,17 @@ mod appearance_tests {
     }
 
     #[test]
+    fn changing_the_blink_interval_starts_a_full_visible_period() {
+        let visual = PaneVisualState::default();
+        let at = Duration::from_millis;
+        let bar = |ms| Some(((2, 5), ms));
+        assert_eq!(visual.blink_at(at(0), bar(500)), Some((true, 0.5)));
+        assert_eq!(visual.blink_at(at(720), bar(500)), Some((false, 0.28)));
+        assert_eq!(visual.blink_at(at(750), bar(700)), Some((true, 0.7)));
+        assert_eq!(visual.blink_at(at(1450), bar(700)), Some((false, 0.7)));
+    }
+
+    #[test]
     fn rounding_only_changes_the_outer_ends_of_a_selection() {
         let selected = Some((2, 6));
         assert_eq!(selection_ends(selected, false, 2, 1), (false, false));
@@ -1603,6 +1644,19 @@ mod image_tests {
 #[cfg(test)]
 mod wheel_tests {
     use super::*;
+
+    #[test]
+    fn a_new_cell_height_realigns_scrollback_to_the_same_terminal_row() {
+        let mut scroll = SmoothScroll::default();
+        scroll.sync(12, 60, 400., 20.);
+        scroll.pos += 6.;
+        scroll.sync(12, 60, 400., 20.);
+        assert_eq!(scroll.pos, 246., "a normal redraw keeps fractional movement");
+        scroll.sync(12, 60, 420., 28.);
+        assert_eq!(scroll.pos, 336., "do not paint 90 pixels above the new top row");
+        scroll.sync(12, 60, 420., 14.);
+        assert_eq!(scroll.pos, 168., "shrinking the text must not leave a gap above it");
+    }
 
     #[test]
     fn find_discards_partial_motion_once_and_scrolls_in_whole_lines() {

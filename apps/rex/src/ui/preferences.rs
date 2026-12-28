@@ -212,27 +212,57 @@ impl RexWindow {
                 ProviderRun::done(Value::Null)
             }
             "client.tab.mute" | "client.tab.unread" => self.tab_attention(provider, args),
-            "client.sidebar.activity.toggle" | "client.sidebar.activity.by_session" | "client.sidebar.activity.by_priority" | "client.sidebar.filter.focus" | "app.view_activity" => {
+            "client.sidebar.filter.focus" => self.focus_sidebar_filter(cx),
+            "client.sidebar.activity.toggle" | "client.sidebar.activity.by_session" | "client.sidebar.activity.by_priority" | "app.view_activity" => {
                 let mut st = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
                 let showing = st.settings.sidebar_mode == SidebarMode::Activity && self.side_pane.showing();
-                if provider == "client.sidebar.filter.focus" && !showing {
-                    return Some(ProviderRun::refused("Show Activity to search it."));
-                }
                 st.settings.sidebar_mode = if provider == "client.sidebar.activity.toggle" && showing { SidebarMode::Sessions } else { SidebarMode::Activity };
                 drop(st);
                 if matches!(provider, "client.sidebar.activity.by_priority" | "client.sidebar.activity.by_session") {
                     self.activity_priority = provider == "client.sidebar.activity.by_priority";
                 }
                 self.side_pane.show_pane();
-                if provider == "client.sidebar.filter.focus" {
-                    let Some(field) = &self.activity_search_field else { return Some(ProviderRun::refused("No search field is available.")) };
-                    field.focus(cx);
-                }
                 broadcast_msg(WinMsg::Redraw);
                 ProviderRun::done(Value::Null)
             }
             _ => return None,
         })
+    }
+
+    fn focus_sidebar_filter(&mut self, cx: &mut olo_kit::Cx<Self>) -> ProviderRun {
+        let sessions = the_hub().state.lock().unwrap_or_else(|e| e.into_inner()).settings.sidebar_mode == SidebarMode::Sessions;
+        if sessions && self.session_search_field.is_none() {
+            let field = widgets::text_field(cx, |f| f.name("Filter Sidebar").hint(olo_kit::words::tr("Filter Sidebar")));
+            cx.subscribe(&field, |window: &mut RexWindow, event: &TextFieldEvent, cx| {
+                if matches!(event, TextFieldEvent::Changed) {
+                    window.sidebar_scroll.set_offset(cx, Default::default());
+                    cx.invalidate();
+                }
+            });
+            self.session_search_field = Some(field);
+        }
+        if !sessions && self.activity_search_field.is_none() {
+            return ProviderRun::refused("No search field is available.");
+        }
+        if !self.side_pane.showing() {
+            gestures::toggle(self, cx);
+            self.side_pane.show_pane();
+            let mut st = the_hub().state.lock().unwrap_or_else(|e| e.into_inner());
+            st.settings.sidebar_collapsed = false;
+            st.settings.save();
+        }
+        let field = if sessions { &self.session_search_field } else { &self.activity_search_field };
+        if let Some(field) = field {
+            field.focus(cx);
+        }
+        cx.invalidate();
+        ProviderRun::done(Value::Null)
+    }
+
+    pub(super) fn close_session_filter(&mut self, cx: &mut olo_kit::Cx<Self>) {
+        self.session_search_field = None;
+        self.focus.focus(cx);
+        cx.invalidate();
     }
 
     fn tab_attention(&mut self, provider: &str, args: Option<&Value>) -> ProviderRun {

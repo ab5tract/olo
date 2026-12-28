@@ -2291,8 +2291,10 @@ pub fn tab_names(tabs: &[(Option<&str>, &str, &str)]) -> Vec<String> {
     for i in 0..names.len() {
         if tabs[i].0.is_none() {
             let before = names[..i].iter().filter(|n| **n == names[i]).count();
-            if before > 0 {
-                let mut k = before + 1;
+            // A manual title also owns its name when the generated tab comes first.
+            let reserved = crate::alternate::profile().is_some() && tabs[i + 1..].iter().any(|t| t.0 == Some(names[i].as_str()));
+            if before > 0 || reserved {
+                let mut k = (before + 1).max(2);
                 while names.contains(&format!("{} {k}", names[i])) {
                     k += 1;
                 }
@@ -15984,11 +15986,15 @@ mod tests {
         }
 
         pub(crate) async fn test_event(&self, ctrl: &ControlClient, kind: &str, payload: Value) {
+            self.test_event_at(ctrl, 1, kind, payload).await;
+        }
+
+        pub(crate) async fn test_event_at(&self, ctrl: &ControlClient, seq: u64, kind: &str, payload: Value) {
             // A known unrestricted caller keeps the fixture off the host's agents service.
             if kind == "client_perform_requested" {
                 POLICIES_SAID.lock().unwrap().insert(("local".into(), String::new(), 0), (Instant::now(), None));
             }
-            self.inner.handle_control_event("local", ctrl, &RexEndpoint::Unix(PathBuf::new()), 1, ControlEvent::parse(kind, payload)).await;
+            self.inner.handle_control_event("local", ctrl, &RexEndpoint::Unix(PathBuf::new()), seq, ControlEvent::parse(kind, payload)).await;
         }
     }
 
