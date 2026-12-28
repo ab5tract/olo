@@ -88,6 +88,11 @@ impl NewWorkspace {
         Self { state, opened: None, current: None }
     }
 
+    pub(crate) fn while_current(mut self, current: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.current = Some(Box::new(current));
+        self
+    }
+
     pub fn cancelled(&self) -> bool {
         self.opened.as_ref().is_some_and(|sender| sender.is_closed()) || self.current.as_ref().is_some_and(|check| !check())
     }

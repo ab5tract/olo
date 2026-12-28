@@ -2,6 +2,7 @@
 //! the window drops its view. No close or transfer RPC is involved.
 
 use super::*;
+use crate::hub::client::Source;
 use std::{
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
@@ -28,6 +29,23 @@ impl Address {
 
     fn valid(&self) -> bool {
         [&self.host, &self.session, &self.tab].iter().all(|id| !id.is_empty() && !id.chars().any(char::is_control))
+    }
+
+    // A workspace normally chooses a neighbour when its session goes
+    // away. Returning a pinned tab must not select that neighbour.
+    fn available(&self, state: &HubState, owner: &Source) -> bool {
+        if owner.host != self.host || !owner.current(state) {
+            return false;
+        }
+        let host = &state.hosts[&self.host];
+        host.session_summaries.iter().any(|s| s.session_id == self.session)
+            && host.sessions.get(&self.session).is_some_and(|s| s.session_id == self.session && s.windows.iter().any(|w| w.window_id == self.tab))
+    }
+
+    fn select(&self, owner: &Source) -> bool {
+        let hub = the_hub();
+        let available = self.available(&hub.state.lock().unwrap_or_else(|e| e.into_inner()), owner);
+        available && hub.select_if_current(&self.host, &self.session, &self.tab, None, Some(owner))
     }
 
     fn transferred(&mut self, moved: &crate::workspace::Transfer) -> bool {
@@ -447,16 +465,23 @@ pub(super) fn return_tab(address: &Address, source: Option<WinId>) {
         CHOICES.write().unwrap_or_else(|e| e.into_inner()).target = None;
         save();
     }
+    let owner = Source::capture(&the_hub().state.lock().unwrap_or_else(|e| e.into_inner()), &address.host);
+    let address = address.clone();
     if let Some(window) = to {
-        let task = window.messenger();
-        task.send(WinMsg::SelectSession(address.host.clone(), address.session.clone()));
-        task.send(WinMsg::Raise);
-    } else {
+        window.update(move |view, cx| {
+            if owner.is_some_and(|pin| address.select(&pin)) {
+                view.message(WinMsg::SelectSession(address.host, address.session), cx);
+            }
+            view.message(WinMsg::Raise, cx);
+        });
+    } else if let Some(pin) = owner.filter(|pin| address.select(pin)) {
         let mut state = PinnedWorkspace { address: address.clone(), quick: false, source: None, drag: false }.state();
         state.pinned = None;
-        open_workspace_window(Some(state));
+        let current = move || address.available(&the_hub().state.lock().unwrap_or_else(|e| e.into_inner()), &pin);
+        olo_kit::proxy().send(crate::NewWorkspace::restore(Some(state)).while_current(current));
+    } else if let Some(window) = workspace() {
+        window.messenger().send(WinMsg::Raise);
     }
-    the_hub().select_window(&address.host, &address.session, &address.tab);
     if let Some(window) = from {
         hide(window);
     }
@@ -782,6 +807,50 @@ mod tests {
         assert!(!ordinary.contains("pinned"));
         assert!(serde_json::from_str::<SavedWorkspaceState>(&ordinary).unwrap().pinned.is_none());
         assert!(PinnedWorkspace::restored(&ordinary).is_none());
+    }
+
+    #[test]
+    fn quick_terminal_return_keeps_the_current_workspace_when_the_tab_is_gone() {
+        use super::super::client_tests::{Desk, select_copy_test_pane};
+        use olo_kit::lint::drawn;
+        use olo_rex_client::SessionSummary;
+
+        let Some(desk) = Desk::open_otalk("ui::quick_terminal::tests::quick_terminal_return_keeps_the_current_workspace_when_the_tab_is_gone") else { return };
+        let _pane = select_copy_test_pane(&desk);
+        let selection = || drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, _| (v.id, v.active_host.clone(), v.active_session.clone())).unwrap());
+        let original = selection();
+        assert!(original.2.is_some());
+        let (control, _requests) = desk.hub.rt.block_on(desk.hub.test_replies());
+        let session = SessionView {
+            session_id: "project".into(),
+            active_window_id: Some("other".into()),
+            windows: ["other", "editor"].map(|id| WindowView { window_id: id.into(), ..Default::default() }).into(),
+            ..Default::default()
+        };
+        let mut host = crate::hub::HostRuntime::test_connected("offline", [("project".into(), session)].into());
+        host.session_summaries.push(SessionSummary { session_id: "project".into(), label: "Project".into() });
+        host.conn_state = HostConnState::Disconnected;
+        desk.hub.state.lock().unwrap().hosts.insert("offline".into(), host);
+        let restore = |host: &str, session: &str, tab: &str| {
+            let address = Address::new(host, session, tab);
+            let source = original.0;
+            drawn(&desk.window, move |_| return_tab(&address, Some(source)));
+            selection()
+        };
+        assert_eq!(restore("offline", "project", "editor"), original);
+        assert_eq!(restore("removed", "project", "editor"), original);
+        {
+            let mut state = desk.hub.state.lock().unwrap();
+            let host = state.hosts.get_mut("offline").unwrap();
+            assert!(host.conn_state == HostConnState::Disconnected && host.control.is_none());
+            assert_eq!(host.sessions["project"].active_window_id.as_deref(), Some("other"));
+            host.control = Some(control);
+            host.conn_state = HostConnState::Connected;
+        }
+        assert_eq!(restore("offline", "missing", "editor"), original);
+        assert_eq!(restore("offline", "project", "gone"), original);
+        assert_eq!(restore("offline", "project", "editor"), (original.0, "offline".into(), Some("project".into())));
+        assert_eq!(desk.hub.state.lock().unwrap().hosts["offline"].sessions["project"].active_window_id.as_deref(), Some("editor"));
     }
 
     #[test]
