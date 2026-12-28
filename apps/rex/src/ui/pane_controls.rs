@@ -592,6 +592,7 @@ impl RexWindow {
         for (index, icons, hidden) in extra_icons {
             strip = strip.extra_icons(index, icons, hidden);
         }
+        let strip = if preferences.is_some() { strip.with_overflow() } else { strip };
         Some(if tabs.new_tab { strip } else { strip.no_new_tab() })
     }
 

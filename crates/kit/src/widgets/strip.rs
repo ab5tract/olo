@@ -346,6 +346,7 @@ pub struct TabStrip {
     active: usize,
     max_width: f32,
     fill_row: bool,
+    overflow: bool,
     extra_icons: Vec<ExtraIcons>,
     new_tab: bool,
     groups: Vec<StripGroup>,
@@ -373,6 +374,7 @@ impl TabStrip {
             active,
             max_width: f32::INFINITY,
             fill_row: false,
+            overflow: false,
             extra_icons: Vec::new(),
             new_tab: true,
             groups: Vec::new(),
@@ -441,6 +443,13 @@ impl TabStrip {
         self
     }
 
+    /// Keep the active tab and its neighbors readable in a crowded horizontal
+    /// row. All Tabs lists every title. Side strips and groups keep their layout.
+    pub fn with_overflow(mut self) -> Self {
+        self.overflow = true;
+        self
+    }
+
     /// Add icons after the main one on tab `index`. The count includes
     /// those left out by the caller and those the strip has no room for.
     pub fn extra_icons(mut self, index: usize, icons: Vec<PaintFn>, hidden: usize) -> Self {
@@ -493,6 +502,7 @@ enum Part {
     Tree(usize),
     Chip(usize),
     New,
+    All,
     Edge,
 }
 
@@ -527,6 +537,8 @@ enum Drag {
 /// Where everything goes, worked out as it's drawn.
 struct Layout {
     full: Bounds<Pixels>,
+    visible: std::ops::Range<usize>,
+    all: Option<Bounds<Pixels>>,
     slots: Vec<Bounds<Pixels>>,
     /// Each group's chip (heading, down the side): the group, its first
     /// tab, where.
@@ -547,6 +559,9 @@ impl Layout {
     /// Where something dragged would go before tab `i`: before its chip,
     /// if it leads a group.
     fn before(&self, i: usize, side: bool) -> Pixels {
+        if i >= self.visible.end {
+            return self.end;
+        }
         match self.chips.iter().find(|c| c.1 == i) {
             Some(c) if side => c.2.top(),
             Some(c) => c.2.left() - px(GROUP_GAP / 2.0),
@@ -565,13 +580,13 @@ impl Layout {
         if !self.full.contains(&at) {
             return None;
         }
-        if let Some(i) = self.closes.iter().position(|r| r.contains(&at)) {
+        if let Some(i) = self.visible.clone().find(|&i| self.closes[i].contains(&at)) {
             return Some(Part::Close(i));
         }
-        if let Some(i) = self.trees.iter().position(|r| r.is_some_and(|b| b.contains(&at))) {
+        if let Some(i) = self.visible.clone().find(|&i| self.trees[i].is_some_and(|b| b.contains(&at))) {
             return Some(Part::Tree(i));
         }
-        if let Some(i) = self.slots.iter().position(|r| r.contains(&at)) {
+        if let Some(i) = self.visible.clone().find(|&i| self.slots[i].contains(&at)) {
             return Some(Part::Tab(i));
         }
         if let Some((g, _, _)) = self.chips.iter().find(|(_, _, r)| r.contains(&at)) {
@@ -579,6 +594,9 @@ impl Layout {
         }
         if self.new.is_some_and(|r| r.contains(&at)) {
             return Some(Part::New);
+        }
+        if self.all.is_some_and(|r| r.contains(&at)) {
+            return Some(Part::All);
         }
         self.edge.is_some_and(|r| r.contains(&at)).then_some(Part::Edge)
     }
@@ -717,6 +735,44 @@ fn group_place(groups: &[Option<usize>], g: usize, to: usize) -> usize {
     (0..=others.len()).filter(|&k| between(k)).min_by_key(|&k| k.abs_diff(to)).unwrap_or(0)
 }
 
+const ALL_SPACE: f32 = NEW_SIZE + 2. * m::TIGHT;
+const NEW_SPACE: f32 = NEW_AFTER + NEW_SIZE / 2. + 12.;
+
+impl TabStrip {
+    fn page(&self, width: f32, gap: f32) -> (std::ops::Range<usize>, bool) {
+        let n = self.tabs.len();
+        let room = width - TAB_LEFT;
+        let plus = if self.new_tab { NEW_SPACE } else { m::TIGHT };
+        let count = |w: f32| ((w + gap) / (TAB_MIN + gap)).floor() as usize;
+        if !self.overflow || self.side || !self.groups.is_empty() || n == 0 || count(room - plus) >= n {
+            return (0..n, self.new_tab);
+        }
+        // Put New Tab in the menu if it would crowd out the active title.
+        let room = room - ALL_SPACE;
+        let new = self.new_tab && room >= TAB_MIN + NEW_SPACE;
+        let space = room - if new { NEW_SPACE } else { m::TIGHT };
+        let shown = count(space).max(usize::from(space >= 96.)).min(n);
+        let first = self.active.saturating_sub(shown / 2).min(n - shown);
+        (first..first + shown, new)
+    }
+
+    fn all_tabs(&self, add: bool) -> crate::Menu {
+        let mut menu = crate::Menu::new("All Tabs");
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let label = tab_name(tab, None);
+            menu.items.push(crate::MenuItem::Action(crate::menu::Action {
+                english: label.clone(),
+                label,
+                command: i.to_string().into(),
+                enabled: true,
+                checked: i == self.active,
+                ..Default::default()
+            }));
+        }
+        if add { menu.separator().item("New Tab", "new") } else { menu }
+    }
+}
+
 impl TabStrip {
     /// Where everything goes along the top of `full`: each group's label,
     /// then its tabs, a gap between tabs and more between groups; each
@@ -727,6 +783,8 @@ impl TabStrip {
         let n = self.tabs.len();
         let groups_of: Vec<Option<usize>> = self.tabs.iter().map(|t| t.group.filter(|&g| g < self.groups.len())).collect();
         let leads = |i: usize| groups_of[i].is_some() && (i == 0 || groups_of[i - 1] != groups_of[i]);
+        let (visible, show_new) = self.page(f32::from(full.size.width), sh.gap);
+        let overflow = visible.len() < n || show_new != self.new_tab;
         let top = f32::from(full.top()) + TAB_TOP;
         let cy = ((top + f32::from(full.bottom())) / 2.0).round();
         let label_w = |group: usize| label_width(&self.groups[group].name, sh);
@@ -738,7 +796,8 @@ impl TabStrip {
         };
         let mut fixed = 0.0;
         let mut prev = None;
-        for (i, &group) in groups_of.iter().enumerate() {
+        for i in visible.clone() {
+            let group = groups_of[i];
             if leads(i) {
                 fixed += gap(prev, group) + label_w(group.unwrap_or(0));
                 prev = Some(group);
@@ -747,13 +806,12 @@ impl TabStrip {
             prev = Some(group);
         }
         // (Room after the last tab for its + and the strip's end.)
-        let new_w = if self.new_tab { NEW_AFTER + NEW_SIZE / 2.0 + 12.0 } else { m::TIGHT };
+        let new_w = if show_new { NEW_SPACE } else { m::TIGHT };
         let bold = style::ui_font(FontWeight::BOLD);
-        let natural: Vec<f32> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
+        let natural: Vec<f32> = visible
+            .clone()
+            .map(|i| {
+                let t = &self.tabs[i];
                 let mut extra = if t.children_count > 0 { TREE + TREE_GAP } else { 0.0 };
                 if let Some(row) = self.extra_icons.get(i) {
                     extra += row.icons.len() as f32 * ICON_STEP + count_width(row.hidden);
@@ -761,13 +819,18 @@ impl TabStrip {
                 (f32::from(style::text_width(t.label.clone(), style::PLAIN_SIZE, bold.clone())) + sh.chrome() + extra).clamp(TAB_MIN, TAB_MAX.min(self.max_width).max(TAB_MIN))
             })
             .collect();
-        let room = f32::from(full.size.width) - TAB_LEFT - new_w - fixed;
+        let room = f32::from(full.size.width) - TAB_LEFT - new_w - fixed - if overflow { ALL_SPACE } else { 0. };
         let widths = tab_widths(&natural, room, TAB_MIN.min(sh.chrome() + 40.0), self.fill_row, self.max_width);
         let mut chips = Vec::new();
         let mut slots = Vec::with_capacity(n);
         let mut x = f32::from(full.left()) + TAB_LEFT;
         let mut prev = None;
-        for i in 0..n {
+        // Keep the original indices for drags, drops and the app’s handlers.
+        // Hidden slots have no hit area. Their centers count only on their
+        // side of the visible range when finding an insertion point.
+        let outside = |x| Bounds { origin: point(x, full.top()), size: size(px(0.), px(0.)) };
+        slots.resize(visible.start, outside(full.left() - px(GROUP_GAP)));
+        for (i, width) in visible.clone().zip(widths) {
             if let Some(group) = groups_of[i].filter(|_| leads(i)) {
                 x += gap(prev, groups_of[i]);
                 let w = label_w(group);
@@ -777,9 +840,10 @@ impl TabStrip {
             }
             x += gap(prev, groups_of[i]);
             prev = Some(groups_of[i]);
-            slots.push(Bounds::from_corners(point(px(x), px(top)), point(px(x + widths[i]), full.bottom())));
-            x += widths[i];
+            slots.push(Bounds::from_corners(point(px(x), px(top)), point(px(x + width), full.bottom())));
+            x += width;
         }
+        slots.resize(n, outside(full.right() + px(GROUP_GAP)));
         let end = px(x);
         let closes: Vec<Bounds<Pixels>> = slots.iter().map(|r| style::snap_centred(g, point(r.right() - px(sh.pad + CLOSE / 2.0 - 2.0), px(cy)), CLOSE, CLOSE)).collect();
         let trees: Vec<Option<Bounds<Pixels>>> = slots
@@ -790,8 +854,9 @@ impl TabStrip {
                     .then(|| style::snap_centred(g, point(closes[i].left() - px(TREE_GAP + TREE / 2.0), px(cy)), TREE, TREE))
             })
             .collect();
-        let new = self.new_tab.then(|| style::snap_centred(g, point(end + px(NEW_AFTER), px(cy)), NEW_SIZE, NEW_SIZE));
-        Layout { full, slots, chips, closes, trees, new, edge: None, end, groups_of, cy: px(cy) }
+        let new = show_new.then(|| style::snap_centred(g, point(end + px(NEW_AFTER), px(cy)), NEW_SIZE, NEW_SIZE));
+        let all = overflow.then(|| if visible.is_empty() { full } else { style::snap_centred(g, point(full.right() - px(ALL_SPACE / 2.), px(cy)), NEW_SIZE, NEW_SIZE) });
+        Layout { full, visible, all, slots, chips, closes, trees, new, edge: None, end, groups_of, cy: px(cy) }
     }
 
     /// Where everything goes down `full`: each group's label (as wide as
@@ -837,7 +902,7 @@ impl TabStrip {
             })
             .collect();
         let edge = Some(Bounds::from_corners(point(full.right() - px(4.0), full.top()), full.bottom_right()));
-        Layout { full, slots, chips, closes, trees, new: self.new_tab.then_some(end_row), edge, end: end_row.top(), groups_of, cy: full.top() }
+        Layout { full, visible: 0..n, all: None, slots, chips, closes, trees, new: self.new_tab.then_some(end_row), edge, end: end_row.top(), groups_of, cy: full.top() }
     }
 }
 
@@ -1144,7 +1209,8 @@ impl IntoElement for TabStrip {
                 g.set_cursor_style(CursorStyle::ResizeLeftRight, if drag == Some(Drag::Edge) { full.dilate(px(4096.0)) } else { edge });
             }
             // Agents: each tab, its child-tab tree button (when present), its close box, the chips, New Tab.
-            for (i, tab) in s.tabs.iter().enumerate() {
+            for i in l.visible.clone() {
+                let tab = &s.tabs[i];
                 let group = l.groups_of[i].and_then(|group| s.groups.get(group));
                 let value = s.extra_icons.get(i).filter(|row| row.hidden > 0 || !row.icons.is_empty()).map(|row| row.icons.len().saturating_add(row.hidden).saturating_add(1).to_string().into());
                 g.agent(agent::Node { role: "Tab", name: Some(tab_name(tab, group)), value, bounds: l.slots[i], enabled: true, clickable: true, selected: Some(i == s.active), ..Default::default() });
@@ -1170,6 +1236,11 @@ impl IntoElement for TabStrip {
             if let Some(r) = l.new {
                 let r = if s.side { side_new_tab(r) } else { r };
                 g.agent(agent::Node::button(crate::words::tr("New Tab"), r));
+            }
+            if let Some(r) = l.all {
+                let mut button = agent::Node::button(crate::words::tr("All Tabs"), r);
+                button.value = s.tabs.get(s.active).map(|t| tab_name(t, None));
+                g.agent(button);
             }
             if let Some(r) = l.edge {
                 g.agent(agent::Node { role: "Splitter", name: Some("Tab Width".into()), bounds: r, enabled: true, ..Default::default() });
@@ -1320,6 +1391,21 @@ impl IntoElement for TabStrip {
                         (Part::Tab(i), MouseButton::Left) => Some(StripAction::Select(i)),
                         (Part::Chip(group), MouseButton::Left) if s.chosen.is_some() => Some(StripAction::ToggleGroup(group)),
                         (Part::Chip(group), MouseButton::Left | MouseButton::Right) => Some(StripAction::Group(group, pos)),
+                        (Part::All, MouseButton::Left) => {
+                            let Some(at) = l.all else { return };
+                            let choose = act.clone();
+                            let menu = s.all_tabs(s.new_tab && l.new.is_none());
+                            crate::menu::popup_over(cx, menu, at, s.active.min(n.saturating_sub(1)), move |cmd, cx| {
+                                if cmd == "new" {
+                                    choose(&StripAction::New, cx);
+                                } else if let Ok(i) = cmd.parse::<usize>()
+                                    && i < n
+                                {
+                                    choose(&StripAction::Select(i), cx);
+                                }
+                            });
+                            None
+                        }
                         (Part::New, MouseButton::Left) => Some(StripAction::New),
                         _ => None,
                     },
@@ -1673,7 +1759,6 @@ fn last_of(l: &Layout, g: usize, first: usize) -> usize {
 fn paint_top(g: &mut Painter, s: &TabStrip, full: Bounds<Pixels>, l: &Layout, under: Option<Part>, pressed: Option<Part>, drag: Option<Drag>, lift: Option<(usize, Pixels)>) {
     let sh = Shape::now();
     let f = Folder::of(s.content);
-    let n = s.tabs.len();
     style::fill_rect(g, full, f.ground);
     let lifted = |i: usize| lift.is_some_and(|(t, _)| t == i);
     let pointed = |i: usize| matches!(under, Some(Part::Tab(t) | Part::Close(t) | Part::Tree(t)) if t == i);
@@ -1689,7 +1774,8 @@ fn paint_top(g: &mut Painter, s: &TabStrip, full: Bounds<Pixels>, l: &Layout, un
         style::label_spaced(g, r.center().x, l.cy, style::Align::Center, label_text(&name), CHIP_SIZE, style::ui_font(FontWeight::BOLD), ink, LABEL_SPACING);
     }
     // The tabs behind.
-    for (i, tab) in s.tabs.iter().enumerate().filter(|&(i, _)| i != s.active && !lifted(i)) {
+    for i in l.visible.clone().filter(|&i| i != s.active && !lifted(i)) {
+        let tab = &s.tabs[i];
         let r = l.slots[i];
         let back = if pointed(i) { f.hover } else { f.behind };
         folder(g, r, back, f.light, f.shadow, f.soft, sh);
@@ -1710,7 +1796,7 @@ fn paint_top(g: &mut Painter, s: &TabStrip, full: Bounds<Pixels>, l: &Layout, un
             style::fill_rect(g, Bounds::from_corners(point(px(x0 / sc), px((b - hair) / sc)), point(px(x1 / sc), px(b / sc))), f.outline);
         }
     };
-    let chosen = (s.active < n && !lifted(s.active)).then(|| l.slots[s.active]);
+    let chosen = (l.visible.contains(&s.active) && !lifted(s.active)).then(|| l.slots[s.active]);
     // (A tinted tab isn't the content's colour, so it doesn't open onto
     // it: the line runs under it, as when closed.)
     let open = !s.closed && !s.tinted(s.active);
@@ -1752,7 +1838,26 @@ fn paint_top(g: &mut Painter, s: &TabStrip, full: Bounds<Pixels>, l: &Layout, un
         }
         plus_mark(g, plus.center(), lerp(style::c(theme::palette().panel_text), f.ground, if hov { 0.0 } else { 0.25 }));
     }
-    if let Some((i, d)) = lift.filter(|&(i, _)| i < n) {
+    if let Some(all) = l.all {
+        if under == Some(Part::All) {
+            style::fill_rect(g, all, f.hover);
+        }
+        let arrow = if l.visible.is_empty() {
+            if let Some(tab) = s.tabs.get(s.active) {
+                let width = (all.size.width - px(ALL_SPACE + m::TIGHT)).max(px(0.));
+                style::label_fit(g, all.left() + px(m::TIGHT), l.cy, style::Align::Left, tab.label.clone(), style::PLAIN_SIZE, style::ui_font(FontWeight::BOLD), f.ink, width);
+            }
+            style::snap_centred(g, point(all.right() - px(ALL_SPACE / 2.), l.cy), NEW_SIZE, NEW_SIZE)
+        } else {
+            all
+        };
+        // The regular button excludes its padding. Only the collapsed
+        // strip shares the button's bounds with a title.
+        if !l.visible.is_empty() || all.size.width >= px(ALL_SPACE) {
+            super::toolbar::chevrons(g, arrow, f.ink, false);
+        }
+    }
+    if let Some((i, d)) = lift.filter(|&(i, _)| l.visible.contains(&i)) {
         // Kept within the strip, on device pixels.
         let r = l.slots[i];
         let d = style::snap_coord(g, d.clamp(full.left() - r.left(), full.right() - r.right()));

@@ -1,6 +1,113 @@
 use super::*;
 
 #[test]
+fn a_narrow_strip_keeps_the_active_name_and_close_inside_its_tab() {
+    use olo_interface::{Cx, View};
+
+    struct Row;
+    impl View for Row {
+        type Message = ();
+
+        fn body(&mut self, _: &mut Cx<Self>) -> Element {
+            let tabs = (1..=14).map(|i| StripTab { label: format!("Run {i:02}").into(), ..Default::default() }).collect();
+            TabStrip::new("busy", tabs, 13).with_overflow().into_element()
+        }
+    }
+
+    let _lint = crate::lint::Lint::new();
+    let w = crate::open_window(crate::WindowOptions::new("Busy", 406., STRIP_HEIGHT), |_| Row);
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        crate::lint::drawn(&w, move |cx| cx.set_headless_scale(scale));
+        crate::lint::until_drawn(&w, "busy strip scale", move |_, cx| cx.scale_factor() == scale);
+        let nodes = crate::lint::nodes(&w);
+        let active = nodes.iter().find(|n| n.role == "Tab" && n.selected == Some(true)).unwrap();
+        let close = nodes.iter().find(|n| n.name.as_deref() == Some("Close Run 14")).unwrap();
+        assert!(close.x >= active.x && close.x + close.width <= active.x + active.width, "{scale}× {active:?} {close:?}");
+        let text = crate::lint::drawn(&w, crate::review::drawn_text);
+        assert!(text.iter().any(|t| t.label == "Run 14"), "{scale}× active tab has no title");
+        let more = nodes.iter().find(|n| n.name.as_deref() == Some(crate::words::tr("All Tabs")) && n.clickable).unwrap();
+        let plus = nodes.iter().find(|n| n.name.as_deref() == Some(crate::words::tr("New Tab")) && n.clickable).unwrap();
+        assert!(more.x >= plus.x + plus.width && more.x + more.width <= 406., "{scale}× {plus:?} {more:?}");
+        assert_eq!((more.width, more.height), (plus.width, plus.height));
+    }
+    w.close();
+}
+
+#[test]
+fn overflow_preserves_indices_and_only_affects_flat_rows_that_opt_in() {
+    let make = |active| TabStrip::new("tabs", (1..=14).map(|i| StripTab { label: format!("Run {i:02}").into(), ..Default::default() }).collect(), active);
+    let grouped = StripGroup { name: "Build".into(), color: black() };
+    assert_eq!(make(13).page(406., 2.), (0..14, true));
+    assert_eq!(make(13).with_overflow().groups(vec![grouped]).page(406., 2.), (0..14, true));
+    assert_eq!(make(13).with_overflow().side().page(406., 2.), (0..14, true));
+    let strip = make(13).with_overflow();
+    assert_eq!(strip.page(406., 2.), (12..14, true));
+    assert_eq!(strip.page(200., 2.), (13..14, false));
+    assert_eq!(strip.page(100., 2.), (13..13, false));
+    assert_eq!(strip.page(2200., 2.), (0..14, true));
+    let menu = strip.all_tabs(true);
+    for (i, tab) in strip.tabs.iter().enumerate() {
+        let item = menu.find_action(&i.to_string()).unwrap();
+        assert_eq!(item.label, tab.label);
+        assert_eq!(item.checked, i == 13);
+    }
+    assert!(menu.find_action("new").is_some());
+    let mut frame = make(6).no_new_tab().with_overflow();
+    for width in 1..2200 {
+        let (range, plus) = frame.page(width as f32, 3.);
+        assert!(!plus);
+        assert!(range.is_empty() || range.contains(&6));
+    }
+    frame.tabs[0].label = "An unusually long title from the first terminal...".into();
+    frame.tabs[4].label = frame.tabs[0].label.clone();
+    assert_eq!(frame.all_tabs(false).find_action("4").unwrap().label, frame.tabs[0].label);
+}
+
+#[test]
+fn a_crowded_strip_targets_the_original_tab_when_clicking_or_dragging() {
+    use crate::lint::{DRAWN_GUARD, Lint, drawn};
+    use olo_interface::{Cx, View};
+
+    struct Row(std::sync::mpsc::Sender<StripAction>);
+    impl View for Row {
+        type Message = ();
+
+        fn body(&mut self, _: &mut Cx<Self>) -> Element {
+            let send = self.0.clone();
+            let tabs = (1..=14).map(|i| StripTab { label: format!("Run {i:02}").into(), ..Default::default() }).collect();
+            TabStrip::new("busy", tabs, 13).with_overflow().on_action(move |action, _| send.send(*action).unwrap()).into_element()
+        }
+    }
+
+    let _lint = Lint::new();
+    let (send, receive) = std::sync::mpsc::channel();
+    let w = crate::open_window(crate::WindowOptions::new("Busy", 406., STRIP_HEIGHT), move |_| Row(send));
+    let nodes = drawn(&w, |cx| crate::agent::tree(cx).nodes);
+    let at = |name: &str, part: f32| {
+        let hit = nodes.iter().find(|n| n.name.as_deref() == Some(name)).unwrap();
+        point(px(hit.x + hit.width * part), px(hit.y + hit.height / 2.))
+    };
+    assert_eq!(nodes.iter().filter(|n| n.role == "Tab").count(), 2);
+    let button = |at, which, down| drawn(&w, move |cx| cx.headless_button(at, which, down)).recv_timeout(DRAWN_GUARD).unwrap();
+    for (name, which, expected) in
+        [("Run 13", MouseButton::Left, StripAction::Select(12)), ("Close Run 14", MouseButton::Left, StripAction::Close(13)), ("Run 13", MouseButton::Middle, StripAction::Close(12))]
+    {
+        button(at(name, 0.5), which, true);
+        button(at(name, 0.5), which, false);
+        drawn(&w, |_| ());
+        assert_eq!(receive.try_recv().unwrap(), expected);
+    }
+    let end = at("Run 13", 0.25);
+    button(at("Run 14", 0.5), MouseButton::Left, true);
+    drawn(&w, move |cx| cx.headless_move(end, Some(MouseButton::Left), Default::default())).recv_timeout(DRAWN_GUARD).unwrap();
+    button(end, MouseButton::Left, false);
+    drawn(&w, |_| ());
+    assert_eq!(receive.try_recv().unwrap(), StripAction::Move { from: 13, to: 12, group: None });
+    assert!(receive.try_recv().is_err());
+    w.close();
+}
+
+#[test]
 fn tab_icons_track_the_painted_title_at_each_vertical_offset() {
     use olo_interface::{Cx, ParentElement as _, View, div};
     struct Strips;

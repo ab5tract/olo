@@ -6,6 +6,30 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-28
 
+### All Tabs in a tiled Rex window
+
+*08:32*
+
+The menu shows the full warehouse title, marks Run 16 and follows the tab order after a drag. Type the first letters of a title or use the arrow keys to select it.
+
+![All Tabs in a tiled Rex window](2026-12-28/083213-all-tabs-in-a-tiled-rex-window.png)
+
+### Room for Run 03 and Run 04
+
+*08:32*
+
+The shared tab strip now keeps the selected tab and as many neighbors as fit. The chevrons beside New Tab open All Tabs.
+
+![Room for Run 03 and Run 04](2026-12-28/083213-room-for-run-03-and-run-04.png)
+
+### Fourteen tabs lost their titles
+
+*08:32*
+
+At 406 points wide, the Rex window squeezed every tab into the strip. No title fit and the close button landed on the next tab.
+
+![Fourteen tabs lost their titles](2026-12-28/083213-fourteen-tabs-lost-their-titles.png)
+
 ### Rex waits for the terminal screen
 
 *08:10*

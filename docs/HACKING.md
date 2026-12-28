@@ -6638,6 +6638,13 @@ it.
   the 2-point grid, those under the cut rounded up so no title loses a
   fraction of a point), titles cut short with "…"; its icon only with
   room for it, its title only with room for a few letters.
+  For an ungrouped horizontal row, call `.with_overflow()` to keep
+  the selected tab and the neighbours that fit. The All Tabs button
+  opens a scrollable menu of full titles with a check by the selection.
+  When space runs short, New Tab moves into that menu. Agents can read
+  the visible tabs and open All Tabs for the others. Clicks, drags and
+  drops still use each tab’s index in the whole row. Side strips, groups
+  and rows that manage their own overflow keep their usual layout.
   `.groups(vec![StripGroup { name, color }])` and each tab's `group`:
   a group is led by a label, a folder tab of its colour with its name in
   bold capitals spaced 0.6 points (`style::label_spaced`), the ink the
