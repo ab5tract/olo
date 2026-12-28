@@ -5,6 +5,8 @@ use olo_rex_client::ControlClient;
 
 mod activity_signals;
 mod diagnostics;
+mod key_input;
+mod key_workflows;
 mod notices;
 mod prompts;
 mod terminal_controls;

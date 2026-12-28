@@ -15932,6 +15932,24 @@ mod tests {
             (ctrl, replies)
         }
 
+        // Capture the FIFO entries before a transport or a server encoder sees them.
+        pub(crate) fn test_terminal_writes(&self, host: &str) -> impl FnMut() -> Vec<Value> {
+            let (send, mut commands) = tokio::sync::mpsc::unbounded_channel();
+            self.state.lock().unwrap().hosts.get_mut(host).unwrap().input_tx = Some(send);
+            move || {
+                let mut received = Vec::new();
+                while let Ok(op) = commands.try_recv() {
+                    match op {
+                        HostInputOp::Key { session_id, block_id, event, .. } => received.push(json!([session_id, block_id, event])),
+                        HostInputOp::Write { session_id, block_id, text, .. } => received.push(json!([session_id, block_id, text])),
+                        HostInputOp::Own { .. } => {}
+                        HostInputOp::Otalk(_) => panic!("Unexpected queued action in terminal input"),
+                    }
+                }
+                received
+            }
+        }
+
         // The fixture has no terminal stream. Run the actual action futures
         // in order and leave requests and replies to the control connection.
         pub(crate) fn test_action_queue(&self, ctrl: &ControlClient) {
