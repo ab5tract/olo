@@ -577,6 +577,7 @@ impl Notifications {
 
     fn show(&mut self, mut note: Note) {
         self.refresh_settings();
+        note.look.live_target &= note.sender.is_some();
         match &note.sender {
             Some(s) => {
                 self.senders.insert(note.id, s.clone());
@@ -618,6 +619,7 @@ impl Notifications {
         let there = !note.urgent
             && note.via.is_none()
             && note.show.is_empty()
+            && !note.look.live_target
             && self.in_front.as_deref().is_some_and(|front| store::is_app(&store::app_ids(note.desktop_entry.as_deref(), &note.app_name), front));
         // (Screenshot's, while the screen is recorded: a picture of what
         // was taken meanwhile would be in the recording, as its card of
@@ -2851,6 +2853,43 @@ mod tests {
                 assert_eq!(n.quiet(), shared, "the minute tick used stale sharing state");
                 assert!(screen.covered(), "the share has no watch after recovery");
             }
+        });
+    }
+
+    #[test]
+    fn visiting_a_different_pane_leaves_a_live_target_unread() {
+        use zbus::zvariant::{OwnedValue, Value};
+        with_banners(|n| {
+            let app = "olo.otalk.private";
+            let message = |id: u32, targeted: bool, action: bool, live: bool| {
+                let hints = std::collections::HashMap::from([
+                    ("desktop-entry".to_owned(), OwnedValue::try_from(Value::from(app.to_owned())).unwrap()),
+                    ("suppress-sound".to_owned(), OwnedValue::from(true)),
+                    ("x-olo-live-target".to_owned(), OwnedValue::from(targeted)),
+                ]);
+                let actions = if action { vec!["default".into(), "Show Pane".into()] } else { vec![] };
+                let mut note = server::note(id, false, "Studio".into(), String::new(), format!("Job {id}"), String::new(), actions, &hints, -1);
+                note.sender = live.then(|| ":1.41".into());
+                note
+            };
+            n.in_front = Some(app.into());
+            n.show(message(1, true, true, true));
+            let job = n.history.newest(1).unwrap();
+            assert!(job.live && job.unread && job.shown);
+            assert!(job.show.is_empty() && job.runs.is_empty());
+            assert!(n.history.visited_app(app).is_empty());
+            for (id, request, action, live) in [(2, false, true, true), (3, true, false, true), (4, true, true, false)] {
+                n.show(message(id, request, action, live));
+                let other = n.history.newest(id).unwrap();
+                assert!(!other.unread && !other.shown);
+            }
+            n.set_quiet(true, 0);
+            n.show(message(5, true, true, true));
+            let quiet = n.history.newest(5).unwrap();
+            assert!(quiet.unread && !quiet.shown);
+            n.sender_gone(":1.41");
+            assert!(!n.open_at_app(1) && n.runs_of(1, "default").is_none());
+            assert_eq!(n.history.visited_app(app).len(), 2);
         });
     }
 

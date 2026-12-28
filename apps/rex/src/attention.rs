@@ -149,8 +149,10 @@ impl Attention {
             Target::Session { .. } => "Show Session",
             Target::Host(_) => "Show Host",
         };
-        let mut note = Note::new(title).body(body).kind(kind).icon("rex").action("default", olo_kit::words::tr(action)).shows(target.args());
-        if crate::alternate::profile().is_some() && matches!(&target, Target::Pane(_)) {
+        let note = Note::new(title).body(body).kind(kind).icon("rex").action("default", olo_kit::words::tr(action));
+        let hosted = crate::alternate::profile().is_some();
+        let mut note = if hosted { note.live_target() } else { note.shows(target.args()) };
+        if hosted && matches!(&target, Target::Pane(_)) {
             let model = crate::settings::otalk::current();
             let signals = model.signals(activity);
             if !signals.notification {

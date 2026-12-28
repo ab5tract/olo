@@ -879,6 +879,7 @@ pub fn note(id: u32, replaces: bool, app_name: String, app_icon: String, summary
     let look = NoteLook {
         shown_only: flag(hint::SHOWN_ONLY),
         answers: flag(hint::ANSWERS),
+        live_target: flag(hint::LIVE_TARGET) && actions.iter().any(|(key, _)| key == "default"),
         accent: text(hint::ACCENT).as_deref().and_then(olo_protocol::notifications::parse_color),
         subtitle: text(hint::SUBTITLE),
         badge: text(hint::BADGE),
