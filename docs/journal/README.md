@@ -6,6 +6,150 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-27
 
+### A short form folds the calendar into its date field
+
+*17:29*
+
+The field keeps the typed date and the calendar button. Back and Start Outing stay in view when there is no room for a full month.
+
+![A short form folds the calendar into its date field](2026-12-27/172955-a-short-form-folds-the-calendar-into-its-date-fi.png)
+
+### The month pushed Fieldbook’s actions out of the tile
+
+*17:29*
+
+The form measured its own calendar instead of the window. The month ran past the lower edge and covered Back and Start Outing.
+
+![The month pushed Fieldbook’s actions out of the tile](2026-12-27/172954-the-month-pushed-fieldbook-s-actions-out-of-the-.png)
+
+### Activity fits the CPU graph below its reading
+
+*17:25*
+
+In a short tile the graph switches to a sparkline. When the window grows it returns to the full plot.
+
+![Activity fits the CPU graph below its reading](2026-12-27/172509-activity-fits-the-cpu-graph-below-its-reading.png)
+
+### A short Activity window cut through the CPU graph
+
+*17:25*
+
+The first card kept its usual height after the sidebar became a section menu. Only the top of the graph was visible.
+
+![A short Activity window cut through the CPU graph](2026-12-27/172509-a-short-activity-window-cut-through-the-cpu-grap.png)
+
+### Nested lists use the available space
+
+*17:22*
+
+A list now fills the space its parent gives it in either direction. The stop name and More menu stay in the same row. An explicit section width still takes precedence.
+
+![Nested lists use the available space](2026-12-27/172234-nested-lists-use-the-available-space.png)
+
+### A nested list collapsed to its scrollbar
+
+*17:22*
+
+The Row and Section around Departures gave the list no width. The stop names and menus vanished.
+
+![A nested list collapsed to its scrollbar](2026-12-27/172234-a-nested-list-collapsed-to-its-scrollbar.png)
+
+### Activity keeps the selection attached to each process
+
+*17:20*
+
+Map Studio moved to the bottom of the list when the CPU order changed. Shift+Home now extends from there to Timer, including all eight rows.
+
+![Activity keeps the selection attached to each process](2026-12-27/172032-activity-keeps-the-selection-attached-to-each-pr.png)
+
+### Sorting dropped the first process in a selection
+
+*17:20*
+
+The range started at Map Studio. Sorting by CPU and pressing Shift+Home left Map Studio out.
+
+![Sorting dropped the first process in a selection](2026-12-27/172032-sorting-dropped-the-first-process-in-a-selection.png)
+
+### The rhythm grid sets the opening height
+
+*17:19*
+
+OTalk measures the toolbar, the headings and the grid to size the window. The player can still shrink the grid or tile the window.
+
+![The rhythm grid sets the opening height](2026-12-27/171943-the-rhythm-grid-sets-the-opening-height.png)
+
+### Clatter opened with empty space below the pads
+
+*17:19*
+
+The window used the default height even though the rhythm grid had reached its largest pad size.
+
+![Clatter opened with empty space below the pads](2026-12-27/171942-clatter-opened-with-empty-space-below-the-pads.png)
+
+### Hours follows the selected entry when the list shrinks
+
+*17:19*
+
+OTalk keeps the selected row inside the visible part of the list as the editor moves below it. The note keeps its focus and selection.
+
+![Hours follows the selected entry when the list shrinks](2026-12-27/171942-hours-follows-the-selected-entry-when-the-list-s.png)
+
+### The edited entry scrolled out of sight
+
+*17:19*
+
+Narrowing Hours left Monday and Tuesday in view while the editor still belonged to Thursday’s Ferry entry.
+
+![The edited entry scrolled out of sight](2026-12-27/171942-the-edited-entry-scrolled-out-of-sight.png)
+
+### The same search after turning OTalk off
+
+*17:18*
+
+Hours disappears and the selection clears. Hours Reference remains available. Turning OTalk back on restores Hours without another registration.
+
+![The same search after turning OTalk off](2026-12-27/171817-the-same-search-after-turning-otalk-off.png)
+
+### Hours appears in the open Command Palette
+
+*17:18*
+
+The search was already open when the user enabled OTalk. The registered Hours app appears above Hours Reference.
+
+![Hours appears in the open Command Palette](2026-12-27/171817-hours-appears-in-the-open-command-palette.png)
+
+### New App appears last in the O menu
+
+*17:18*
+
+With OTalk enabled and the pilot installed, New App appears below Preferences.
+
+![New App appears last in the O menu](2026-12-27/171816-new-app-closes-the-o-menu.png)
+
+### OTalk starts off in Experimental
+
+*17:18*
+
+Enable OTalk lets the desktop show the pilot’s apps and menus. It applies to every OTalk profile on this desktop.
+
+![OTalk starts off in Experimental](2026-12-27/171816-otalk-starts-off-in-experimental.png)
+
+### Undo takes Counter back to one
+
+*12:48*
+
+The Edit menu shows which commands the app can run. Redo can now restore the second click. A text field keeps its own history while you type.
+
+![Undo takes Counter back to one](2026-12-27/124805-undo-takes-counter-back-to-one.png)
+
+### Counter kept Undo dimmed after two clicks
+
+*12:48*
+
+The app already knew how to subtract one. The Edit menu had no way to ask it.
+
+![Counter kept Undo dimmed after two clicks](2026-12-27/124805-counter-kept-undo-dimmed-after-two-clicks.png)
+
 ### Willow keeps its first ring
 
 *11:57*
