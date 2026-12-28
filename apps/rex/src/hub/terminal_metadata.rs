@@ -45,6 +45,55 @@ impl Snapshot {
     }
 }
 
+pub(super) fn browser_folder(ctrl: &ControlClient, creator: &str) -> bool {
+    creator == "com.superlogical.fs" && ctrl.api_revision() >= 61 && crate::alternate::profile().is_some() && ctrl.supports("session.describe_block") && ctrl.supports("block.method")
+}
+
+impl RexHubInner {
+    /// A file browser may present a terminal grid while the shell's
+    /// qualified pwd method still belongs only to the shell provider.
+    pub(super) async fn refresh_browser_folder(&self, ctrl: &ControlClient, key: &BlockKey, pane: &Arc<Mutex<BlockRuntime>>) {
+        // Hold the connection and pane together only while checking or
+        // publishing. Either can change between the two server replies.
+        let current = || {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let host = state.hosts.get(&key.host_key)?;
+            if ctrl.is_closed() || !host.control.as_ref()?.same_connection(ctrl) || !Arc::ptr_eq(state.blocks.get(key)?, pane) {
+                return None;
+            }
+            let block = pane.lock().unwrap_or_else(|e| e.into_inner());
+            (block.is_terminal && browser_folder(ctrl, &block.creator_name)).then_some((state, block))
+        };
+        if current().is_none() {
+            return;
+        }
+        let Ok(description) = ctrl.session_describe_block(&key.session_id, &key.block_id).await else { return };
+        let info = &description.payload.block;
+        if info.block_id.as_deref() != Some(key.block_id.as_str())
+            || info.creator_name != "com.superlogical.fs"
+            || info.flavor != "com.superlogical.fs.browser"
+            || !description.payload.api.as_ref().is_some_and(|api| api.methods.contains_key("pwd"))
+            || current().is_none()
+        {
+            return;
+        }
+        let ask = json!({"session_id":key.session_id,"block_id":key.block_id,"method":"pwd"});
+        let Ok(pwd) = ctrl.call::<TerminalPwd>("block.method", Some(ask)).await else { return };
+        let changed = {
+            let Some((_state, mut block)) = current() else { return };
+            if pwd.seq < block.metadata.pwd_seq {
+                return;
+            }
+            let changed = pwd.payload.pwd.as_deref().unwrap_or_default() != block.pwd;
+            block.metadata_snapshot(Snapshot { pwd: Some(pwd), ..Default::default() });
+            changed
+        };
+        if changed {
+            (self.notify)(HubNotice::StateChanged);
+        }
+    }
+}
+
 // The file browser reports its working folder as a file URI. Keep the
 // original for the provider and decode a copy only for the labels.
 fn browser_folder_label(raw: &str) -> Option<String> {

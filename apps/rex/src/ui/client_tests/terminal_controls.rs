@@ -56,6 +56,84 @@ fn a_focused_terminal_waits_for_its_screen_and_drops_early_keys() {
 }
 
 #[test]
+fn a_dropped_browser_folder_uses_the_method_offered_by_that_block() {
+    let name = "ui::client_tests::terminal_controls::a_dropped_browser_folder_uses_the_method_offered_by_that_block";
+    if !isolated(name, false) {
+        return;
+    }
+    let _lint = Lint::new();
+    let root = crate::test_dir::new("browser-location-");
+    let _app = crate::HostedRex::prepare(root.path()).unwrap();
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        for case in ["current", "missing", "older", "replaced", "newer event"] {
+            let revision = if case == "older" { 60 } else { 61 };
+            let (control, mut peer) = hub.test_requests_at(Some(revision)).await;
+            let info = json!({"block_id":"b","creator_name":"com.superlogical.fs","flavor":"com.superlogical.fs.browser","ui":["terminal"]});
+            let view = json!({"session_id":"s","active_window_id":"w","revision":1,"windows":[
+                {"window_id":"w","focused_block_id":"b","layers":[{"kind":"tiled","layer_id":"l","blocks":[info]}]}
+            ]});
+            let key = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "b".into() };
+            let mut host = crate::hub::HostRuntime::test_connected("local", HashMap::new());
+            host.is_local = true;
+            host.control = Some(control.clone());
+            host.session_summaries.push(olo_rex_client::SessionSummary { session_id: "s".into(), label: "Browser".into() });
+            let mut browser = BlockRuntime::new(40, 16, &TerminalTheme::default());
+            browser.data_connected = true;
+            browser.pwd = "/before".into();
+            let pane = Arc::new(Mutex::new(browser));
+            {
+                let mut state = hub.state.lock().unwrap();
+                state.hosts.insert("local".into(), host);
+                state.blocks.insert(key, pane.clone());
+            }
+            let dropped = json!({"event_type":"session_event","session_id":"s","block_id":"b","block_event_name":"pwd_changed","size":5000});
+            let repair = Box::pin(hub.test_event_at(&control, 1, "event_dropped", dropped));
+            let answer = async {
+                let (query, send) = peer.recv().await.unwrap();
+                assert_eq!(query["method"], "session.view");
+                send.send(view).unwrap();
+                if case == "older" {
+                    return;
+                }
+                let (query, send) = peer.recv().await.unwrap();
+                assert_eq!(query["method"], "session.describe_block");
+                assert_eq!(query["payload"], json!({"session_id":"s","block_id":"b"}));
+                if case == "missing" {
+                    send.send(json!({"block":info,"api":{"methods":{}}})).unwrap();
+                    return;
+                }
+                send.send(json!({"block":info,"api":{"methods":{"pwd":{}}}})).unwrap();
+                let (query, send) = peer.recv().await.unwrap();
+                assert_eq!(query["method"], "block.method");
+                assert_eq!(query["payload"], json!({"session_id":"s","block_id":"b","method":"pwd"}));
+                if case == "replaced" {
+                    let (next, _requests) = hub.test_requests_at(Some(61)).await;
+                    hub.state.lock().unwrap().hosts.get_mut("local").unwrap().control = Some(next);
+                } else if case == "newer event" {
+                    let changed = json!({"session_id":"s","event":{"type":"block_event","payload":{
+                        "block_id":"b","creator_name":"com.superlogical.fs","name":"pwd_changed","payload":{"pwd":"file://test/after"}
+                    }}});
+                    Box::pin(hub.test_event_at(&control, 2, "session_event", changed)).await;
+                }
+                send.send(json!({"pwd":"file://test/Reading%20list"})).unwrap();
+            };
+            tokio::time::timeout(WAIT, async { tokio::join!(repair, answer) }).await.unwrap_or_else(|_| panic!("No browser folder repair for {case}"));
+            assert!(peer.try_recv().is_err(), "unexpected shell request for {case}");
+            let block = pane.lock().unwrap();
+            match case {
+                "current" => {
+                    assert_eq!(block.pwd, "file://test/Reading%20list");
+                    assert_eq!(block.folder_label(), "/Reading list");
+                }
+                "newer event" => assert_eq!(block.folder_label(), "/after"),
+                _ => assert_eq!(block.folder_label(), "/before"),
+            }
+        }
+    });
+}
+
+#[test]
 fn an_output_burst_paints_the_latest_row_once_after_the_initial_draw() {
     let Some((desk, block)) = shell("an_output_burst_paints_the_latest_row_once_after_the_initial_draw") else { return };
     let before = {
@@ -301,6 +379,53 @@ fn left(desk: &Desk, at: Point<Pixels>, down: bool, clicks: usize) {
 }
 
 #[test]
+fn a_stationary_pointer_shows_and_clears_a_path_when_command_changes() {
+    let Some((desk, block)) = shell("a_stationary_pointer_shows_and_clears_a_path_when_command_changes") else { return };
+    {
+        let mut pane = block.lock().unwrap();
+        pane.data_connected = true;
+        pane.input_ready = true;
+        pane.terminal.vt_write("\x1b[2J\x1b[H位置：/work/報告.txt。".as_bytes());
+    }
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    redraw(&desk);
+    let hover = || {
+        drawn(&desk.window, |cx| {
+            let key = cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap();
+            cx.window_state::<PaneVisuals>().0[&key].hover.borrow().clone()
+        })
+    };
+    let modifiers = |platform| olo_kit::Modifiers { platform, ..Default::default() };
+    let point_at = |col, held| {
+        let at = cell(&desk, col, 0);
+        let keys = modifiers(held);
+        drawn(&desk.window, move |cx| cx.headless_move(at, None, keys)).recv_timeout(WAIT).unwrap();
+    };
+    let command = |down| {
+        let event = olo_kit::ModifiersChangedEvent { modifiers: modifiers(down), ..Default::default() };
+        drawn(&desk.window, move |cx| cx.headless_key_event(event)).recv_timeout(WAIT).unwrap();
+    };
+
+    point_at(13, false); // The right half of 報.
+    assert!(hover().is_none());
+    command(true);
+    let hit = hover().expect("Command over a stationary path");
+    assert_eq!(hit.target, LinkTarget::FilePath { path: "/work/報告.txt".into(), line: None, col: None });
+    assert_eq!(hit.cells, (6..20).map(|x| (0, x)).collect::<Vec<_>>());
+    redraw(&desk);
+    command(false);
+    assert!(hover().is_none());
+
+    point_at(5, false);
+    command(true);
+    assert!(hover().is_none(), "the punctuation is outside the path");
+    point_at(13, true);
+    assert_eq!(hover(), Some(hit));
+    command(false);
+    assert!(hover().is_none());
+}
+
+#[test]
 fn copy_on_select_handles_double_clicks_a_wrapped_drag_and_release_outside_the_pane() {
     let Some((desk, block)) = shell("copy_on_select_handles_double_clicks_a_wrapped_drag_and_release_outside_the_pane") else { return };
     drawn(&desk.window, |cx| cx.set_headless_scale(1.25));
@@ -368,53 +493,6 @@ fn second_tab(desk: &Desk, data: &[u8]) -> (BlockKey, BlockKey) {
         state.blocks.insert(other.clone(), Arc::new(Mutex::new(next)));
     }
     (original, other)
-}
-
-#[test]
-fn a_stationary_pointer_shows_and_clears_a_path_when_command_changes() {
-    let Some((desk, block)) = shell("a_stationary_pointer_shows_and_clears_a_path_when_command_changes") else { return };
-    {
-        let mut pane = block.lock().unwrap();
-        pane.data_connected = true;
-        pane.input_ready = true;
-        pane.terminal.vt_write("\x1b[2J\x1b[H位置：/work/報告.txt。".as_bytes());
-    }
-    drawn(&desk.window, |cx| cx.headless_active(true));
-    redraw(&desk);
-    let hover = || {
-        drawn(&desk.window, |cx| {
-            let key = cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap();
-            cx.window_state::<PaneVisuals>().0[&key].hover.borrow().clone()
-        })
-    };
-    let modifiers = |platform| olo_kit::Modifiers { platform, ..Default::default() };
-    let point_at = |col, held| {
-        let at = cell(&desk, col, 0);
-        let keys = modifiers(held);
-        drawn(&desk.window, move |cx| cx.headless_move(at, None, keys)).recv_timeout(WAIT).unwrap();
-    };
-    let command = |down| {
-        let event = olo_kit::ModifiersChangedEvent { modifiers: modifiers(down), ..Default::default() };
-        drawn(&desk.window, move |cx| cx.headless_key_event(event)).recv_timeout(WAIT).unwrap();
-    };
-
-    point_at(13, false); // The right half of 報.
-    assert!(hover().is_none());
-    command(true);
-    let hit = hover().expect("Command over a stationary path");
-    assert_eq!(hit.target, LinkTarget::FilePath { path: "/work/報告.txt".into(), line: None, col: None });
-    assert_eq!(hit.cells, (6..20).map(|x| (0, x)).collect::<Vec<_>>());
-    redraw(&desk);
-    command(false);
-    assert!(hover().is_none());
-
-    point_at(5, false);
-    command(true);
-    assert!(hover().is_none(), "the punctuation is outside the path");
-    point_at(13, true);
-    assert_eq!(hover(), Some(hit));
-    command(false);
-    assert!(hover().is_none());
 }
 
 #[test]

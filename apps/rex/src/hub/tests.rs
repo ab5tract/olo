@@ -120,6 +120,42 @@ fn what_a_host_is_offered_of_the_keys_is_said() {
 use super::*;
 
 #[test]
+fn a_manual_retry_belongs_to_one_stopped_stream_on_its_original_pane_and_connection() {
+    let hub = RexHub::test_offline(|_| {});
+    let (control, _wire) = hub.rt.block_on(hub.test_requests_at(Some(31)));
+    let (other, _second) = hub.rt.block_on(hub.test_requests_at(Some(31)));
+    let key = files::install_test_pane(&hub, control.clone());
+    let pane = hub.state.lock().unwrap().blocks[&key].clone();
+    let old = Arc::new(StreamRetry { attempt: 3, control: control.clone() });
+    let failed = Arc::new(StreamRetry { attempt: 4, control: control.clone() });
+    pane.lock().unwrap().stream_retry = Some(failed.clone());
+    let attempts = || hub.inner.stream_gen.load(std::sync::atomic::Ordering::SeqCst);
+
+    hub.retry_terminal(&key, &pane, &old, "W");
+    hub.retry_terminal(&key, &pane, &failed, "other tab");
+    hub.state.lock().unwrap().hosts.get_mut("work").unwrap().control = Some(other);
+    hub.retry_terminal(&key, &pane, &failed, "W");
+    hub.state.lock().unwrap().hosts.get_mut("work").unwrap().control = Some(control);
+    let replacement = Arc::new(Mutex::new(BlockRuntime::new(80, 24, &TerminalTheme::default())));
+    hub.state.lock().unwrap().blocks.insert(key.clone(), replacement);
+    hub.retry_terminal(&key, &pane, &failed, "W");
+    hub.state.lock().unwrap().blocks.insert(key.clone(), pane.clone());
+    pane.lock().unwrap().ended = true;
+    hub.retry_terminal(&key, &pane, &failed, "W");
+    assert_eq!(attempts(), 0);
+    assert!(Arc::ptr_eq(pane.lock().unwrap().stream_retry.as_ref().unwrap(), &failed));
+
+    // The offline hub only runs queued work under block_on. Check admission
+    // without polling the worker or opening a terminal socket.
+    pane.lock().unwrap().ended = false;
+    hub.retry_terminal(&key, &pane, &failed, "W");
+    hub.retry_terminal(&key, &pane, &failed, "W");
+    let block = pane.lock().unwrap();
+    assert_eq!(attempts(), 1);
+    assert!(block.data_connected && !block.input_ready && block.stream_retry.is_none());
+}
+
+#[test]
 fn a_quiet_stream_refreshes_its_pane_only_when_input_readiness_changes() {
     let key = BlockKey { host_key: "local".into(), session_id: "studio".into(), block_id: "desk".into() };
     let (tx, rx) = std::sync::mpsc::channel();
@@ -4465,4 +4501,75 @@ fn r3_polish_astra_f1_host_live_pin_and_host_matches_pin_reject_wildcards_and_re
     assert!(!host_matches_pin_in(&hosts, "dev-box", 22, 6), "stale remote conn_id after reconnect must be rejected");
     assert!(!host_matches_pin_in(&hosts, "dev-box", 21, 7), "stale host_instance_id after host replacement must be rejected");
     assert!(!host_matches_pin_in(&hosts, "offline-box", 33, 0), "disconnected remote host must not match");
+}
+
+#[test]
+fn the_offline_bridge_keeps_arguments_and_refusals_separate_from_ui_actions() {
+    let home = crate::test_dir::new("rex-offline-bridge-");
+    let test = "hub::tests::the_offline_bridge_keeps_arguments_and_refusals_separate_from_ui_actions";
+    if olo_kit::lint::own_program_with(test, |child| {
+        child.env_clear().env("OLO_HEADLESS", "1").env("OLO_REX_DEMO", "1");
+        if let Some(path) = std::env::var_os("LD_LIBRARY_PATH") {
+            child.env("LD_LIBRARY_PATH", path);
+        }
+        for key in ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME"] {
+            child.env(key, home.path());
+        }
+    })
+    .is_some()
+    {
+        return;
+    }
+    // Demo mode stops the agent request before it can look for a host helper.
+    assert!(crate::server::demo_mode());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let hub = RexHub::test_offline(move |event| {
+        let HubNotice::Attention { target: Target::Host(host), title, body, .. } = event else { panic!("unexpected desktop effect") };
+        tx.send((host, title, body)).unwrap();
+    });
+    let host = HostRuntime::test_connected("Studio", HashMap::new());
+    assert!(!host.is_local && host.endpoint.is_none() && host.control.is_none());
+    {
+        let mut state = hub.state.lock().unwrap();
+        assert_eq!(state.settings.policy_for_host("Studio", false), crate::settings::HostBridgePolicy::default());
+        state.hosts.insert("Studio".into(), host);
+    }
+    let mut tested = HashSet::new();
+    let mut call = |id: &'static str, args: Value| {
+        tested.insert(id);
+        hub.rt.block_on(hub.inner.handle_client_perform("Studio", id.to_owned(), Some(args), None, None, None, None))
+    };
+    for id in ["olo.op", "olo.screen", "olo.get", "olo.ls", "olo.send", "olo.sync", "olo.forward", "olo.run", "olo.open"] {
+        let args = if id == "olo.open" { json!({"target":"fixture"}) } else { json!({"args":[]}) };
+        let answer = call(id, args).unwrap_or_else(|| panic!("{id} had no reply"));
+        assert_eq!(answer["ok"], false, "{id} {answer}");
+        assert_eq!(answer["data"]["code"], bridge::REFUSED, "{id} {answer}");
+    }
+    assert_eq!(call("olo.open", json!({"target":"file:///fixture"})), None);
+    assert_eq!(call("olo.clipboard.get", json!({})), None);
+    assert_eq!(call("olo.clipboard.set", json!({"text":"fixture"})), None);
+    for entry in keymap::bridge_catalog().into_iter().filter(|e| e.id.starts_with("olo.agent.")) {
+        for args in [json!({}), json!({"args":[]})] {
+            let answer = call(entry.id, args).unwrap_or_else(|| panic!("{} had no reply", entry.id));
+            assert_eq!(answer["ok"], false, "{} {answer}", entry.id);
+            assert_eq!(answer["data"]["unreached"], true, "{} {answer}", entry.id);
+        }
+    }
+    assert_eq!(call("olo.run.poll", json!({"id":"missing"})).unwrap()["data"]["code"], 1);
+    assert_eq!(call("olo.run.cancel", json!({"id":"missing"})), Some(json!({"ok":true})));
+    assert_eq!(call("olo.wait", json!({"id":"missing"})).unwrap()["ok"], false);
+    let reply = hub.rt.block_on(hub.inner.bridge_calls.answer(async {
+        let file = bridge::Carried { path: "note".into(), bytes: b"abcd".to_vec(), ..Default::default() };
+        bridge::BridgeResponse { ok: true, carried: vec![file], ..Default::default() }
+    }));
+    let file = reply["files"][0]["id"].as_str().unwrap();
+    assert_eq!(call("olo.file", json!({"id":file,"offset":2})), Some(json!({"ok":true,"base64":"Y2Q=","count":2,"done":true})));
+    assert_eq!(call("olo.file", json!({"id":file})).unwrap()["ok"], false);
+    assert_eq!(call("olo.notify", json!({"title":"Build","body":"Ready"})), Some(json!({"ok":true})));
+    let (host, title, body) = rx.try_recv().unwrap();
+    assert_eq!((host.as_str(), title.as_str(), body.as_str()), ("Studio", "Studio · Build", "Ready"));
+    assert!(rx.try_recv().is_err());
+    let registered: HashSet<_> = keymap::bridge_catalog().into_iter().map(|entry| entry.id).collect();
+    assert_eq!(tested, registered);
+    assert!(hub.state.lock().unwrap().settings.host_policies.is_empty());
 }

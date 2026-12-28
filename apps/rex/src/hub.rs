@@ -260,6 +260,18 @@ impl PourWatch {
     }
 }
 
+/// The attempt that stopped and the control connection that requested it.
+/// Only a button from that attempt can restart it.
+pub(crate) struct StreamRetry {
+    pub(crate) attempt: u64,
+    control: ControlClient,
+}
+
+enum StreamStart<'a> {
+    Open(RexEndpoint, Option<String>),
+    Retry(&'a Arc<StreamRetry>, &'a str),
+}
+
 /// Live terminal + metadata runtime for one Rex block.
 pub struct BlockRuntime {
     pub creator_name: String,
@@ -349,6 +361,7 @@ pub struct BlockRuntime {
     pub last_bell: Option<Instant>,
     pub data_connected: bool,
     pub(crate) input_ready: bool,
+    pub(crate) stream_retry: Option<Arc<StreamRetry>>,
     /// What is typed here shown at once, over a link that takes its
     /// time (`predict`).
     pub predict: crate::predict::Predictor,
@@ -735,6 +748,7 @@ impl BlockRuntime {
             last_bell: None,
             data_connected: false,
             input_ready: false,
+            stream_retry: None,
             predict: crate::predict::Predictor::new(false),
             predict_wake: None,
             host_reads: None,
@@ -7402,6 +7416,11 @@ impl RexHub {
         });
     }
 
+    pub(crate) fn retry_terminal(&self, key: &BlockKey, block: &Arc<Mutex<BlockRuntime>>, retry: &Arc<StreamRetry>, tab: &str) {
+        let _guard = self.rt.enter();
+        self.inner.start_block_stream(retry.control.clone(), key.clone(), block.clone(), StreamStart::Retry(retry, tab));
+    }
+
     pub fn focus_block(&self, host_key: &str, session_id: &str, block_id: &str) {
         self.select(host_key, session_id, "", Some(block_id));
     }
@@ -13031,13 +13050,17 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
     }
 
     fn spawn_block_data_stream(self: &Arc<Self>, ctrl: ControlClient, ep: RexEndpoint, bk: BlockKey, br: Arc<Mutex<BlockRuntime>>, pre_ticket: Option<String>) {
+        self.start_block_stream(ctrl, bk, br, StreamStart::Open(ep, pre_ticket));
+    }
+
+    fn start_block_stream(self: &Arc<Self>, ctrl: ControlClient, bk: BlockKey, br: Arc<Mutex<BlockRuntime>>, start: StreamStart<'_>) {
         let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
         // (Whose its streams are, read as this connection is seen to be
         // the host's and the pane this one, together: what one leaves is
         // offered back to this host and this client only. And this task's
         // number: what a task of the pane's that ends after a later one
         // began leaves, or forgets, never touches the later one's.)
-        let (owner, task, colours) = {
+        let (owner, task, colours, ep, pre_ticket, retrying) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(host) = st.hosts.get(&bk.host_key).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(&ctrl))) else { return };
             if !st.blocks.get(&bk).is_some_and(|b| Arc::ptr_eq(b, &br)) {
@@ -13047,6 +13070,21 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             if g.data_connected || !g.is_terminal {
                 return;
             }
+            let (ep, pre_ticket) = match start {
+                StreamStart::Open(endpoint, ticket) => (endpoint, ticket),
+                StreamStart::Retry(expected, tab) => {
+                    if g.has_ended() || !g.stream_retry.as_ref().is_some_and(|actual| Arc::ptr_eq(actual, expected)) {
+                        return;
+                    }
+                    let Some((window, _, info)) = host.sessions.get(&bk.session_id).and_then(|s| s.find_block(&bk.block_id)) else { return };
+                    if window.window_id != tab || !panes_shown(window).contains(&bk.block_id.as_str()) || !files::attaches(info, Some(&ctrl)) {
+                        return;
+                    }
+                    let Some(endpoint) = host.endpoint.clone() else { return };
+                    (endpoint, None)
+                }
+            };
+            let retrying = g.stream_retry.take().is_some();
             g.data_connected = true;
             g.input_ready = false;
             g.data_cancel = Some(tx);
@@ -13054,8 +13092,14 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 StreamOwner { host_instance: host.host_instance_id, client: ctrl.client_id().map(str::to_owned), direct_host: None },
                 self.stream_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
                 st.active_theme.subscribe(),
+                ep,
+                pre_ticket,
+                retrying,
             )
         };
+        if retrying {
+            (self.notify)(HubNotice::BlockOutput(bk.clone()));
+        }
         let inner = self.clone();
         // (One opened beforehand for this connection, where the host is
         // being connected to.)
@@ -13067,6 +13111,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             let mut route = None;
             // (Failures in a row, of having the stream or of its lasting.)
             let mut failures = 0u32;
+            let mut stopped = false;
             // A stream had, read until it ends, and had again while this
             // connection is the host's and the pane this one: a pane whose
             // stream couldn't be had, or ended, stayed blank until its
@@ -13105,6 +13150,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     Err(failed) => {
                         failures += 1;
                         if !failed.again || failures >= attach_tries() {
+                            stopped = true;
                             tracing::warn!("Rex: no stream for {} ({}; {failures} tries): left until its tab is chosen or its session changes", bk.block_id, failed.why);
                             break 'attach;
                         }
@@ -13511,10 +13557,14 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                         break StreamEnd::Lost;
                     }
                     if restored {
-                        let generation = {
+                        let (generation, folder) = {
                             let b = br.lock().unwrap_or_else(|e| e.into_inner());
-                            b.finding.then_some(b.find_generation)
+                            (b.finding.then_some(b.find_generation), terminal_metadata::browser_folder(&ctrl, &b.creator_name))
                         };
+                        if folder {
+                            let (hub, ctrl, key, pane) = (inner.clone(), ctrl.clone(), bk.clone(), br.clone());
+                            tokio::spawn(async move { hub.refresh_browser_folder(&ctrl, &key, &pane).await });
+                        }
                         if let Some(generation) = generation {
                             inner.search_on_worker(br.clone(), generation);
                         }
@@ -13537,6 +13587,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 // showed it however long it lasted, one more in a row.
                 failures = if shown_since.is_some_and(|at| at.elapsed() >= stream_lasted()) { 1 } else { failures + 1 };
                 if failures >= attach_tries() {
+                    stopped = true;
                     tracing::warn!("Rex: {}'s stream ended again ({failures} times in a row): left until its tab is chosen or its session changes", bk.block_id);
                     break 'attach;
                 }
@@ -13545,13 +13596,18 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 }
             }
             inner.note_route(&bk, &ctrl, task, None);
+            let stopped = stopped && crate::alternate::profile().is_some() && inner.attach_still_wanted(&ctrl, &bk, &br);
             let mut block = br.lock().unwrap_or_else(|e| e.into_inner());
             let was_ready = std::mem::take(&mut block.input_ready);
             block.data_connected = false;
             // A provider can recover while its previous stream is still closing.
             let restart = block.data_cancel.is_none() && block.is_terminal;
+            let offer = stopped && !restart && block.is_terminal && !block.has_ended();
+            if offer {
+                block.stream_retry = Some(Arc::new(StreamRetry { attempt: task, control: ctrl.clone() }));
+            }
             drop(block);
-            if was_ready {
+            if was_ready || offer {
                 (inner.notify)(HubNotice::BlockOutput(bk.clone()));
             }
             if restart {
@@ -14287,13 +14343,28 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
         }
         for (view, seq) in views {
             let session_id = view.session_id.clone();
-            let ids: Vec<_> = view.windows.iter().flat_map(|w| w.all_blocks()).filter(|b| files::terminal(b) && files::attaches(b, Some(ctrl))).map(|b| b.block_id.clone()).collect();
+            let ids: Vec<_> = view
+                .windows
+                .iter()
+                .flat_map(|w| w.all_blocks())
+                .filter_map(|b| {
+                    let folder = terminal_metadata::browser_folder(ctrl, &b.creator_name);
+                    ((folder || files::terminal(b)) && files::attaches(b, Some(ctrl))).then(|| (b.block_id.clone(), folder))
+                })
+                .collect();
             self.ingest_session(host_key, ctrl, ep, view, seq, &[]).await;
-            for bid in ids {
+            for (bid, folder) in ids {
                 let sid = &session_id;
                 let key = BlockKey { host_key: host_key.into(), session_id: sid.clone(), block_id: bid.clone() };
                 let block = self.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&key).cloned();
                 let Some(block) = block else { continue };
+                if folder {
+                    // A new stream refreshes its folder on the first snapshot.
+                    if block.lock().unwrap_or_else(|e| e.into_inner()).input_ready {
+                        self.refresh_browser_folder(ctrl, &key, &block).await;
+                    }
+                    continue;
+                }
                 let (asked, had_resume) = {
                     let mut b = block.lock().unwrap_or_else(|e| e.into_inner());
                     (b.begin_status(), b.had_resume())
@@ -14460,10 +14531,13 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     let what = block_event_name.as_deref();
                     let had_resume = {
                         let block = block.lock().unwrap_or_else(|e| e.into_inner());
-                        if !block.shell_provider() {
-                            return;
+                        block.shell_provider().then(|| block.had_resume())
+                    };
+                    let Some(had_resume) = had_resume else {
+                        if matches!(what, None | Some("pwd_changed")) {
+                            self.refresh_browser_folder(ctrl, &bk, &block).await;
                         }
-                        block.had_resume()
+                        return;
                     };
                     let metadata = terminal_metadata::Snapshot::read(ctrl, &sid, &bid, what, had_resume).await;
                     block.lock().unwrap_or_else(|e| e.into_inner()).metadata_snapshot(metadata);

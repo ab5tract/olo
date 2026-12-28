@@ -68,6 +68,7 @@ pub(super) fn attaches(b: &BlockInfo, ctrl: Option<&ControlClient>) -> bool {
 pub(super) fn presentation(runtime: &mut BlockRuntime, stream: bool) {
     if !stream {
         runtime.input_ready = false;
+        runtime.stream_retry = None;
         runtime.data_cancel.take();
         runtime.file_stop.take();
     }

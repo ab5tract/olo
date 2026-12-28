@@ -25,7 +25,9 @@ With REX_SLOW_DATA_GATE_FD set to an inherited pipe, /api/data waits for its wri
 connection can finish while a test checks how the client waits for a terminal to attach.
 
 With REX_SLOW_CUT_DATA=1, SIGUSR1 closes the active data sockets and holds the next ones. SIGUSR2 lets
-them through again. The control connection stays open. The counts include upgrades by path in this mode.
+them through again. Set REX_SLOW_REJECT_DATA=1 to reject them until SIGUSR2 instead of holding them.
+REX_SLOW_REJECT_DATA=initial rejects every data connection from startup until the first SIGUSR2.
+The control connection stays open. The counts include upgrades by path in this mode.
 
 With REX_SLOW_TRACE (a file), every chunk read is noted there as it is read, before its delay: the time in ms since
 the link started, which connection, which way (> from the side that connects), its size and how it begins (a
@@ -44,6 +46,7 @@ QUEUE = int(os.environ.get("REX_SLOW_QUEUE") or 64000)
 TRACE = os.environ.get("REX_SLOW_TRACE")
 GATE_FD = os.environ.get("REX_SLOW_DATA_GATE_FD")
 CUT_DATA = os.environ.get("REX_SLOW_CUT_DATA") == "1"
+REJECT_DATA = os.environ.get("REX_SLOW_REJECT_DATA")
 gate = asyncio.Event() if CUT_DATA or GATE_FD is not None else None
 streams = set()
 trace = open(TRACE, "w", buffering=1) if TRACE else None
@@ -145,11 +148,17 @@ async def pump(reader, writer, first=None, way="down", n=0):
     await task
 
 async def serve(reader, writer):
+    global dirty
     try:
         # (What it asks for is in its first bytes: the upgrade's request line.)
         first = await reader.read(65536) if gate is None else await reader.readuntil(b"\n")
         data = gate is not None and b" /api/data " in first
         if data:
+            if CUT_DATA and not gate.is_set() and REJECT_DATA in ("1", "initial"):
+                passed["refused"] = passed.get("refused", 0) + 1
+                dirty = True
+                writer.close()
+                return
             await gate.wait()
         if HELPER and b" /api/control " in first.split(b"\r\n", 1)[0]:
             helper = await asyncio.create_subprocess_exec(*HELPER, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
@@ -184,7 +193,8 @@ async def main():
             for client, server in streams:
                 client.close()
                 server.close()
-        gate.set()
+        if REJECT_DATA != "initial":
+            gate.set()
         loop.add_signal_handler(signal.SIGUSR1, interrupt)
         loop.add_signal_handler(signal.SIGUSR2, gate.set)
     elif gate is not None:

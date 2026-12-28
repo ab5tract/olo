@@ -60,7 +60,11 @@ class Status(layouts["Layouts"]):
                     continue
                 busy = stage in ("interrupted", "attaching")
                 status = "Attaching terminal stream…" if busy else None
-                if (not pane or pane["enabled"] == busy or pane.get("busy", False) != busy
+                failed = stage == "failed"
+                if failed:
+                    status = "Couldn’t refresh the pane."
+                retry = any(n["role"] == "Button" and n.get("name") == "Try Again" and n["enabled"] for n in visible)
+                if (retry != failed or not pane or pane["enabled"] == (busy or failed) or pane.get("busy", False) != busy
                         or pane.get("value") != status or host.get("value") != "Connected"):
                     raise RuntimeError(f"Wrong terminal state in {name}.")
                 self.compare(image, stage, mode, scale, window, pane)
@@ -84,5 +88,5 @@ class Status(layouts["Layouts"]):
             old, center = self.samples[key]
             if stage != "attaching" and prompt.tobytes() != old:
                 raise RuntimeError(f"The visible text changed in {stage} at {key}.")
-            if (center != middle) != (stage in ("attaching", "interrupted")):
+            if (center != middle) != (stage in ("attaching", "interrupted", "failed")):
                 raise RuntimeError(f"The attachment message appeared or disappeared too early in {stage} at {key}.")

@@ -6,7 +6,8 @@ by absolute path. Each case gets a new Bubblewrap guest. The host places
 no sockets or home directories in it. All output goes to a new directory
 under /var/tmp. Use --case to select behavioral checks. Without it all
 behavioral checks run. Add --case otalk-status for a separate picture
-matrix of the two interrupted connections at five live scales.
+matrix of the two interrupted connections at five live scales. Use
+--case otalk-status-retry to picture the exhausted data stream and Try Again.
 """
 import argparse
 import json
@@ -22,10 +23,10 @@ import tempfile
 TEST = Path("/src/tools/dev/rex-slow")
 PROGRAMS = Path("/target/debug")
 CASES = ("native-direct", "native-helper", "otalk-direct", "otalk-helper", "otalk-stall",
-         "otalk-predict", "otalk-no-predict", "otalk-reconnect", "otalk-stream")
+         "otalk-predict", "otalk-no-predict", "otalk-reconnect", "otalk-stream", "otalk-retry", "otalk-first")
 
 
-STATUS_CASES = ("otalk-status-stream", "otalk-status-reconnect")
+STATUS_CASES = ("otalk-status-stream", "otalk-status-reconnect", "otalk-status-retry")
 
 
 def require(ok, reason):
@@ -49,7 +50,9 @@ def inside(case):
     expected_title = "Olo Rex Client (otalk)" if hosted else "Olo Rex Client"
     prediction = case in ("otalk-predict", "otalk-no-predict")
     reconnect = case.endswith("-reconnect")
-    stream = case.endswith("-stream")
+    retry = case.endswith("-retry")
+    first = case == "otalk-first"
+    stream = case.endswith("-stream") or retry or first
     pictures = case in STATUS_CASES
     records = {}
 
@@ -75,6 +78,8 @@ def inside(case):
             if stream and args == ("rex", "__internal", "dial-stdio"):
                 # Rig.host passes this environment only to this run's relay.
                 env["REX_SLOW_CUT_DATA"] = "1"
+                if first or retry:
+                    env["REX_SLOW_REJECT_DATA"] = "initial" if first else "1"
             return cmd, env
 
         def start_app(self, trust=True):
@@ -94,6 +99,7 @@ def inside(case):
                                stdout=subprocess.DEVNULL, check=True)
                 text = self.ts("run", self.name, "REX_SERVER_SOCKET=unix:///work/slow/link.sock",
                                "XDG_STATE_HOME=/work/slow/state", "OLO_KEYCHAIN_SOCKET=/work/no-keychain",
+                               *(["OLO_REX_ATTACH_TRIES=1"] if first or retry else []),
                                str(expected_exe), "--profile", "/work/profile", "open", "rex")
                 pid = int(text.split()[-1])
                 self.win = self.wait(lambda: next((w for w in self.windows() if w.get("pid") == pid
@@ -101,6 +107,10 @@ def inside(case):
             require(self.win and actual(self.win["pid"], expected_exe), "Expected the supplied client window.")
 
         def ready(self):
+            # Rig.ready clicks the terminal. On a failed attachment that
+            # ordinary selection could start a fresh stream before the test.
+            if first:
+                self.first_screen()
             super().ready()
             pane = self.wait(self.accepting, 30)
             require(pane, "The typing target is not a focused terminal.")
@@ -117,6 +127,8 @@ def inside(case):
             if pictures:
                 self.camera = runpy.run_path(str(TEST / "status.py"))["Status"](self)
             self.owner = self.identity()
+            if first:
+                require(self.owner == self.start_owner, "The first screen belongs to another program.")
             self.prompt = self.line().rstrip()
             require(self.prompt.endswith("$"), "Expected the private Bash prompt.")
             records.update(client=expected_exe.name, title=self.win["title"], helper=helper, delay_ms=self.delay,
@@ -255,6 +267,46 @@ def inside(case):
                 x, y = origin["x"] + pane["x"], origin["y"] + pane["y"]
                 return image.crop(tuple(round(v * scale) for v in (x, y, x + pane["width"], y + pane["height"]))).convert("RGB")
 
+        def retry_button(self):
+            return next((n for n in self.nodes(expected_title) if n.get("role") == "Button" and
+                         n.get("name") == "Try Again" and n["enabled"] and not n.get("offscreen")), None)
+
+        def press_retry(self, button):
+            current = next(w for w in self.windows() if w["id"] == self.win["id"])["content"]
+            x, y = (int(current[k] + button[k] + button[d] / 2) for k, d in (("x", "width"), ("y", "height")))
+            self.ts("click", self.name, str(x), str(y))
+            records["manual_retry"] = True
+
+        def first_screen(self):
+            proxy = self.procs[1]
+            require(proxy.poll() is None and Path(proxy.args[1]) == TEST / "slowlink.py", "Expected the private relay.")
+            button = self.wait(self.retry_button, 15)
+            pane = next((n for n in self.nodes(expected_title) if n["role"] == "Terminal" and not n.get("offscreen")), {})
+            self.shot("no-screen")
+            save(Path("/out/no-screen.json"), self.tree())
+            require(button and self.status() == "Connected" and pane.get("value") == "The host didn’t show its terminal."
+                    and not pane["enabled"] and not pane.get("busy"), "The first failed screen did not offer Try Again.")
+            self.start_owner = self.identity()
+            count = Path("/work/count.json")
+            def rejected():
+                n = json.loads(count.read_text())
+                return n if n.get("refused") and n.get("control") == 1 and not n.get("data") else None
+            before = self.wait(rejected, 3)
+            require(before, "Expected the control connection without a terminal stream.")
+            proxy.send_signal(signal.SIGUSR2)
+            self.ts("review", self.name)
+            button = self.retry_button()
+            require(button and rejected() and self.identity() == self.start_owner,
+                    "The terminal retried before the person asked.")
+            self.press_retry(button)
+            require(self.wait(self.accepting, 15) and not self.retry_button() and self.identity() == self.start_owner,
+                    "Try Again did not open the first screen of the original terminal.")
+            self.shot("first-screen")
+            save(Path("/out/first-screen.json"), self.tree())
+            after = json.loads(count.read_text())
+            require(after["control"] == 1 and after["data"] == 1, "Expected exactly one successful attachment.")
+            records["first_screen"] = dict(before=before, after=after)
+
         def interrupt_data(self):
             from PIL import ImageChops
             proxy = self.procs[1]
@@ -289,21 +341,29 @@ def inside(case):
             try:
                 def waiting():
                     pane = self.terminal()
-                    return pane if pane and pane.get("busy") and not pane["enabled"] else None
-                pane = self.wait(waiting, 5, every=.04)
-                require(pane and self.status() == "Connected" and pane.get("value") == "Attaching terminal stream…",
-                        "The live control connection did not identify the waiting terminal.")
-                held = self.pixels(self.shot("interrupted"))
-                save(Path("/out/interrupted.json"), self.tree())
+                    return pane if pane and not pane["enabled"] and pane.get("busy", False) != retry else None
+                stage = "failed" if retry else "interrupted"
+                pane = self.wait(waiting, 8, every=.04)
+                held = self.pixels(self.shot(stage))
+                save(Path(f"/out/{stage}.json"), self.tree())
+                message = "Couldn’t refresh the pane." if retry else "Attaching terminal stream…"
+                require(pane and self.status() == "Connected" and pane.get("value") == message,
+                        f"The retained pane did not report {message!r}.")
                 require(held.crop(text).tobytes() == ink.tobytes(), "The last visible text vanished during stream loss.")
                 require(held.crop(middle).tobytes() != center, "No visible attachment status.")
-                self.capture_stage("interrupted")
+                self.capture_stage(stage)
                 self.type("x")
                 self.ts("review", self.name)
                 require(waiting() and self.echoed("echo"), "The held stream accepted early input.")
             finally:
                 proxy.send_signal(signal.SIGUSR2)
+            if retry:
+                button = self.retry_button()
+                require(button and waiting() and self.identity() == self.owner,
+                        "Expected a manual retry on the same terminal after the last attempt.")
+                self.press_retry(button)
             pane = self.wait(self.accepting, 15, every=.04)
+            require(not retry or not self.retry_button(), "The recovered terminal still offered Try Again.")
             require(pane and not pane.get("value") and self.identity() == self.owner and self.echoed("echo"),
                     "The reattached terminal lost its shell or replayed an early key.")
             restored = self.pixels(self.shot("resumed"))
@@ -370,7 +430,12 @@ def inside(case):
     try:
         if stream:
             with Checked("shell", delay=150, type_ahead=False) as client:
-                client.interrupt_data()
+                if first:
+                    client.type("echo hi")
+                    client.require_echo("echo hi")
+                    client.shot("live-tail")
+                else:
+                    client.interrupt_data()
         elif reconnect:
             with Checked("shell", delay=150) as client:
                 client.reconnect()
@@ -465,7 +530,7 @@ def main():
     opts.add_argument("--workspace", type=absolute, required=True, help="trusted Olo source directory")
     opts.add_argument("--desktop-dir", type=absolute, required=True, help="exported desktop and client programs")
     opts.add_argument("--helper", type=executable, required=True, help="private olo-rex-link, mounted for helper cases only")
-    opts.add_argument("--case", action="append", choices=(*CASES, "otalk-status"))
+    opts.add_argument("--case", action="append", choices=(*CASES, "otalk-status", *STATUS_CASES))
     args = opts.parse_args()
     require(args.out.is_absolute() and args.out.resolve().is_relative_to("/var/tmp"), "Use a new private output folder in /var/tmp.")
     require(args.workspace.is_dir() and (args.workspace / "tools/dev/rex-slow/try.py").is_file(), "Expected an Olo workspace.")
@@ -474,8 +539,8 @@ def main():
     selected = tuple(args.case or CASES)
     cases = [c for c in selected if c != "otalk-status"]
     if "otalk-status" in selected:
-        cases.extend(STATUS_CASES)
-    for case in cases:
+        cases.extend(("otalk-status-stream", "otalk-status-reconnect"))
+    for case in dict.fromkeys(cases):
         out = args.out / case
         out.mkdir(mode=0o700)
         with tempfile.TemporaryDirectory(dir="/var/tmp", prefix="osk-") as tmp:

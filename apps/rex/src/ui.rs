@@ -8771,6 +8771,35 @@ fn link_tip(cx: &mut olo_kit::WindowCx, vis: &PaneVisualState, metrics: &Metrics
     olo_kit::tip::hover(cx, KEY, links::tip_address(&address), anchor, true);
 }
 
+fn stream_problem(block: &crate::hub::BlockRuntime) -> &'static str {
+    if block.received_bytes == 0 { olo_kit::words::tr("The host didn’t show its terminal.") } else { olo_kit::words::tr("Couldn’t refresh the pane.") }
+}
+
+fn retry_terminal_panel(key: BlockKey, block: Arc<Mutex<crate::hub::BlockRuntime>>, retry: Arc<crate::hub::StreamRetry>, win: WinId, size: (f32, f32)) -> Element {
+    let message = stream_problem(&block.lock().unwrap_or_else(|e| e.into_inner()));
+    let tab = wins().map.get(&win).and_then(|slot| slot.selection.tab.clone());
+    let again = Button::new("Try Again").small().id(format!("rex-retry-stream-{}", retry.attempt)).on_click(move |_, _| {
+        let Some(tab) = tab.as_deref() else { return };
+        let current = wins()
+            .map
+            .get(&win)
+            .is_some_and(|slot| slot.selection.matches(&key.host_key, Some(&key.session_id), None) && slot.selection.tab.as_deref() == Some(tab) && slot.selection.prompt.is_none());
+        if current {
+            the_hub().retry_terminal(&key, &block, &retry, tab);
+        }
+    });
+    let area = div().absolute().inset_0().flex().items_center().justify_center();
+    let panel = div().occlude().on_mouse_down(MouseButton::Left, |_, cx| cx.stop_propagation());
+    let label = f32::from(style::text_width(message, style::PLAIN_SIZE, style::ui_font(FontWeight::NORMAL))).ceil();
+    let controls = again.natural_width() + m::CONTROL_HEIGHT + 4.0 * m::SPACING;
+    let available = (size.0 - 2.0 * m::TIGHT).max(0.);
+    if available < controls + label || size.1 < 2.0 * m::CONTROL_HEIGHT + 2.0 * m::TIGHT {
+        return area.child(panel.child(again.min_width(0.).max_width(available).tip(message)));
+    }
+    let banner = Banner::inline(Tone::Failure, "", message).trailing(again);
+    area.child(panel.w(px((controls + label + m::TIGHT).min(available))).child(banner))
+}
+
 fn paint_attaching(g: &mut Painter, rect: Bounds<Pixels>, message: &'static str) {
     let width = f32::from(rect.size.width) - 2.0 * m::TIGHT;
     let height = f32::from(rect.size.height).min(m::LABEL_ROW + 2.0 * m::TIGHT);
@@ -8816,7 +8845,7 @@ fn render_single_pane(
     };
 
     let follow = crate::alternate::profile().is_some() && preferences::appearance::follows_program(&metrics.style);
-    let (creator_name, has_stream, title, pwd, activity, ports_list, password_prompt, scrolled, counting, runs_agent, program) = {
+    let (creator_name, has_stream, title, pwd, activity, ports_list, password_prompt, scrolled, counting, runs_agent, program, retry) = {
         let g = br.lock().unwrap_or_else(|e| e.into_inner());
         (
             g.creator_name.clone(),
@@ -8832,6 +8861,7 @@ fn render_single_pane(
             g.watch.counting(Instant::now()).map(|(_, left)| left.as_secs_f32().ceil() as u64),
             g.runs_agent(),
             if follow { preferences::appearance::program_background(&g, metrics.style.padding_fill) } else { None },
+            g.stream_retry.clone().filter(|_| !g.has_ended()),
         )
     };
 
@@ -9110,7 +9140,8 @@ fn render_single_pane(
         // A host can be connected while this terminal is still restoring its screen.
         // Match writer_for_key without taking the hub lock during paint.
         let enabled = !hosted || !br_ref.is_terminal || (br_ref.data_connected && br_ref.input_ready);
-        let attaching = !enabled && !br_ref.has_ended();
+        let failed = !enabled && br_ref.stream_retry.is_some() && !br_ref.has_ended();
+        let attaching = !enabled && !failed && !br_ref.has_ended();
         let ime_rect = terminal_pane::paint_pane(
             g,
             rect,
@@ -9144,11 +9175,15 @@ fn render_single_pane(
         };
         g.set_cursor_style(pointer, rect);
 
-        let value = attaching.then(|| {
+        let value = if failed {
+            Some(stream_problem(br_ref).into())
+        } else if attaching {
             let message = olo_kit::words::tr("Attaching terminal stream…");
             paint_attaching(g, rect, message);
-            message.into()
-        });
+            Some(message.into())
+        } else {
+            None
+        };
         g.agent(agent::Node { role: "Terminal", name: Some(said_paint.clone().into()), value, bounds: rect, focused: focused && input.owns_keys, enabled, busy: attaching, ..Default::default() });
     })
     .size_full()
@@ -9633,6 +9668,9 @@ fn render_single_pane(
             format!("rex-auto-approve-stop-{}", bk.block_id),
             move |_, _| hub_stop.stop_auto_approve(&key_stop),
         )));
+    }
+    if let Some(retry) = retry {
+        screen_box = screen_box.child(retry_terminal_panel(bk.clone(), br.clone(), retry, win_id, size));
     }
     pane_col = pane_col.child(screen_box);
     if let Some(header) = header_el {
