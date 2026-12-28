@@ -9044,20 +9044,12 @@ fn render_single_pane(
         let copy_mode = guard.copy_mode.clone();
 
         let br_ref = &mut *guard;
-        // In the middle of a program's update of its screen (its
-        // synchronized output), what the terminal holds is a piece of a
-        // frame: the pane goes on showing the last whole one. (A
-        // program that draws its whole screen anew at each key, as
-        // Claude Code and Codex do, was seen half drawn whenever its
-        // update came in two pieces, which over a slow link is often.)
-        match br_ref.held(now, metrics_paint.style.smooth_resize) {
-            Some(left) => g.paint_again_within(left.as_secs_f64()),
-            None => {
-                let missing = br_ref.frame.capture(&mut br_ref.render_state, &br_ref.terminal).unwrap_or_default();
-                if !missing.is_empty() {
-                    hub_paint.prepare_images(br_paint.clone(), bk_paint.clone(), br_ref.frame.owner, missing);
-                }
-            }
+        let (wait, missing) = br_ref.paint_frame(now, metrics_paint.style.smooth_resize);
+        if let Some(left) = wait {
+            g.paint_again_within(left.as_secs_f64());
+        }
+        if !missing.is_empty() {
+            hub_paint.prepare_images(br_paint.clone(), bk_paint.clone(), br_ref.frame.owner, missing);
         }
         // The header uses the last complete frame. A color change during
         // capture needs one more layout even if the shell goes quiet.

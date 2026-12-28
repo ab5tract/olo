@@ -1922,6 +1922,67 @@ fn rejected_resizes_leave_the_pane_at_its_last_valid_size() {
 }
 
 #[test]
+fn ordered_paint_the_newest_theme_reaches_both_replicas_and_the_host_after_a_delayed_reply() {
+    use olo_rex_vt::Rgb;
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (ctrl, mut requests) = hub.test_requests().await;
+        let key = files::install_test_pane(&hub, ctrl.clone());
+        let (one, two, colours) = {
+            let mut state = hub.state.lock().unwrap();
+            let other = BlockKey { block_id: "second".into(), ..key.clone() };
+            let two = Arc::new(Mutex::new(BlockRuntime::new(64, 24, &state.active_theme())));
+            state.blocks.insert(other, two.clone());
+            (state.blocks[&key].clone(), two, state.active_theme.subscribe())
+        };
+        let set = |r, g, b| hub.recolour(|_| TerminalTheme { background: Rgb::new(r, g, b), ..TerminalTheme::default() });
+        let painted = |pane: &Mutex<BlockRuntime>| {
+            let mut b = pane.lock().unwrap();
+            b.paint_frame(Instant::now(), true);
+            b.frame.header.as_ref().unwrap().0.background.to_hex()
+        };
+        let check = |request: &Value, colour: &str, scheme: &str| {
+            assert_eq!(request["method"], "com.superlogical.terminal.set_theme");
+            assert_eq!(request["payload"]["block_id"], key.block_id);
+            assert_eq!(request["payload"]["args"]["background"], colour);
+            assert_eq!(request["payload"]["args"]["scheme"], scheme);
+        };
+        set(0xfa, 0xfb, 0xfc);
+        two.lock().unwrap().live_output(b"\x1b]11;#721f53\x07");
+        let work = async {
+            let delayed = async {
+                let (old, answer) = requests.recv().await.unwrap();
+                check(&old, "#fafbfc", "light");
+                set(0x22, 0x22, 0x22);
+                set(0x10, 0x20, 0x30);
+                assert_eq!(painted(&one), "#102030");
+                assert_eq!(painted(&two), "#721f53");
+                two.lock().unwrap().live_output(b"\x1b]111\x07");
+                assert_eq!(painted(&two), "#102030");
+                answer.send(json!({})).unwrap();
+                let (latest, answer) = requests.recv().await.unwrap();
+                check(&latest, "#102030", "dark");
+                answer.send(json!({})).unwrap();
+            };
+            tokio::select! {
+                () = RexHubInner::tell_colours(&ctrl, &key, &one, colours.clone()) => panic!("the live theme sender stopped"),
+                () = delayed => {}
+            }
+            // A replacement stream sends the latest theme before it attaches.
+            tokio::select! {
+                () = RexHubInner::tell_colours(&ctrl, &key, &one, colours) => panic!("the next sender stopped"),
+                request = requests.recv() => {
+                    let (again, answer) = request.unwrap();
+                    check(&again, "#102030", "dark");
+                    answer.send(json!({})).unwrap();
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3), work).await.unwrap();
+    });
+}
+
+#[test]
 fn an_inline_resize_and_theme_apply_to_the_stream_in_order() {
     let mut b = BlockRuntime::new(60, 12, &TerminalTheme::default());
     assert!(b.inline(InlineApc::Resize { cols: 90, rows: 20, cell_width_px: 8, cell_height_px: 16, owner: Some("other".into()) }, Some("here")).unwrap().is_none());
@@ -1939,6 +2000,336 @@ fn resizing_shell() -> BlockRuntime {
     block.terminal.vt_write(b"prompt");
     block.frame.capture(&mut block.render_state, &block.terminal).unwrap();
     block
+}
+
+#[test]
+fn ordered_size_a_late_answer_cannot_confirm_a_previous_owners_wish() {
+    let wide = (160, 40, 8, 16);
+    for answer in [SizeAnswer::Given, SizeAnswer::Refused, SizeAnswer::Unsure] {
+        let mut b = resizing_shell();
+        b.size.want(wide);
+        b.size.asker = true;
+        let asked = b.size.next().unwrap();
+        b.owner_said(10, Some("other"), Some("me"));
+        assert!(!b.can_resize_for_view());
+        b.owner_said(11, Some("me"), Some("me"));
+        assert!(b.can_resize_for_view());
+        assert_eq!(b.size.next(), None, "let the old request finish first");
+        assert_eq!(b.size_answered(asked, answer), SizeStep::Ask(wide), "{answer:?}");
+        assert_eq!(b.size.failures, 0);
+        b.owner_said(9, Some("other"), Some("me"));
+        b.owner_said(12, Some("me"), Some("me"));
+        assert_eq!(b.size_answered(wide, SizeAnswer::Given), SizeStep::Done);
+        assert!(!b.size.needs_ask(wide));
+    }
+}
+
+#[test]
+fn ordered_size_a_late_refusal_does_not_block_the_replacement_stream() {
+    let target = (150, 40, 6, 15);
+    for answer in [SizeAnswer::Refused, SizeAnswer::Unsure, SizeAnswer::Given] {
+        let mut b = resizing_shell();
+        b.size.want(target);
+        b.size.asker = true;
+        let asked = b.size.next().unwrap();
+        b.restore_terminal(GhosttyTerminal::new(70, 18).unwrap()).unwrap();
+        b.inline(InlineApc::Resize { cols: 70, rows: 18, cell_width_px: 7, cell_height_px: 14, owner: None }, None).unwrap();
+        assert_eq!(b.size_answered(asked, answer), SizeStep::Ask(target), "{answer:?}");
+        assert_eq!(b.size.host, Some((70, 18, 7, 14)));
+        assert_eq!(b.size.failures, 0);
+        assert_eq!(b.size_answered(target, SizeAnswer::Refused), SizeStep::Done);
+        assert!(!b.size.needs_ask(target), "a refusal for the new stream still counts");
+    }
+}
+
+#[test]
+fn ordered_size_a_stream_handoff_preserves_the_latest_report_and_only_the_last_request() {
+    let mut b = resizing_shell();
+    let initial = (100, 30, 8, 16);
+    let latest = (112, 30, 9, 16);
+    let owner = |who: &str| InlineApc::Resize { cols: 80, rows: 24, cell_width_px: 8, cell_height_px: 16, owner: Some(who.into()) };
+    b.size.want(initial);
+    b.size.asker = true;
+    let asked = b.size.next().unwrap();
+    b.inline(owner("other"), Some("me")).unwrap();
+    assert!(!b.can_resize_for_view());
+    b.inline(owner("me"), Some("me")).unwrap();
+    assert!(b.can_resize_for_view());
+    b.size.want((109, 30, 9, 16));
+    b.size.want(latest);
+    assert_eq!(b.size_answered(asked, SizeAnswer::Unsure), SizeStep::Ask(latest));
+    assert_eq!(b.size.host, Some((80, 24, 8, 16)));
+    assert_eq!(b.size_answered(latest, SizeAnswer::Given), SizeStep::Done);
+    assert_eq!(b.size.host, Some(latest));
+}
+
+#[test]
+fn ordered_paint_accepts_a_legacy_resize_without_cell_pixels() {
+    let mut b = resizing_shell();
+    let now = Instant::now();
+    let target = (64, 12, 10, 22);
+    assert!(b.resize_for_view(target, true, now));
+    let record = |height| InlineApc::Resize { cols: 64, rows: 12, cell_width_px: if height == 0 { 0 } else { 10 }, cell_height_px: height, owner: None };
+    b.inline(record(16), None).unwrap();
+    b.live_output(b"old pixels");
+    assert_eq!(b.held(now, true), Some(RESIZE_GRACE));
+    b.inline(record(0), None).unwrap();
+    assert_eq!(b.held(now, true), Some(RESIZE_GRACE));
+    b.live_output(b"first ordered bytes");
+    assert_eq!(b.held(now, true), None);
+}
+
+#[test]
+fn ordered_paint_waits_for_the_target_cell_size_when_the_grid_matches() {
+    let mut b = resizing_shell();
+    let now = Instant::now();
+    let resize = |width| InlineApc::Resize { cols: 60, rows: 20, cell_width_px: width, cell_height_px: 16, owner: Some("ours".into()) };
+    let first = (60, 20, 7, 16);
+    let latest = (60, 20, 9, 16);
+    assert!(b.resize_for_view(first, true, now));
+    assert_eq!(b.size.next(), Some(first));
+    assert!(b.resize_for_view(latest, true, now + Duration::from_millis(20)));
+    assert_eq!(b.size_answered(first, SizeAnswer::Given), SizeStep::Ask(latest));
+    b.inline(resize(7), Some("ours")).unwrap();
+    b.live_output(b"old size");
+    assert_eq!(b.held(now + Duration::from_millis(40), true), Some(RESIZE_GRACE - Duration::from_millis(40)));
+    b.inline(resize(9), Some("ours")).unwrap();
+    b.live_output(b"\r\x1b[Knew size");
+    assert_eq!(b.held(now + Duration::from_millis(50), true), None);
+    assert_eq!(b.size_answered(latest, SizeAnswer::Given), SizeStep::Done);
+    assert_eq!(b.size.host, Some(latest));
+    assert_eq!(b.geometry, Some(latest));
+    assert!(!b.size.needs_ask(latest));
+}
+
+fn first_painted_line(b: &BlockRuntime) -> String {
+    let row = &b.frame.rows[&b.frame.order[0]].row;
+    row.cells.iter().map(|c| char::from_u32(c.codepoint).unwrap_or(' ')).collect::<String>().trim_end_matches([' ', '\0']).to_owned()
+}
+
+#[test]
+fn ordered_paint_stages_the_complete_prefix_at_every_split_of_the_csi() {
+    let start = b"\x1b[?25;02026h";
+    for cut in 0..=start.len() {
+        let mut b = resizing_shell();
+        let now = Instant::now();
+        b.live_output(b"\r\x1b[Kready\x1b]11;#721f53\x07");
+        b.live_output(&start[..cut]);
+        b.live_output(&start[cut..]);
+        b.live_output(b"\r\x1b[Kpartial\x1b]11;#197c72\x07");
+        assert_eq!(b.paint_frame(now, true).0, Some(Duration::from_secs(1)), "cut {cut}");
+        assert_eq!(first_painted_line(&b), "ready", "cut {cut}");
+        assert_eq!(b.frame.header.as_ref().unwrap().0.background.to_hex(), "#721f53");
+        assert_ne!(b.frame.terminal_revision, Some(b.terminal.revision()));
+        let revision = b.frame.revision;
+        b.live_output(b" output\x1b[?2026h");
+        assert_eq!(b.paint_frame(now + Duration::from_millis(999), true).0, Some(Duration::from_millis(1)));
+        assert_eq!(b.frame.revision, revision, "repeated DECSET at {cut}");
+        b.live_output(b"\x1b[?2026l");
+        assert_eq!(b.paint_frame(now + Duration::from_secs(1), true).0, None);
+        assert_eq!(first_painted_line(&b), "partial output");
+        assert_eq!(b.frame.header.as_ref().unwrap().0.background.to_hex(), "#197c72");
+        assert_eq!(b.frame.terminal_revision, Some(b.terminal.revision()));
+    }
+}
+
+#[test]
+fn ordered_paint_a_split_decset_before_a_repeat_still_begins_a_new_frame() {
+    let begin = b"\x1b[?25;02026h";
+    for cut in 0..=begin.len() {
+        let mut b = resizing_shell();
+        let now = Instant::now();
+        b.live_output(b"\x1b[?2026h\r\x1b[Kready");
+        assert_eq!(b.paint_frame(now, true).0, Some(Duration::from_secs(1)));
+        assert_eq!(first_painted_line(&b), "prompt");
+        b.live_output(&[b"\x1b[?2026l".as_slice(), &begin[..cut]].concat());
+        b.live_output(&[&begin[cut..], b"\r\x1b[Kpartial\x1b[?2026h"].concat());
+        let later = now + Duration::from_millis(900);
+        assert_eq!(b.paint_frame(later, true).0, Some(Duration::from_secs(1)), "cut {cut}");
+        assert_eq!(first_painted_line(&b), "ready", "cut {cut}");
+        b.live_output(b" done\x1b[?2026l");
+        assert_eq!(b.paint_frame(later, true).0, None);
+        assert_eq!(first_painted_line(&b), "partial done");
+    }
+    // A bare h can also be ordinary output before a complete DECSET.
+    let mut b = resizing_shell();
+    b.live_output(b"here\x1b[?2026h\r\x1b[Kpartial");
+    assert!(b.paint_frame(Instant::now(), true).0.is_some());
+    assert_eq!(first_painted_line(&b), "prompthere");
+}
+
+#[test]
+fn ordered_paint_keeps_the_last_complete_screen_across_reads_and_timeouts() {
+    let mut b = resizing_shell();
+    let now = Instant::now();
+    b.live_output(b"\x1b[?2026h\r\x1b[Kfirst\x1b[?2026l\x1b[?2026h\r\x1b[Ksecond\x1b[?20");
+    b.live_output(b"26l\x1b[?2026h\r\x1b[Kthird ?2026h\x1b]2;example ?2026l\x07");
+    assert!(b.paint_frame(now, true).0.is_some());
+    assert_eq!(first_painted_line(&b), "second");
+    b.live_output(b"\x1b[?2026l\x1b[?2026h\r\x1b[Kfourth\x1b[?2026h");
+    let last = now + Duration::from_millis(800);
+    assert_eq!(b.paint_frame(last, true).0, Some(Duration::from_secs(1)));
+    assert_eq!(first_painted_line(&b), "third ?2026h");
+    b.live_output(b" item");
+    b.paint_frame(last + Duration::from_millis(999), true);
+    assert_eq!(first_painted_line(&b), "third ?2026h");
+    assert_eq!(b.paint_frame(last + Duration::from_secs(1), true).0, None);
+    assert_eq!(first_painted_line(&b), "fourth item");
+    b.live_output(b" ends\x1b[?2026l");
+    assert_eq!(b.paint_frame(last + Duration::from_secs(2), true).0, None);
+    assert_eq!(first_painted_line(&b), "fourth item ends");
+}
+
+#[test]
+fn ordered_paint_keeps_rows_from_an_update_finished_before_the_paint() {
+    let mut b = resizing_shell();
+    b.live_output(b"\r\x1b[Ktop\x1b[?2026h\x1b[2;1Hop");
+    b.live_output(b"en\x1b[?2026l\x1b[?2026h\x1b[3;1H\xce");
+    b.live_output(b"\xb1\x1b[?2026l");
+    assert_eq!(b.paint_frame(Instant::now(), true).0, None);
+    assert_eq!(first_painted_line(&b), "top");
+    let cells = |i: usize| &b.frame.rows[&b.frame.order[i]].row.cells;
+    assert_eq!(cells(1)[3].codepoint, u32::from('n'));
+    assert_eq!(cells(2)[0].codepoint, u32::from('α'));
+}
+
+#[test]
+fn ordered_paint_resizing_ends_the_hold_once_and_the_next_update_has_its_own_deadline() {
+    let now = Instant::now();
+    let mut b = resizing_shell();
+    let resized = |px| InlineApc::Resize { cols: 80, rows: 24, cell_width_px: px, cell_height_px: 16, owner: None };
+    b.inline(resized(8), None).unwrap();
+    b.live_output(b"\x1b[?2026h\r\x1b[Kready\x1b]11;#721f53\x07");
+    assert_eq!(b.paint_frame(now, true).0, Some(Duration::from_secs(1)));
+    assert_eq!(first_painted_line(&b), "prompt");
+    b.inline(resized(8), None).unwrap();
+    assert!(b.terminal.dec_mode(2026), "a repeated report should not resize the replica");
+    b.inline(resized(9), None).unwrap();
+    assert!(!b.terminal.dec_mode(2026), "Ghostty ends a hold even for a change in cell pixels alone");
+    b.live_output(b"\x1b[?2026h\r\x1b[Knext\x1b]11;#197c72\x07");
+    let later = now + Duration::from_millis(900);
+    assert_eq!(b.paint_frame(later, true).0, Some(Duration::from_secs(1)));
+    assert_eq!(first_painted_line(&b), "ready");
+    assert_eq!(b.frame.header.as_ref().unwrap().0.background.to_hex(), "#721f53");
+    b.live_output(b"\x1b[?2026l");
+    assert_eq!(b.paint_frame(later, true).0, None);
+    assert_eq!(first_painted_line(&b), "next");
+    assert_eq!(b.frame.header.as_ref().unwrap().0.background.to_hex(), "#197c72");
+}
+
+#[test]
+fn ordered_paint_applies_host_metadata_and_trailing_text_in_byte_order() {
+    let record = |body: &str| format!("\x1b_rex1;99;{body}\x1b\\");
+    let size = |owner| record(&format!(r#"{{"type":"resize","cols":58,"rows":12,"cell_width_px":9,"cell_height_px":17,"owner":"{owner}"}}"#));
+    let theme = record(r##"{"type":"theme","foreground":"#123456","background":"#f5f4e6","cursor":"#c63d35","palette":["3=#765432","245=#455566"],"scheme":"light"}"##);
+    let exit = record(r#"{"type":"child_exited","exit_code":17}"#);
+    let stream = format!("α{}β{}{}γ{exit}δ{exit}", size("other"), size("self"), theme);
+    for width in [1, 7, stream.len()] {
+        let mut b = BlockRuntime::new(58, 12, &TerminalTheme::default());
+        b.input_ready = true;
+        let mut apc = InlineApcDemuxer::new(99);
+        let mut notices = Vec::new();
+        let mut owners = Vec::new();
+        let mut controls = 0;
+        for chunk in stream.as_bytes().chunks(width) {
+            for item in apc.try_push(chunk).unwrap() {
+                match item {
+                    DemuxItem::Vt(bytes) => b.live_output(&bytes),
+                    DemuxItem::Apc(a) => {
+                        if let InlineApc::Theme { scheme, .. } = &a {
+                            assert_eq!(scheme.as_deref(), Some("light"));
+                        }
+                        notices.extend(b.inline(a, Some("self")).unwrap());
+                        match controls {
+                            0 | 1 => owners.push(b.other_size_owner),
+                            2 => assert_eq!(themes::to_rex_theme_args(&b.current_theme).4, "light"),
+                            3 => {
+                                assert!(b.ended && !b.input_ready);
+                                assert_eq!(b.terminal.viewport_row_text(0), "αβγ");
+                            }
+                            _ => {}
+                        }
+                        controls += 1;
+                    }
+                }
+            }
+        }
+        assert!(apc.finish().unwrap().is_empty());
+        assert_eq!(controls, 5);
+        assert_eq!(owners, [true, false]);
+        assert_eq!(notices, [InlineApc::ChildExited { exit_code: 17 }]);
+        assert_eq!(b.size.host, Some((58, 12, 9, 17)));
+        assert_eq!(b.paint_frame(Instant::now(), true).0, None);
+        assert_eq!(first_painted_line(&b), "αβγδ");
+        let colors = &b.frame.header.as_ref().unwrap().0;
+        assert_eq!(colors.foreground.to_hex(), "#123456");
+        assert_eq!(colors.background.to_hex(), "#f5f4e6");
+        assert_eq!(colors.cursor.unwrap().to_hex(), "#c63d35");
+        assert_eq!(colors.palette[3].to_hex(), "#765432");
+        assert_eq!(colors.palette[245].to_hex(), "#455566");
+    }
+}
+
+#[test]
+fn ordered_paint_keeps_a_scroll_between_synchronized_updates() {
+    let mut b = resizing_shell();
+    let now = Instant::now();
+    b.live_output(b"\x1b[?2026h\x1b[2J\x1b[Hone\r\ntwo\x1b[24;1Htail");
+    b.live_output(b"\x1b[?2026l\r\nfoot\x1b[?2026h\x1b[2J\x1b[Hthree\r\nfour");
+    assert!(b.paint_frame(now, true).0.is_some());
+    assert_eq!(first_painted_line(&b), "two");
+    let last = &b.frame.rows[b.frame.order.last().unwrap()].row;
+    assert_eq!(last.cells[0].codepoint, u32::from('f'));
+    b.live_output(b"\x1b[?2026l\x1b[24;1H\r\n");
+    assert_eq!(b.paint_frame(now, true).0, None);
+    assert_eq!(first_painted_line(&b), "four");
+}
+
+#[test]
+fn ordered_paint_leaves_empty_reads_and_printed_mode_names_alone() {
+    let mut b = resizing_shell();
+    let now = Instant::now();
+    let revision = b.terminal.revision();
+    b.live_output(b"");
+    assert_eq!(b.terminal.revision(), revision);
+    b.live_output(b"\r\x1b[K?2026h \x1b]2;heading ?2026h\x07");
+    b.live_output(b"h");
+    assert!(!b.staged);
+    assert_eq!(b.paint_frame(now, true).0, None);
+    assert_eq!(first_painted_line(&b), "?2026h h");
+}
+
+#[test]
+fn ordered_paint_starts_a_fresh_budget_for_the_next_sync_update() {
+    let mut b = resizing_shell();
+    let now = Instant::now();
+    b.live_output(b"\x1b[?2026h\x1b[2J\x1b[Hready\x1b[?20");
+    assert_eq!(b.held(now, true), Some(Duration::from_secs(1)));
+    b.live_output(b"26l\x1b[?2026h\x1b[2J\x1b[Hpartial");
+    let next = now + Duration::from_millis(900);
+    assert_eq!(b.held(next, true), Some(Duration::from_secs(1)));
+    b.live_output(b"\x1b[?2026h");
+    assert_eq!(b.held(next + Duration::from_millis(999), true), Some(Duration::from_millis(1)));
+    assert_eq!(b.held(next + Duration::from_secs(1), true), None);
+    b.live_output(b" two\x1b[?2026l");
+    assert_eq!(b.held(next + Duration::from_secs(2), true), None);
+}
+
+#[test]
+fn ordered_paint_does_not_carry_a_deadline_into_a_replacement_snapshot() {
+    let mut b = resizing_shell();
+    let now = Instant::now();
+    b.live_output(b"\x1b[?2026hprevious");
+    assert_eq!(b.held(now, true), Some(Duration::from_secs(1)));
+    let owner = b.frame.owner;
+    let mut fresh = GhosttyTerminal::new(64, 15).unwrap();
+    fresh.vt_write(b"\x1b[?2026hfresh");
+    b.restore_terminal(fresh).unwrap();
+    assert_ne!(owner, b.frame.owner);
+    assert!(b.frame.header.is_none());
+    assert_eq!(b.held(now + Duration::from_secs(2), true), Some(Duration::from_secs(1)));
+    b.live_output(b"\x1b[?2026l");
+    assert_eq!(b.held(now + Duration::from_secs(2), true), None);
 }
 
 #[test]

@@ -23,6 +23,39 @@ fn edit(desk: &Desk, id: &'static str, args: Value) -> Value {
 }
 
 #[test]
+fn an_output_burst_paints_the_latest_row_once_after_the_initial_draw() {
+    let Some((desk, block)) = shell("an_output_burst_paints_the_latest_row_once_after_the_initial_draw") else { return };
+    let before = {
+        let b = block.lock().unwrap();
+        assert!(b.frame.header.is_some() && !b.frame.order.is_empty());
+        (b.frame.owner, b.frame.revision)
+    };
+    let pane = block.clone();
+    drawn(&desk.window, move |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| {
+            for n in 1..=32 {
+                pane.lock().unwrap().terminal.vt_write(format!("\x1b[H\x1b[Krow {n}").as_bytes());
+                v.message(WinMsg::Screens, cx);
+            }
+        })
+        .unwrap();
+    });
+    drawn(&desk.window, |_| ());
+    let sample = || {
+        let b = block.lock().unwrap();
+        let row = &b.frame.rows[&b.frame.order[0]].row;
+        let text = row.cells.iter().map(|c| char::from_u32(c.codepoint).unwrap_or(' ')).collect::<String>();
+        assert_eq!(text.trim_end_matches([' ', '\0']), "row 32");
+        assert_eq!(b.frame.terminal_revision, Some(b.terminal.revision()));
+        (b.frame.owner, b.frame.revision)
+    };
+    assert_eq!(sample(), (before.0, before.1 + 1));
+    drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::Screens, cx)).unwrap());
+    drawn(&desk.window, |_| ());
+    assert_eq!(sample(), (before.0, before.1 + 1), "no fresh cells to publish");
+}
+
+#[test]
 fn the_find_field_steps_through_a_replacement_snapshot_and_its_first_live_line() {
     let Some((desk, block)) = shell("the_find_field_steps_through_a_replacement_snapshot_and_its_first_live_line") else { return };
     block.lock().unwrap().terminal.vt_write(b"green old");

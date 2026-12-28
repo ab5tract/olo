@@ -368,6 +368,8 @@ pub struct BlockRuntime {
     /// its screen (its synchronized output, DEC mode 2026): the pane
     /// goes on showing the frame from before it.
     updating_since: Option<Instant>,
+    /// The render state holds a complete update ahead of the displayed frame.
+    staged: bool,
     resize_wait: Option<ResizeWait>,
     pub received_bytes: u64,
     /// A file going to or from its host, said in the window's status bar
@@ -388,7 +390,7 @@ pub struct BlockRuntime {
 /// A resize reply can overtake output on the data stream. Only a resize
 /// on that stream orders the bytes that follow it.
 struct ResizeWait {
-    grid: (u16, u16),
+    size: TermSize,
     ordered: bool,
     since: Instant,
 }
@@ -477,6 +479,8 @@ pub struct SizeAsked {
     /// The host said its size while `asking` was on its way: the answer,
     /// come after, isn't taken over that word.
     said_meanwhile: bool,
+    /// A new owner or snapshot replaced the screen that made this request.
+    retired: bool,
     /// Asks of the size wanted now that failed in a row.
     failures: u32,
     /// An asker runs for the pane (one at a time: a size wanted while it
@@ -513,6 +517,14 @@ enum SizeAnswer {
 }
 
 impl SizeAsked {
+    /// Keep one request in flight. Even a refusal or timeout belongs to
+    /// the previous screen, so it must not spend the new screen's retries.
+    fn new_screen(&mut self) {
+        self.host = None;
+        self.failures = 0;
+        self.retired = self.asking.is_some();
+    }
+
     fn want(&mut self, size: TermSize) {
         if self.wanted != Some(size) {
             self.wanted = Some(size);
@@ -549,6 +561,9 @@ impl SizeAsked {
             self.asking = None;
         }
         let said = std::mem::take(&mut self.said_meanwhile);
+        if std::mem::take(&mut self.retired) {
+            return false;
+        }
         let current = self.wanted == Some(asked);
         match answer {
             SizeAnswer::Given => {
@@ -696,6 +711,7 @@ impl BlockRuntime {
             host_reads: None,
             stall_said: None,
             updating_since: None,
+            staged: false,
             resize_wait: None,
             received_bytes: 0,
             upload_progress: None,
@@ -729,21 +745,12 @@ impl BlockRuntime {
         self.find_generation = self.find_generation.wrapping_add(1);
         self.finding = self.find_query.is_some();
         self.geometry = None;
+        self.updating_since = None;
+        self.staged = false;
         self.resize_wait = None;
         self.mouse = None;
         self.mouse_held = None;
-        // (A new stream's screen is the host's size now, whatever it was
-        // asked before: the view's size is asked again, not taken as had;
-        // with its tries anew, those spent being the last stream's, and an
-        // answer on its way to an ask of before it taken as saying nothing
-        // of the host's size now, as one after the host's own word: Astra
-        // R2 #14, a pane whose host timed out eight asks kept its old size
-        // until its window's next changed.)
-        self.size.host = None;
-        self.size.failures = 0;
-        if self.size.asking.is_some() {
-            self.size.said_meanwhile = true;
-        }
+        self.size.new_screen();
         self.render_state = RenderState::new()?;
         self.frame = crate::frame::Frame::new();
         self.search = search;
@@ -767,10 +774,13 @@ impl BlockRuntime {
                 // change undid it: Astra R2 #11.)
                 self.resize(cols, rows, cell_width_px, cell_height_px)?;
                 if let Some(wait) = &mut self.resize_wait {
-                    wait.ordered = wait.grid == (cols, rows);
+                    // Older streams omit both cell dimensions.
+                    let wanted = wait.size;
+                    wait.ordered = (cols, rows) == (wanted.0, wanted.1)
+                        && ((cell_width_px, cell_height_px) == (0, 0) || (cell_width_px, cell_height_px) == (wanted.2, wanted.3));
                 }
                 if self.owner_seq == 0 {
-                    self.other_size_owner = owner.is_some() && owner.as_deref() != client;
+                    self.update_size_owner(owner.as_deref(), client);
                 }
                 // (The host's own word of its size: where it isn't what this
                 // view wants, the view asks again at its next paint.)
@@ -869,10 +879,48 @@ impl BlockRuntime {
     }
 
     fn live_output(&mut self, bytes: &[u8]) {
-        self.terminal.vt_write(bytes);
-        if !bytes.is_empty() && self.resize_wait.as_ref().is_some_and(|wait| wait.ordered) {
+        if bytes.is_empty() {
+            return;
+        }
+        let mut from = 0;
+        for i in crate::frame::sync_candidates(bytes).into_iter().flatten() {
+            if from < i {
+                self.terminal.vt_write(&bytes[from..i]);
+            }
+            let held = self.terminal.dec_mode(2026);
+            self.terminal.vt_write(&bytes[i..=i]);
+            if !held && self.terminal.dec_mode(2026) {
+                self.updating_since = None;
+                self.staged = self.render_state.update(&self.terminal).is_ok();
+            }
+            from = i + 1;
+        }
+        if from < bytes.len() {
+            self.terminal.vt_write(&bytes[from..]);
+        }
+        if self.resize_wait.as_ref().is_some_and(|wait| wait.ordered) {
             self.resize_wait = None;
         }
+    }
+
+    /// Capture the latest complete screen. If several updates arrived
+    /// together, the last one may include rows changed in an earlier one.
+    pub(crate) fn paint_frame(&mut self, now: Instant, smooth: bool) -> (Option<Duration>, Vec<(u32, u64)>) {
+        let wait = self.held(now, smooth);
+        let result = if wait.is_some() {
+            if !self.staged || self.resize_wait.is_some() {
+                return (wait, Vec::new());
+            }
+            self.frame.capture_updated(&mut self.render_state)
+        } else if self.staged {
+            self.render_state.update(&self.terminal).and_then(|()| self.frame.capture_updated(&mut self.render_state))
+        } else {
+            self.frame.capture(&mut self.render_state, &self.terminal)
+        };
+        if result.is_ok() {
+            self.staged = false;
+        }
+        (wait, result.unwrap_or_default())
     }
 
     // File browsers and viewers report the grid their provider draws.
@@ -884,13 +932,14 @@ impl BlockRuntime {
     fn resize_for_view(&mut self, size: TermSize, smooth: bool, now: Instant) -> bool {
         let (cols, rows, cw, ch) = size;
         let grid = (cols, rows);
-        let wait = smooth && self.data_connected && !self.ended && self.frame.header.is_some() && self.terminal.size() != grid;
+        // Changing only the cell pixels can supersede a pending grid.
+        let wait = smooth && self.data_connected && !self.ended && self.frame.header.is_some() && (self.resize_wait.is_some() || self.terminal.size() != grid);
         let changed = self.resize(cols, rows, cw, ch).unwrap_or(false);
         self.size.want(size);
         if changed && wait {
             // A continuous drag must still let a quiet shell repaint.
             let since = self.resize_wait.as_ref().map_or(now, |wait| wait.since);
-            self.resize_wait = Some(ResizeWait { grid, ordered: false, since });
+            self.resize_wait = Some(ResizeWait { size, ordered: false, since });
         }
         changed
     }
@@ -1015,6 +1064,7 @@ impl BlockRuntime {
         if !self.can_resize_for_view() {
             self.size.asking = None;
             self.size.said_meanwhile = false;
+            self.size.retired = false;
             self.size.asker = false;
             return SizeStep::Done;
         }
@@ -1043,7 +1093,15 @@ impl BlockRuntime {
             return;
         }
         self.owner_seq = self.owner_seq.max(seq);
-        self.other_size_owner = owner.is_some_and(|o| Some(o) != client);
+        self.update_size_owner(owner, client);
+    }
+
+    fn update_size_owner(&mut self, owner: Option<&str>, client: Option<&str>) {
+        let other = owner.is_some() && owner != client;
+        if self.other_size_owner != other {
+            self.other_size_owner = other;
+            self.size.new_screen();
+        }
     }
 
     /// Its programs' status is being asked for (a stream had, events

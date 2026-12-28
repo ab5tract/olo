@@ -188,5 +188,49 @@ impl Frame {
     }
 }
 
+/// Find a possible final DECSET 2026, including a parameter list split
+/// across reads. This is only a hint for where to split the write. The
+/// terminal interprets every byte, including incomplete UTF-8 and escapes.
+pub fn sync_start(bytes: &[u8]) -> Option<usize> {
+    sync_candidates(bytes)[1]
+}
+
+/// Check the possible end of a split DECSET as well as the final complete
+/// marker. If both set mode 2026, only the first starts the hold. If the
+/// leading bytes were text, the complete marker can still start it.
+pub fn sync_candidates(bytes: &[u8]) -> [Option<usize>; 2] {
+    let suffix = matches!(bytes.first(), Some(b'h' | b'0'..=b'9' | b';'));
+    if !bytes.contains(&b'h') || (!suffix && !bytes.contains(&b'?')) {
+        return [None, None];
+    }
+    let mut start = None;
+    for (i, &byte) in bytes.iter().enumerate().rev() {
+        if !matches!(byte, b'h' | b'l') {
+            continue;
+        }
+        let from = bytes[..i].iter().rposition(|b| !b.is_ascii_digit() && *b != b';');
+        if let Some(j) = from {
+            // A printed "?2026h" in text or a title is ordinary data.
+            // Accept a partial CSI prefix only at the start of a read.
+            if bytes[j] != b'?' || !b"\x1b[".ends_with(&bytes[j.saturating_sub(2)..j]) {
+                continue;
+            }
+            let mut params = bytes[j + 1..i].split(|&b| b == b';');
+            if !params.any(|p| p.strip_suffix(b"2026").is_some_and(|zeros| zeros.iter().all(|&b| b == b'0'))) {
+                continue;
+            }
+        }
+        if start.is_some() && from.is_none_or(|j| j < 2) {
+            return [(byte == b'h').then_some(i), start];
+        }
+        if byte == b'l' {
+            break;
+        }
+        // Repeating DECSET while held does not begin another frame.
+        start = Some(i);
+    }
+    [None, start]
+}
+
 #[cfg(test)]
 mod tests;
