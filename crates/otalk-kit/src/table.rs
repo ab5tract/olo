@@ -562,7 +562,9 @@ pub(crate) fn list(
             }
             if !table && let [item] = child.children.as_slice() {
                 // Keep the same inset when an editor enters the page.
-                if list.is_some() || item.kind == "ListItem" || lists::heading(item) {
+                if item.kind == "ListItem" || lists::heading(item) {
+                    line = line.pl(px(lists::ROW_INSET)).pr(px(metrics::CELL_INSET));
+                } else if list.is_some() {
                     line = line.px(px(metrics::CELL_INSET));
                 }
                 if let Some((nav, gestures)) = list {

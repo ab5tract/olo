@@ -1,5 +1,64 @@
 use super::*;
 
+#[test]
+fn selected_and_unselected_rows_keep_the_same_clickable_inset() {
+    let _lint = Lint::new();
+    let _restore = RestoreLook(theme::palette().mode);
+    let source = r#"app Schedule {
+        state picked = 0
+        view day(i: Int) {
+            ListItem(name:"Open {i}", selected:picked == i, press:()=>picked=i) {
+                Text(if i == 0 { "Wednesday" } else { "West Seattle workshop and afternoon meeting at Lake Washington" }, size:18)
+                Text(if i == 0 { "09:30" } else { "16:00" }, name:"Time {i}", digits:true)
+            }
+        }
+        view { Panel {
+            INSERT_LIST
+            Text("{picked}", name:"Picked")
+        } }
+    }"#;
+    for (list, compact) in [
+        (r#"ItemList(name:"Days", height:108) { day(0); day(1) }"#, false),
+        (r#"ItemList(name:"Days", height:120, density:.compact) { Toolbar { Text("Platform") }; day(0); day(1) }"#, true),
+        (r#"Rows(2, name:"Days", height:40, row:i=>day(i))"#, false),
+    ] {
+        let hub = open_source(&source.replace("INSERT_LIST", list));
+        let w = &hub.windows[&1];
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            theme::set_standalone_mode(mode);
+            for scale in SCALES {
+                let nodes = room(w, 330, 240, scale);
+                let well = part(&nodes, "List", "Days");
+                if compact {
+                    near(named(&nodes, "Platform").x - well.x, m::TEXT_INSET, "the toolbar keeps its gutter");
+                }
+                let edge = well.x + scroll_frame(scale);
+                let ink = lint::drawn(w, review::drawn_text);
+                let short = ink.iter().find(|t| t.label == "Wednesday").unwrap();
+                let long = ink.iter().find(|t| t.label.starts_with("West") && t.label.ends_with('…')).unwrap_or_else(|| panic!("{list} at {scale}×: {ink:?}"));
+                let time = ink.iter().find(|t| t.label == "16:00").unwrap();
+                row_inset(short.left, edge, scale);
+                row_inset(long.left, edge, scale);
+                assert!(long.rect.right() + m::TIGHT - 1. <= time.left);
+                let end = if compact { m::TEXT_INSET } else { scroll_frame(scale) + m::CELL_INSET };
+                near(right(well) - SCROLL_BAR - right(named(&nodes, "Time 1")), end, "the time keeps its trailing inset");
+                assert!(nodes.iter().any(|n| n.name.as_deref() == Some("West Seattle workshop and afternoon meeting at Lake Washington")));
+                // Click inside the mark's space while it is empty.
+                for i in [1, 0] {
+                    let row = part(&nodes, "ListItem", &format!("Open {i}"));
+                    let point = olo_kit::point(px(edge + 1.), px(row.y + row.height / 2.));
+                    for down in [true, false] {
+                        click_at(w, point, olo_kit::MouseButton::Left, down);
+                    }
+                    wait(w);
+                    assert_eq!(read(w, "Picked"), i.to_string());
+                }
+            }
+        }
+        w.close();
+    }
+}
+
 const JOBS: &str = r#"app Jobs {
     state selected = 1
     state pending = -1
@@ -643,6 +702,67 @@ fn a_grouped_list_fits_a_reading_beside_a_long_numeric_label() {
 }
 
 #[test]
+fn the_selected_entry_survives_two_resizes_with_the_note_focused() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Log {
+            state note = "Ferry landing"
+            state picked = 3
+            view { Workspace {
+                Toolbar(scope: .list, subject: .time) { Text("Week", style: .heading); Text("8 h", style: .figure) }
+                Pane(.list) { Section {
+                    Toolbar { Button("New Entry", press: () => picked = 0) }
+                    ItemList(id: "week", name: "Entries", density: .compact) {
+                        for i in 0..<4 {
+                            ListItem(name: "Day {i}") { Text("Day {i}", style: .heading); Text("2 h", digits: true) }
+                            ListItem(id: "entry-{i}", name: "Visit {i}", selected: i == picked, press: () => picked = i) {
+                                Text(if i == 3 { "Ferry" } else { "Atlas" })
+                                Text("09:00", digits: true)
+                            }
+                        }
+                    }
+                } }
+                Pane(.detail) { Editor(note, name: "Note", change: t => note = t) }
+            } }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    // The document editor reports its caret only in the active window.
+    lint::drawn(w, |cx| cx.headless_active(true));
+    lint::until_drawn(w, "the active log window", |_, cx| cx.is_window_active());
+    for (scale, height) in [(1.25, 386), (1.5, 315)] {
+        let wide = room(w, 840, 560, scale);
+        let full = part(&wide, "ListItem", "Visit 3").height;
+        let note = center(w, "Note");
+        for down in [true, false] {
+            click_at(w, note, olo_kit::MouseButton::Left, down);
+        }
+        wait(w);
+        assert!(part(&lint::nodes(w), "TextInput", "Note").focused);
+        // Tile horizontally before stacking the panes. The second resize
+        // must keep the selected row without a new selection or keypress.
+        let tile = room(w, 840, height, scale);
+        let previous = part(&tile, "ListItem", "Visit 3");
+        let narrow = room(w, 360, 560, scale);
+        let last = part(&narrow, "ListItem", "Visit 3");
+        assert_eq!((last.row, last.selected), (Some(7), Some(true)));
+        near(last.height, full, "selected row after stacking the panes");
+        near(previous.height, full, "selected row in the horizontal tile");
+        assert!(part(&narrow, "TextInput", "Note").focused);
+
+        // An intentional scroll away from that row must still stick.
+        let well = part(&narrow, "List", "Entries");
+        let at = olo_kit::point(px(well.x + well.width / 2.), px(well.y + well.height / 2.));
+        on(w, move |_, cx| cx.headless_wheel(at, olo_kit::point(px(0.), px(-240.)))).recv_timeout(lint::DRAWN_GUARD).unwrap();
+        lint::until_drawn(w, "the first entry", |w, _| w.controls.offsets()["week"].1.abs() < 1.);
+        let resized = room(w, 480, 560, scale);
+        near(part(&resized, "ListItem", "Visit 0").height, full, "manually revealed first entry");
+        assert!(resized.iter().filter(|n| n.name.as_deref() == Some("Visit 3")).all(|n| n.offscreen));
+    }
+    w.close();
+}
+
+#[test]
 fn a_short_list_reveals_the_selected_row_at_its_measured_height() {
     let _lint = Lint::new();
     for action in ["", ", press:()=>marked = !marked"] {
@@ -701,6 +821,9 @@ fn a_list_can_shrink_and_change_selection_in_the_same_update() {
             near(list.height, 22., "short list");
             let ink = lint::drawn(w, review::drawn_text);
             let day = ink.iter().find(|t| t.label == "Wednesday").unwrap_or_else(|| panic!("Wednesday missing at {scale}× in {ink:?}"));
+            if !action.is_empty() {
+                row_inset(day.left, list.x + scroll_frame(scale), scale);
+            }
             near(day.middle, list.y + list.height / 2., "new selection after folding");
             press(w, "otalk:switch");
             wait(w);
@@ -771,7 +894,8 @@ fn a_one_row_list_fits_the_whole_answer_beside_a_shorter_heading() {
             near(prompt.baseline, answer.baseline, "prompt and answer");
             let nodes = lint::nodes(w);
             let row = part(&nodes, "ListItem", "Greeting");
-            near(prompt.rect.left() - row.x, m::CELL_INSET + 14. + m::TIGHT, "the checkmark and its gap");
+            row_inset(heading.left, part(&nodes, "List", "Cards").x + scroll_frame(scale), scale);
+            row_inset(prompt.left - 14. - m::TIGHT, row.x, scale);
             if width == 408 {
                 near(row.x, next, "the two groups have room to align");
             }
@@ -1250,7 +1374,7 @@ fn rows_with_an_editor_keep_their_text_and_button_clear_of_the_well() {
         let list = part(&nodes, "List", "Repairs");
         let first = part(&nodes, "ListItem", "Open 0");
         let reset = part(&nodes, "Button", "Reset");
-        near(first.x - list.x, m::CELL_INSET + scroll_frame(scale), "label inset from the list");
+        row_inset(first.x, list.x + scroll_frame(scale), scale);
         near(reset.x, first.x, "button under the first job");
         near(part(&nodes, "ListItem", "Open 1").y - first.y, 34., "the app's fixed pitch");
         assert!(right(reset) <= right(list) - SCROLL_BAR - m::CELL_INSET);
@@ -1570,5 +1694,64 @@ fn return_in_a_row_control_reaches_the_default_button() {
             assert_eq!(read(w, "Events"), "Seen asa");
             w.close();
         }
+    }
+}
+
+#[test]
+fn custom_list_rows_keep_the_same_padding_at_both_scroll_limits() {
+    let _lint = Lint::new();
+    let log = r#"app Log {
+        state picks = 0
+        view {
+            Panel {
+                ItemList(name: "Entries", height: 138, density: .compact) {
+                    for i in 0..<4 {
+                        ListItem(name: "Day {i}") { Text("Day {i}", style: .heading); Text("2 h", digits: true) }
+                        ListItem(name: "Visit {i}", selected: i == 3, press: () => picks += 1) {
+                            Text(if i == 3 { "Ferry" } else { "Atlas" })
+                            Text("09:00", digits: true)
+                        }
+                    }
+                }
+                Text("{picks}", name: "Picks")
+            }
+        }
+    }"#;
+    let fixed = log.replace(", density: .compact", "").replace("ListItem(", "ListItem(height: 24, ");
+    for source in [log, fixed.as_str()] {
+        let hub = open_source(source);
+        let w = &hub.windows[&1];
+        let check_end = |nodes: &[UiNode], scale| {
+            let well = part(nodes, "List", "Entries");
+            let last = part(nodes, "ListItem", "Visit 3");
+            assert_eq!((last.row, last.selected), (Some(7), Some(true)));
+            near(last.height, m::CONTROL_HEIGHT, "last row height");
+            near(bottom(well) - scroll_frame(scale) - bottom(last), m::TIGHT, "after the last row");
+            assert!(lint::drawn(w, review::drawn_text).iter().any(|t| t.label == "Ferry"));
+        };
+        check_end(&room(w, 360, 560, 1.), 1.);
+        type_key(w, "tab");
+        for scale in SCALES {
+            room(w, 360, 560, scale);
+            type_key(w, "home");
+            let nodes = lint::drawn(w, |cx| olo_kit::agent::tree(cx).nodes);
+            let well = part(&nodes, "List", "Entries");
+            let first = part(&nodes, "Heading", "Day 0");
+            assert_eq!((well.row, well.rows, first.row), (Some(1), Some(8), Some(0)));
+            near(first.y - well.y - scroll_frame(scale), m::TIGHT, "before the first heading");
+            type_key(w, "end");
+            check_end(&lint::drawn(w, |cx| olo_kit::agent::tree(cx).nodes), scale);
+        }
+        let nodes = lint::nodes(w);
+        let row = part(&nodes, "ListItem", "Visit 3");
+        for (dy, count) in [(m::TIGHT / 2., "0"), (-1., "1")] {
+            let at = olo_kit::point(px(row.x + row.width / 2.), px(bottom(row) + dy));
+            for down in [true, false] {
+                click_at(w, at, olo_kit::MouseButton::Left, down);
+            }
+            wait(w);
+            assert_eq!(read(w, "Picks"), count);
+        }
+        w.close();
     }
 }

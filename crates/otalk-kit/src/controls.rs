@@ -325,7 +325,14 @@ impl Controls {
             | Control::ListItem
             | Control::EmptyState => self.group(n, flow, selected, gestures, cx),
             Control::Row | Control::Column | Control::Rich => {
-                let children = n.children.iter().filter(|c| c.kind != "Title").map(|child| self.element(child, kind == "Row", selected, gestures, flow.unstyled(), cx));
+                let horizontal = kind == "Row";
+                let share = kind != "Rich" && !scrolls(n);
+                let children = n.children.iter().filter(|c| c.kind != "Title").map(|child| {
+                    let item = self.element(child, horizontal, selected, gestures, flow.unstyled(), cx);
+                    // Virtual rows are positioned absolutely, so their list
+                    // and any section around it have no intrinsic width.
+                    if share && layout::fill_stack(child, horizontal) { item.flex_grow() } else { item }
+                });
                 let stack = stack(n).children(children);
                 if scrolls(n) {
                     let content = if n.number("pad").is_none() { stack.p(px(m::TIGHT)) } else { stack };

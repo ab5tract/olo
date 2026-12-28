@@ -63,7 +63,7 @@ fn list_selection_reaches_the_well_and_keeps_text_inset() {
             near(bottom(first), pair.y, "first two rows meet");
             near(bottom(pair), single.y, "next two rows meet");
             for (row, start, end) in [(first, "Site", "Date"), (pair, "Species", "Count")] {
-                near(named(&nodes, start).x - row.x, m::CELL_INSET, "left inset");
+                row_inset(named(&nodes, start).x, row.x, scale);
                 near(right(row) - right(named(&nodes, end)), m::CELL_INSET, "right inset");
             }
             let lines = lint::drawn(w, review::drawn_lines);
@@ -199,7 +199,7 @@ fn compact_and_large_list_rows_leave_passive_controls_in_place() {
         assert!(large.height >= style::line_row(20.) + style::line_row(style::PLAIN_SIZE) + 2. * m::TIGHT - 1.);
         let lines = lint::drawn(w, review::drawn_lines);
         near(baseline(&lines, "Pier"), baseline(&lines, "34"), "larger name and count");
-        near(passive.x - routes.x, m::TEXT_INSET, "passive gutter");
+        row_inset(passive.x, routes.x + scroll_frame(scale), scale);
         near(passive.height, m::CONTROL_HEIGHT, "passive height");
         near(fixed.y - bottom(passive), m::SPACING, "explicit row spacing");
         near(fixed.height, 36., "explicit height");
@@ -284,7 +284,7 @@ fn explicit_column_and_list_spacing_take_precedence_over_automatic_rows() {
         near(named(&nodes, "Side").y - bottom(named(&nodes, "Place")), 10., "explicit column gap");
         let well = named(&nodes, "Custom");
         for row in ["Spaced", "Aligned", "Fixed label"] {
-            near(named(&nodes, row).x - well.x, m::TEXT_INSET, "custom row gutter");
+            row_inset(named(&nodes, row).x, well.x + scroll_frame(scale), scale);
         }
         near(named(&nodes, "Last stop").y - bottom(named(&nodes, "First stop")), m::TIGHT, "compact list spacing");
     }

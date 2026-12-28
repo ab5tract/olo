@@ -54,7 +54,9 @@ impl Controls {
         let scale = cx.scale_factor();
         let width = flow.width - SCROLL_BAR - 4. * style::line_pixels(scale) / scale;
         let label = label.min(0.4 * width);
-        let space = width - m::SPACING - 3. * m::CELL_INSET;
+        // Move both columns together. The heading stays outside the
+        // hit area and the trailing value keeps its usual inset.
+        let space = width - m::SPACING - 2. * m::CELL_INSET - lists::ROW_INSET;
         if space - label < m::TIGHT {
             return None;
         }
@@ -127,7 +129,7 @@ impl Controls {
                 let top = (at - position) as f32 * pitch;
                 let text = self.element(node, false, selected, gestures, Flow { width: label, right: rtl, ..flow }, cx);
                 let mut title = div().absolute().top(px(top)).w(px(label)).h(px(pitch)).child(text);
-                title = if rtl { title.right(px(m::CELL_INSET)) } else { title.left(px(m::CELL_INSET)) };
+                title = if rtl { title.right(px(m::CELL_INSET)) } else { title.left(px(lists::ROW_INSET)) };
                 if let Some(nav) = navigation {
                     title = nav.row(title, &n.key, i, node, gestures, cx);
                 }
@@ -140,7 +142,7 @@ impl Controls {
             }
             position += 1;
             let child = self.element(node, false, selected, gestures, flow, cx);
-            let mut item = div().relative().flex().min_w_0().h(px(pitch)).px(px(m::CELL_INSET)).child(child.w_full());
+            let mut item = div().relative().flex().min_w_0().h(px(pitch)).pl(px(lists::ROW_INSET)).pr(px(m::CELL_INSET)).child(child.w_full());
             if let Some(nav) = navigation {
                 item = nav.row(item.id(node.key.clone()), &n.key, i, node, gestures, cx);
             }

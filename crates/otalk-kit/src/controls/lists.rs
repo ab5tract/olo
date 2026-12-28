@@ -12,6 +12,10 @@ pub(crate) use model::Target;
 use model::{Key, Model, Slice};
 use olo_kit::{FocusHandle, MouseButton, MouseDownEvent, Pixels};
 
+// Reserve the selection mark and its gap even on unselected rows.
+const MARK_WIDTH: f32 = m::TIGHT / 2.;
+pub(crate) const ROW_INSET: f32 = MARK_WIDTH + m::SELECTION_PAD;
+
 pub(crate) fn heading(n: &Node) -> bool {
     model::heading(n)
 }
@@ -298,7 +302,7 @@ impl Navigation {
         if chosen || cursor {
             let ink = olo_kit::palette::readable(p.keyboard_navigation, p.list_selected_background, 3.);
             if chosen {
-                line = line.bg(style::c(p.list_selected_background)).child(div().absolute().left(px(0.)).top(px(0.)).bottom(px(0.)).w(px(m::TIGHT / 2.)).bg(style::c(ink)));
+                line = line.bg(style::c(p.list_selected_background)).child(div().absolute().left(px(0.)).top(px(0.)).bottom(px(0.)).w(px(MARK_WIDTH)).bg(style::c(ink)));
             }
             if cursor {
                 let pad = m::SELECTION_PAD / 2.;

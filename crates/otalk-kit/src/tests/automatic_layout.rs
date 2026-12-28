@@ -88,6 +88,12 @@ fn scroll_frame(scale: f32) -> f32 {
     2. * style::line_pixels(scale) / scale
 }
 
+fn row_inset(x: f32, edge: f32, scale: f32) {
+    let pixels = (x - edge) * scale;
+    let expected = (m::TIGHT / 2. + m::SELECTION_PAD) * scale;
+    assert!((expected.floor() - 0.02..=expected.ceil() + 0.02).contains(&pixels), "{pixels} pixels from the row edge at {scale}×");
+}
+
 fn inside(n: &UiNode, width: u32, height: u32) {
     assert!(n.x >= -0.5 && n.y >= -0.5 && right(n) <= width as f32 + 0.5 && bottom(n) <= height as f32 + 0.5, "{n:?} outside {width}×{height}");
 }
@@ -796,6 +802,64 @@ fn open_source(source: &str) -> Hub {
     hub.open(None);
     wait(&hub.windows[&1]);
     hub
+}
+
+#[test]
+fn a_menu_in_a_deep_row_opens_and_runs_only_its_own_command() {
+    let _lint = Lint::new();
+    // Panel, Rows, its generated Row, ListItem, CommandMenu and Button
+    // leave room for 58 ordinary containers. Put them on either side
+    // of the list so navigation sees both a shallow and a deep subtree.
+    for outer in [false, true] {
+        let mut body = if outer { "jobs()" } else { "picker()" }.to_owned();
+        let mut parts = String::new();
+        for level in 0..58 {
+            let group = ["Section", "Row", "Column"][level % 3];
+            parts.push_str(&format!("view part{level}() {{ {group} {{ {body} }} }}\n"));
+            body = format!("part{level}()");
+        }
+        let (panel, row) = if outer { (body.as_str(), "picker()") } else { ("jobs()", body.as_str()) };
+        let source = format!(
+            r#"app Jobs {{
+                state picks = 0
+                view picker() {{ CommandMenu("More") {{ Button("Load", id: "load", press: () => picks += 1) }} }}
+                view job() {{ ListItem(name: "Job", press: () => picks += 10) {{ {row} }} }}
+                view jobs() {{ Rows(1, height: 52, name: "Jobs", row: i => job()) }}
+                {parts}
+                view {{ Panel {{ {panel}; Text("{{picks}}", name: "Picks") }} }}
+            }}"#
+        );
+        let hub = open_source(&source);
+        let w = &hub.windows[&1];
+        inside(named(&room(w, 840, 560, 1.), "More"), 840, 560);
+        click_button(w, "More");
+        assert!(lint::drawn(w, |cx| olo_kit::menu::choose_shown(cx, "otalk:load")));
+        wait(w);
+        assert_eq!(read(w, "Picks"), "1");
+        w.close();
+    }
+}
+
+#[test]
+fn a_window_reaches_the_last_nested_row_callback() {
+    let _lint = Lint::new();
+    // The root view takes one of the twelve VM calls. Each Rows also
+    // adds a generated Row, giving 1 + 22 + 40 + 1 = 64 controls.
+    let mut body = r#"Text("Dock 7", name: "Destination")"#.to_owned();
+    let mut parts = String::new();
+    for level in 0..40 {
+        parts.push_str(&format!("view part{level}() {{ Section {{ {body} }} }}\n"));
+        body = format!("part{level}()");
+    }
+    for level in 0..11 {
+        let height = 64 + 24 * level;
+        parts.push_str(&format!("view layer{level}() {{ Rows(1, height: {height}, fill_height: 1, row: i => {body}) }}\n"));
+        body = format!("layer{level}()");
+    }
+    let hub = open_source(&format!("app Orders {{ view {{ Panel {{ {body} }} }} }}\n{parts}"));
+    let w = &hub.windows[&1];
+    inside(named(&room(w, 840, 560, 1.), "Destination"), 840, 560);
+    w.close();
 }
 
 #[test]
@@ -2189,6 +2253,32 @@ fn the_native_gallery_exercises_every_registered_control_argument_and_choice() {
     }
     let gaps = expected().difference(&seen).cloned().collect::<Vec<_>>();
     assert!(gaps.is_empty(), "Add native gallery examples for {}", gaps.join(", "));
+}
+
+#[test]
+fn virtual_rows_use_the_available_space_in_a_plain_stack() {
+    let _lint = Lint::new();
+    let source = r#"app Jobs {
+        view jobs() { Rows(1, name: "Jobs", height: 36, row: i => Text("Dock 7", name: "Destination")) }
+        view { Panel {
+            STACK
+            Text("One stop", name: "Summary")
+        } }
+    }"#;
+    for (stack, fixed) in [("Row { jobs() }", None), ("Row { Section { jobs() } }", None), ("Column { Section { jobs() } }", None), ("Row { Section(width: 180) { jobs() } }", Some(180.))] {
+        let hub = open_source(&source.replace("STACK", stack));
+        let w = &hub.windows[&1];
+        for width in [330, 840] {
+            let nodes = room(w, width, 320, 1.);
+            let list = part(&nodes, "List", "Jobs");
+            let summary = named(&nodes, "Summary");
+            near(list.width, fixed.unwrap_or(summary.width), stack);
+            assert!(list.height >= 36., "{stack} {list:?}");
+            encloses(list, named(&nodes, "Destination"));
+            separate(list, summary);
+        }
+        w.close();
+    }
 }
 
 #[test]

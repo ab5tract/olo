@@ -356,8 +356,7 @@ fn form_list(n: &Node) -> bool {
         && children(n).all(|item| matches!(item.kind.as_str(), "Form" | "Help" | "Problem" | "ListItem") && item.callbacks.is_empty() && !item.flag("inactive_row"))
 }
 
-// An actionable text row fills the well. Its text starts one cell
-// inset inside the frame. Other rows use the well's own gutter.
+// A text row fills the well, including its selection mark.
 fn text_list(n: &Node) -> bool {
     !n.props.contains_key("density")
         && children(n)
@@ -789,12 +788,13 @@ impl Controls {
                                 (0., self.form_scroll(list).vertical_bar_space())
                             } else {
                                 let frame = 2. * style::line_pixels(scale) / scale;
+                                let start = if self.scroll[&list.key].navigation().is_some() { frame + lists::ROW_INSET } else { m::TEXT_INSET };
                                 let (start, end) = if stepped_list(list) {
-                                    (m::TEXT_INSET, frame + m::TIGHT)
+                                    (start, frame + m::TIGHT)
                                 } else if text_list(list) && heading_row(list).and_then(item_lines).is_some() {
-                                    (frame + m::CELL_INSET, frame + m::CELL_INSET)
+                                    (frame + lists::ROW_INSET, frame + m::CELL_INSET)
                                 } else {
-                                    (m::TEXT_INSET, m::TEXT_INSET)
+                                    (start, m::TEXT_INSET)
                                 };
                                 (start, olo_kit::widgets::SCROLL_BAR + end)
                             };
@@ -1160,11 +1160,11 @@ impl Controls {
                 } else {
                     (ScrollView::new(&scroller.handle).focused(focused).background(theme::palette().list_background), 0.)
                 };
-                let left = if form { 0. } else { (m::TEXT_INSET - frame).max(0.) };
+                let gutter = if form { 0. } else { (m::TEXT_INSET - frame).max(0.) };
                 // Keep a button as far from the scrollbar as it is
                 // from its field, including on a partly visible row.
                 let steps = stepped_list(n);
-                let right = if steps && !form { m::TIGHT } else { left };
+                let right = if steps && !form { m::TIGHT } else { gutter };
                 // A row that fills the well supplies its own vertical space.
                 // A later stepper must not shift the first line off screen.
                 let edge = if shallow && !steps { 0. } else { height.map_or(m::CELL_INSET, |h| ((h - m::CONTROL_HEIGHT) * 0.5).clamp(0., m::CELL_INSET)) };
@@ -1178,6 +1178,13 @@ impl Controls {
                         row.form_scroll = Some(&n.key);
                     }
                     let lines = if plain_list { item_lines(c) } else { None };
+                    let left = if lines.is_some() || (navigation.is_some() && (c.kind == "ListItem" || lists::heading(c))) {
+                        let end = if lines.is_some() { m::CELL_INSET } else { right };
+                        row.width = (width - olo_kit::widgets::SCROLL_BAR - 2. * frame - lists::ROW_INSET - end).max(1.);
+                        lists::ROW_INSET
+                    } else {
+                        gutter
+                    };
                     let adjacent = previous_text && lines.is_some();
                     previous_text = lines.is_some();
                     let compact = match &lines {
@@ -1204,7 +1211,7 @@ impl Controls {
                     // row's contents sit in from its edges.
                     let (item, left, right) = if lines.is_some() {
                         let pad = if compact.is_some() { 0. } else { m::TIGHT };
-                        (item.items_start().px(px(m::CELL_INSET)).py(px(pad)), 0., 0.)
+                        (item.items_start().pl(px(left)).pr(px(m::CELL_INSET)).py(px(pad)), 0., 0.)
                     } else {
                         (if let Some(h) = compact { item.h(px(h)) } else { item }, left, right)
                     };
@@ -1216,7 +1223,15 @@ impl Controls {
                         if lines.is_none() && c.kind == "ListItem" && (plain_list || n.props.contains_key("density")) {
                             // Keep the app's gaps outside a custom row. Report its
                             // visible content even when the sides also take clicks.
-                            return line.agent_inset(left, right).mt(px(above)).mb(px(below));
+                            let line = line.agent_inset(left, right);
+                            // ScrollView measures from the first child's top to
+                            // the last child's bottom. Outer margins would leave
+                            // the last row clipped even at the end of the track.
+                            if edge > 0. && (index == 0 || index + 1 == count) {
+                                let padded = div().flex().flex_col().min_w_0().flex_shrink_0().pb(px(below)).child(line);
+                                return if index == 0 { padded.pt(px(above)) } else { padded.mt(px(above)) };
+                            }
+                            return line.mt(px(above));
                         }
                         line
                     } else {
