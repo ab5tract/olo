@@ -206,24 +206,37 @@ exit "${STATUS:-0}"
 
     def test_carried_check_runs_the_executable_reported_by_the_build(self):
         def intercept(args, **kwargs):
+            if args == ["jato", "--help"]:
+                return subprocess.CompletedProcess(args, 0, stdout="--export-executables" if supports_export else "")
             if "--manifest-path" not in args:
                 raise InterruptedError
             manifest = args[args.index("--manifest-path") + 1]
             messages = []
+            if supports_export:
+                export = Path(args[args.index("--export-executables") + 1]) / "private"
+                export.mkdir(parents=True)
+                for target in tomllib.loads(manifest.read_text())["bin"]:
+                    exe = export / target["name"]
+                    exe.touch(mode=0o700)
+                    messages.append(dict(name=exe.name, path=str(exe)))
+                return subprocess.CompletedProcess(args, 0, stdout=json.dumps(dict(directory=str(export), executables=messages)))
             for target in tomllib.loads(manifest.read_text())["bin"]:
                 exe = self.root / target["name"]
                 exe.touch()
                 messages.append(json.dumps(dict(reason="compiler-artifact", target=target, executable=str(exe))))
             return subprocess.CompletedProcess(args, 0, stdout="\n".join(messages))
 
-        for binary, runner in [("/bin/jato", ["jato", "dev", "build"]), (None, ["cargo", "build"])]:
+        for binary, supports_export in [("/bin/jato", True), ("/bin/jato", False), (None, False)]:
+            runner = ["jato", "dev", "build"] if binary else ["cargo", "build"]
             with patch.dict(os.environ, TMPDIR=str(self.root)), patch("shutil.which", return_value=binary), patch("subprocess.run", side_effect=intercept) as run:
                 with self.assertRaises(InterruptedError):
                     runpy.run_path(str(self.tools / "carried-build-check"))
-                build, start = run.call_args_list
-                manifest = Path(build.kwargs["env"]["CARGO_TARGET_DIR"]).parent / "Cargo.toml"
-                self.assertEqual(build.args[0], [*runner, "--manifest-path", manifest, "--message-format=json-render-diagnostics"])
-                self.assertEqual(Path(start.args[0][0]), self.root / "olo-token-pool")
+                build, start = run.call_args_list[-2:]
+                manifest = build.args[0][len(runner)+1]
+                output = manifest.parent / "programs"
+                selection = ["--export-executables", str(output)] if supports_export else ["--message-format=json-render-diagnostics"]
+                self.assertEqual(build.args[0], [*runner, "--manifest-path", manifest, *selection])
+                self.assertEqual(Path(start.args[0][0]), (output if supports_export else self.root) / "olo-token-pool")
 
 
 class StayHome(unittest.TestCase):
