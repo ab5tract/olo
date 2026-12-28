@@ -103,6 +103,30 @@ fn incompletely_written_vt_resumes_and_random_input_stays_renderable() {
 }
 
 #[test]
+fn a_snapshot_restores_the_alternate_screen_and_the_primary_history() {
+    let mut host = GhosttyTerminal::new(32, 4).unwrap();
+    host.resize(32, 4, 8, 16).unwrap();
+    host.vt_write(b"history\r\none\r\ntwo\r\nthree\r\nfour");
+    host.vt_write(b"\x1b[?1049h\x1b[H\x1b]8;;https://example.org/grid\x1b\\cell\x1b]8;;\x1b\\");
+    host.vt_write(b"\x1b]10;#aabbcc\x1b\\\x1b_Ga=t,f=24,s=1,v=1,i=17;ESIz\x1b\\");
+    let mut state = RenderState::new().unwrap();
+    state.update(&host).unwrap();
+    let fg = state.colors().foreground;
+    let mut restored = try_decode_snapshot_prefix(&host.encode_snapshot().unwrap(), true, None).unwrap().unwrap().terminal;
+    assert_eq!(restored.active_screen(), ScreenKind::Alternate);
+    assert_eq!(restored.viewport_row_text(0), "cell");
+    assert_eq!(restored.hyperlink_at_viewport(0, 0).as_deref(), Some("https://example.org/grid"));
+    assert_eq!(restored.kitty_image_rgba(17).unwrap().rgba, [17, 34, 51, 255]);
+    let mut screen = RenderState::new().unwrap();
+    screen.update(&restored).unwrap();
+    assert_eq!(screen.colors().foreground, fg);
+    restored.vt_write(b"\x1b[?1049l");
+    assert_eq!(restored.active_screen(), ScreenKind::Primary);
+    restored.scroll_to_top().unwrap();
+    assert_eq!(restored.viewport_row_text(0), "history");
+}
+
+#[test]
 fn kitty_pixels_format_limits_and_missing_images() {
     let mut t = GhosttyTerminal::new(20, 4).unwrap();
     t.resize(20, 4, 8, 16).unwrap();
