@@ -6,6 +6,22 @@ Olo's visual evolution, newest first. Added with `tools/journal.py`
 
 ## 2026-12-28
 
+### The same picture with room for every task
+
+*10:48*
+
+At 76 columns the picture now fits the rows available below its caption. The work list listens for a resize and redraws after the drag ends.
+
+![The same picture with room for every task](2026-12-28/104855-the-same-picture-with-room-for-every-task.png)
+
+### The work list after a wider split
+
+*10:48*
+
+The old pane sized pictures only when the list changed. After a drag, the top of the tile, the heading and the first entries had scrolled out of view.
+
+![The work list after a wider split](2026-12-28/104855-the-work-list-after-a-wider-split.png)
+
 ### Reload Settings from More
 
 *10:16*
