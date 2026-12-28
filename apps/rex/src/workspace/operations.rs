@@ -61,7 +61,7 @@ pub(crate) enum Edit {
     Focus { direction: String, wrap: bool },
     Cycle { forward: bool, wrap: bool },
     Select(String),
-    Reorder { window: String, before: Option<String> },
+    Reorder { window: String, neighbor: String, forward: bool },
     Move(String),
     MoveToTab { tab: String, anchor: String },
     MoveToNewTab,

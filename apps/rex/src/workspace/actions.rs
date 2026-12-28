@@ -181,10 +181,9 @@ impl RexWindow {
                 let count = top.len();
                 let edit = if matches!(provider, "client.tab.move" | "window.move_left" | "window.move_right") {
                     let forward = provider == "window.move_right" || direction() == "forward";
-                    let to = if forward { i + 1 } else { i.saturating_sub(1) };
-                    let ids: Vec<_> = top.iter().map(|&n| view.windows[n].window_id.clone()).collect();
-                    let Some(before) = crate::hub::moved_before(&ids, i, to) else { return Some(ProviderRun::refused("The tab is already at that end.")) };
-                    Edit::Reorder { window: root, before }
+                    let next = if forward { top.get(i + 1) } else { i.checked_sub(1).and_then(|n| top.get(n)) };
+                    let Some(&next) = next else { return Some(ProviderRun::refused("The tab is already at that end.")) };
+                    Edit::Reorder { window: root, neighbor: view.windows[next].window_id.clone(), forward }
                 } else {
                     let to = match provider {
                         "client.tab.goto" => arg("index").and_then(Value::as_i64).and_then(|n| workspace::tab_index(n, count)),

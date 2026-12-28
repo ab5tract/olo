@@ -287,8 +287,33 @@ impl Request {
             }
             self.allowed(ctrl)?;
         }
-        self.begin()?;
-        let result = self.apply(ctrl, window).await;
+        let result = if let Edit::Reorder { window, neighbor, forward } = &self.edit {
+            // At the end of a strip, “before none” can move a tab past
+            // new arrivals. Cross only the neighbor chosen in the strip.
+            let latest = ctrl.session_view(sid).await.map_err(|e| e.to_string())?.payload;
+            let selected = self.pin.check(&latest)?;
+            let before = {
+                let st = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+                let h = st.hosts.get(host).filter(|h| h.control.as_ref().is_some_and(|c| c.same_connection(ctrl))).ok_or("The host reconnected.")?;
+                if h.sessions.get(sid).is_none_or(|s| s.revision > latest.revision) {
+                    return Err("The session changed. Select the tab again.".into());
+                }
+                let tree = st.tab_tree(host, sid);
+                let live: std::collections::HashSet<_> = latest.windows.iter().map(|w| w.window_id.clone()).collect();
+                let mut top = latest.windows.iter().map(|w| &w.window_id).filter(|id| !tree.is_child_window(host, sid, id, &live));
+                let (first, second) = if *forward { (window, neighbor) } else { (neighbor, window) };
+                if tree.root_ancestor(host, sid, &selected.window_id, &live) != *window || !top.any(|id| id == first) || top.next() != Some(second) {
+                    return Err("The tab order changed. Choose the tab again.".into());
+                }
+                if *forward { top.next().cloned() } else { Some(neighbor.clone()) }
+            };
+            self.allowed(ctrl)?;
+            self.begin()?;
+            ctrl.session_move_window(sid, window, before.as_deref()).await.map(|r| r.payload).map_err(|e| e.to_string())
+        } else {
+            self.begin()?;
+            self.apply(ctrl, window).await
+        };
         // A batch may have succeeded only in part. Always reconcile
         // from a numbered view, including after a refusal.
         let refreshed = refresh(hub, host, ctrl, ep, sid).await;
@@ -384,7 +409,7 @@ impl Request {
             Edit::Focus { direction, wrap } => ctrl.session_focus_direction_wrapped(sid, direction, *wrap).await,
             Edit::Cycle { forward, wrap } => ctrl.session_cycle_pane(sid, *forward, *wrap).await,
             Edit::Select(tab) => ctrl.session_focus_window(sid, tab).await,
-            Edit::Reorder { window, before } => ctrl.session_move_window(sid, window, before.as_deref()).await,
+            Edit::Reorder { .. } => unreachable!(),
             Edit::Split(direction) => {
                 let anchor = focused()?;
                 let reply = ctrl.session_new_split(sid, Some(anchor), direction, self.options.clone()).await.map_err(|e| e.to_string())?;
@@ -1011,6 +1036,62 @@ mod move_tests {
                             let ratio = p["ratio"].as_f64().unwrap();
                             let expected = if case == "resize" { 0.65 } else { 0.5 };
                             assert!((ratio - expected).abs() < 1e-9, "{case} sent {ratio}, expected {expected}");
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+            });
+        }
+    }
+
+    #[test]
+    fn a_queued_tab_step_crosses_only_the_original_neighbor() {
+        let hub = RexHub::test_offline(|_| {});
+        for case in ["append", "insert", "back", "switch", "left edge"] {
+            hub.rt.block_on(async {
+                let (ctrl, mut wire) = hub.test_requests_at(Some(31)).await;
+                let forward = !matches!(case, "back" | "left edge");
+                let (a, b, c) = (tab("a", &["x"]), tab("b", &["y"]), tab("c", &["z"]));
+                let active = if forward { "a" } else { "b" };
+                let view: SessionView = serde_json::from_value(json!({"session_id":"s","revision":1,"active_window_id":active,"windows":[a,b]})).unwrap();
+                let (tx, mut queue) = tokio::sync::mpsc::unbounded_channel();
+                let mut host = HostRuntime::test_connected("lab", HashMap::from([("s".into(), view.clone())]));
+                host.control = Some(ctrl.clone());
+                host.window_tx = Some(tx);
+                hub.state.lock().unwrap().hosts.insert("lab".into(), host);
+                let step = Edit::Reorder { window: active.into(), neighbor: if forward { "b".into() } else { "a".into() }, forward };
+                let answer = hub.workspace_edit("lab", &view, step, None);
+                let HostWindowOp::Workspace(job) = queue.try_recv().unwrap() else { panic!() };
+                let now = match case {
+                    "insert" => json!([a, c, b]),
+                    "left edge" => json!([b, a]),
+                    "back" => json!([c, a, b]),
+                    _ => json!([a, b, c]),
+                };
+                let current = json!({"session_id":"s","revision":2,"active_window_id":if case == "switch" { "b" } else { active },"windows":now});
+                let endpoint = RexEndpoint::Unix(PathBuf::new());
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    let worker = job.run(&hub.inner, "lab", &ctrl, &endpoint);
+                    tokio::pin!(worker);
+                    loop {
+                        tokio::select! {
+                            _ = &mut worker => {
+                                assert!(matches!(case, "insert" | "left edge" | "switch"), "Skipped {case}");
+                                assert!(answer.await.unwrap_err().contains("changed"));
+                                break;
+                            }
+                            Some((call, reply)) = wire.recv() => {
+                                if call["method"] == "session.view" {
+                                    reply.send(current.clone()).unwrap();
+                                    continue;
+                                }
+                                assert_eq!(call["method"], "session.move_window");
+                                assert!(matches!(case, "append" | "back"), "Retargeted {case}");
+                                assert_eq!(call["payload"]["window_id"], active);
+                                assert_eq!(call["payload"]["before_window_id"], if forward { "c" } else { "a" }, "{case}");
+                                break;
+                            }
                         }
                     }
                 })
