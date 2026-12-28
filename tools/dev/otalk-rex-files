@@ -500,8 +500,17 @@ def exercise_choices(session, title, target, intent, sample, block, prompt, term
             session.click(folder_row, window, "Row")
             session.find("Forget", window, role="Button", enabled=True, value=hint)
             record(recents, f"Forget offered {hint} for the selected file and folder.")
-            session.kit("key", 29, 14)  # Ctrl+Backspace forgets the selected recent path.
+            modifier = {"⌘⌫": 125, "Ctrl+Backspace": 29, "Alt+Backspace": 56}[hint]
+            session.kit("key", modifier, 14)
             wait_for("the last recent folder to disappear", lambda: not session.locate(folder_row, window, role="Row")
+                     and not saved())
+            record(recents, f"The advertised {hint} removed the selected folder.")
+
+        def remove_control(window):
+            session.click(folder_row, window, "Row")
+            session.find("Forget", window, role="Button", enabled=True)
+            session.kit("key", 29, 14)
+            wait_for("Ctrl+Backspace to remove the new visit", lambda: not session.locate(folder_row, window, role="Row")
                      and not saved())
 
         try:
@@ -530,7 +539,10 @@ def exercise_choices(session, title, target, intent, sample, block, prompt, term
                 check(saved() == expected, "Disabling recent paths changed the saved selections.")
                 setting(recents, True)
                 picker("pane.insert_path", "Insert Path", select=remove_recent)
-                record(recents, "Hid both visits, then forgot one by button and one by keyboard.")
+                picker("pane.go_to_directory", "Go to Directory", "Insert cd",
+                       lambda w: session.click("Site plans  Folder", w, "Row"), text=f"cd {quote(folder)}")
+                picker("pane.insert_path", "Insert Path", select=remove_control)
+                record(recents, "Hid both visits, then forgot one by button and one by keyboard. Ctrl+Backspace removed a fresh visit.")
             else:
                 record(recents, "The peer supplied no account. The picker hid the other account’s visit and inserted a file without changing history.")
         finally:
