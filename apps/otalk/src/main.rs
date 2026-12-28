@@ -31,7 +31,7 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 const HELP: &str = "\
-otalk [--profile /absolute/path] COMMAND
+[--profile /absolute/path] COMMAND
 
   version                     Show host, language, storage and protocol versions
   init atlas|rae|blank|large  Make a new sample profile (requires --profile)
@@ -90,6 +90,12 @@ otalk [--profile /absolute/path] COMMAND
 
 Use a separate profile for tests. Removing an app preserves its data and personal source.
 ";
+
+// The desktop installer and the standalone archive use different names.
+// Keep the commands we print on the same host that answered the request.
+fn program_name() -> &'static str {
+    if std::env::current_exe().is_ok_and(|path| path.file_name().is_some_and(|name| name == "olo-otalk")) { "olo-otalk" } else { "otalk" }
+}
 
 fn restarting() -> bool {
     std::env::var_os("OLO_RESTARTED").is_some() || std::env::var_os("OLO_RESTORE").is_some()
@@ -182,7 +188,7 @@ fn run(args: Vec<String>) -> Result<()> {
     }
     match args {
         [] | ["help" | "-h" | "--help"] => {
-            println!("{HELP}\nStandalone demos");
+            println!("{} {HELP}\nStandalone demos", program_name());
             for names in otalk_examples::DEMOS.chunks(5) {
                 println!("  {}", names.join("  "));
             }
@@ -224,7 +230,13 @@ fn run(args: Vec<String>) -> Result<()> {
             return output(&manifest);
         }
         ["guide"] | ["guide", _] => {
-            println!("{}", otalk_tools::guide(args.get(1).copied().unwrap_or("start")));
+            let topic = args.get(1).copied().unwrap_or("start");
+            let guide = otalk_tools::guide(topic);
+            if topic != "api" && program_name() == "olo-otalk" {
+                println!("{}", guide.replace("`otalk ", "`olo-otalk "));
+            } else {
+                println!("{guide}");
+            }
             return Ok(());
         }
         ["create", name, publisher, dir] => {
@@ -263,7 +275,7 @@ fn run(args: Vec<String>) -> Result<()> {
             otalk_package::coordinate_activation(activation::coordinate);
             return desktop::open(Profile::new(Some(path))?, id, &[]);
         }
-        ["demo", ..] => bail!("Choose one demo or a sample profile and an app. See otalk help."),
+        ["demo", ..] => bail!("Choose one demo or a sample profile and an app. See {} help.", program_name()),
         ["init", name] => {
             let root = path.context("Supply --profile and a new absolute path for the sample apps.")?;
             return output(&broker::initialize(root, name)?);
@@ -442,7 +454,7 @@ fn run(args: Vec<String>) -> Result<()> {
                         ("enable" | "disable", [id]) => d.toggle(id, *op == "enable")?,
                         ("remove", [id]) => d.remove(id)?,
                         ("order", ids) => d.reorder(&ids.iter().map(|s| s.to_string()).collect::<Vec<_>>())?,
-                        _ => bail!("Check the layer command and arguments with otalk help."),
+                        _ => bail!("Check the layer command and arguments with {} help.", program_name()),
                     }
                     d
                 }
@@ -456,7 +468,7 @@ fn run(args: Vec<String>) -> Result<()> {
                     }
                     d
                 }
-                _ => bail!("Unknown command or missing argument. See otalk help."),
+                _ => bail!("Unknown command or missing argument. See {} help.", program_name()),
             };
             output(&otalk_tools::activate(&reg, &draft, "command")?)
         }

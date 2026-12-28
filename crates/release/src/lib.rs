@@ -1620,6 +1620,9 @@ mod tests {
             "bin/olo-session",
             "bin/olo-app-server",
             "bin/olo-browser",
+            "bin/olo-otalk",
+            "share/olo/LICENSE-Ply3",
+            "share/olo/icons/svg/rex.svg",
             "bin/olo-faced",
             "bin/libpam_olo_face.so",
             "bin/pam_olo_keyring.so",
@@ -1645,7 +1648,7 @@ mod tests {
         for sources in ["share/olo/icons/src", "share/olo/wallpapers/src", "share/olo/icons/reference", "share/olo/icons/16", "share/olo/themes/platinum/icons/16"] {
             assert!(!olo.join(sources).exists(), "{sources} isn't for a release");
         }
-        for path in ["bin/olo-browser-package", "bin/olo-browser-engine", "share/olo/Browser/Engine/Current"] {
+        for path in ["bin/otalk", "share/olo/otalk", "bin/olo-browser-package", "bin/olo-browser-engine", "share/olo/Browser/Engine/Current"] {
             assert!(olo.join(path).symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound), "{path} isn't for a release");
         }
         if let Some(tool) = std::env::var_os("OLO_BROWSER_PACKAGE") {
@@ -1653,6 +1656,32 @@ mod tests {
             place_files(&olo, &home, &mut |_, _| {}).unwrap();
             assert!(std::process::Command::new(tool).arg("verify-release").arg(home.join(".local")).status().unwrap().success());
         }
+    }
+
+    #[test]
+    fn setup_and_upgrades_keep_the_standalone_pilot_and_personal_profile() {
+        let scratch = crate::test_dir::new("otalk-install-");
+        let archive = scratch.path().join("olo");
+        let home = scratch.path().join("home");
+        let prefix = home.join(".local");
+        let bin = prefix.join("bin");
+        let profile = prefix.join("share/olo/otalk");
+        for dir in [&archive.join("bin"), &archive.join("share/olo"), &bin, &profile] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(archive.join("VERSION"), "2026.12.28-00000001").unwrap();
+        std::fs::write(archive.join("bin/olo-otalk"), "first").unwrap();
+        std::fs::write(archive.join("share/olo/LICENSE-Ply3"), "notice").unwrap();
+        std::fs::write(bin.join("otalk"), "pilot").unwrap();
+        std::fs::write(profile.join("draft"), "my changes").unwrap();
+        place(&archive, &home, &mut |_, _| {}).unwrap();
+        assert_eq!(std::fs::read_to_string(bin.join("olo-otalk")).unwrap(), "first");
+        assert_eq!(std::fs::read_to_string(prefix.join("share/olo/LICENSE-Ply3")).unwrap(), "notice");
+        std::fs::write(archive.join("bin/olo-otalk"), "second").unwrap();
+        assert_eq!(place_prefix(&archive, &prefix, &[], None, &mut |_, _| {}).unwrap(), ["olo-otalk"]);
+        assert_eq!(std::fs::read_to_string(bin.join("olo-otalk")).unwrap(), "second");
+        assert_eq!(std::fs::read_to_string(bin.join("otalk")).unwrap(), "pilot");
+        assert_eq!(std::fs::read_to_string(profile.join("draft")).unwrap(), "my changes");
     }
 
     /// A server for a test: answers each GET with `answer(path)` (none:

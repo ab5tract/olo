@@ -660,7 +660,7 @@ impl<BackendData: Backend> AnvilState<BackendData> {
             S::Palette => self.spawn_program("olo-palette", &["--toggle"]),
             S::QuickTerminal => {
                 if self.settings.otalk_enabled() && self.rescue.is_none() && !self.lock.locked() && !crate::desktop::greeter_session() {
-                    self.spawn_program("otalk", &["open", "rex", "--quick-terminal"]);
+                    self.spawn_program(olo_xdg::experimental::otalk_program(), &["open", "rex", "--quick-terminal"]);
                 }
             }
             S::EmojiPicker => self.spawn_program("olo-emoji-picker", &["--toggle"]),
