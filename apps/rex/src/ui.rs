@@ -7123,6 +7123,9 @@ impl View for RexWindow {
                 }
                 if let Some(token) = token {
                     cx.activate_window_with_token(&token);
+                } else if crate::alternate::profile().is_some() {
+                    // An action from Notifications can arrive without a key or pointer serial.
+                    windows::raise_panel(&cx.view_handle());
                 } else {
                     cx.activate_window();
                 }
