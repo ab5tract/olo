@@ -291,7 +291,7 @@ fn definitions() -> Vec<CommandSpec> {
         command("client.notice.dismiss", "Dismiss Notice", "App", Window).remote(),
         command("client.shortcuts.edit", "Keyboard Shortcuts…", "App", Application),
         command("client.agents.setup", "Set Up Coding Agents…", "App", Application).alternate().returns_value(),
-        command("client.server.restart", "Restart Rex Server…", "App", Host).alternate().returns_value(),
+        command("client.server.restart", "Restart Rex Server…", "App", Application).alternate().returns_value(),
         command("client.url.open", "Open URL", "App", Pane).arguments(json!({"url":{"type":"string"}}), &["url"]).remote().returns_value(),
         // Session
         command("session.new", "New Session", "Session", Host).keywords(&["create", "workspace", "session"]).hosted_result(),

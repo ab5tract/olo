@@ -30,6 +30,7 @@ enum Operation {
     Disconnect,
     Remove,
     Restart,
+    RestartSelected,
     Forward,
     StopForward,
 }
@@ -54,7 +55,7 @@ impl Operation {
             Self::Connect => "Connect",
             Self::Disconnect => "Disconnect",
             Self::Remove => "Remove…",
-            Self::Restart => "Restart…",
+            Self::Restart | Self::RestartSelected => "Restart…",
             Self::Forward => "Open Forward…",
             Self::StopForward => "Stop Forward…",
         }
@@ -65,7 +66,7 @@ impl Operation {
             Self::Connect => !local && matches!(state, HostConnState::Disconnected | HostConnState::Error(_) | HostConnState::Reconnecting { .. }),
             Self::Disconnect => !local && !matches!(state, HostConnState::Disconnected),
             Self::Remove => !local && saved,
-            Self::Switch | Self::Restart | Self::Forward | Self::StopForward => true,
+            Self::Switch | Self::Restart | Self::RestartSelected | Self::Forward | Self::StopForward => true,
         }
     }
 }
@@ -82,6 +83,7 @@ struct Choice {
     preferred: Option<(String, String)>,
 }
 
+const UNMANAGED: &str = "Ask this server’s administrator to restart it.";
 const GONE: &str = "The host or its connection changed. Choose the host again.";
 
 impl Choice {
@@ -106,7 +108,9 @@ impl Choice {
         if self.instance != now.instance || self.label != now.label || self.original != now.original || self.address != now.address {
             return Err(GONE.into());
         }
-        if matches!(operation, Operation::Connect | Operation::Disconnect) && (self.connection != now.connection || self.waiting != now.waiting || self.preferred != now.preferred) {
+        if matches!(operation, Operation::Connect | Operation::Disconnect | Operation::Restart | Operation::RestartSelected)
+            && (self.connection != now.connection || self.waiting != now.waiting || self.preferred != now.preferred)
+        {
             return Err(GONE.into());
         }
         Ok(())
@@ -141,8 +145,16 @@ enum Selection {
 
 fn selection(state: &HubState, operation: Operation, host: Option<&Value>, active: &str) -> Result<Selection, String> {
     let requested = match host {
+        // The public restart always targets this computer. Even the home
+        // entry can point at a remote server or an unmanaged socket.
+        _ if operation == Operation::Restart => {
+            if host.is_some() || !state.hosts.get("local").is_some_and(|h| h.is_local && matches!(h.endpoint, Some(RexEndpoint::Local { autostart: true }))) {
+                return Err(UNMANAGED.into());
+            }
+            Some("local")
+        }
         Some(name) => Some(pick(state, name.as_str().ok_or("Choose an available host by name or ID.")?)?),
-        None if matches!(operation, Operation::Forward | Operation::StopForward | Operation::Restart) => Some(active),
+        None if matches!(operation, Operation::Forward | Operation::StopForward | Operation::RestartSelected) => Some(active),
         None => None,
     };
     let mut rows = Vec::new();
@@ -335,7 +347,12 @@ async fn connected(key: &str, instance: u64, previous: Option<&olo_rex_client::S
     .map_err(|_| "Rex hasn’t confirmed the connection. Check the host’s status.".to_owned())?
 }
 
-async fn restart(choice: Choice, permit: Permit) -> Answer {
+fn restart_question(address: &str, sessions: usize, shared: bool) -> String {
+    let warning = if shared { "Restarting the shared server needs administrator access and ends everyone’s programs." } else { "Restarting the server ends every program in its open sessions." };
+    olo_kit::tr!("Restart Rex on {}? Open sessions on this server · {}\n{}", address, sessions, olo_kit::words::tr(warning))
+}
+
+async fn restart(choice: Choice, operation: Operation, permit: Permit) -> Answer {
     use olo_rex_client::{
         provision::{self, RootBy, Runner},
         tune::RexScope,
@@ -346,24 +363,23 @@ async fn restart(choice: Choice, permit: Permit) -> Answer {
         let host = state.hosts.get(&choice.key).ok_or(GONE)?;
         (host.control.clone().ok_or(GONE)?, host.endpoint.clone().ok_or(GONE)?)
     };
-    let status = control.server_status().await.map_err(|e| e.to_string())?.payload;
-    let sessions = control.session_list().await.map_err(|e| e.to_string())?.payload;
     let mut over = match endpoint {
         RexEndpoint::Local { autostart: true } if choice.key == "local" => None,
-        RexEndpoint::Ssh { target, .. } => {
+        RexEndpoint::Ssh { target, .. } if operation == Operation::RestartSelected => {
             let runner = hub.over_ssh(target, None, RootBy::Login);
             if runner.rex_scope().is_none() {
                 return Err("Manage this custom socket on the server.".into());
             }
             Some(runner)
         }
-        _ => return Err("Ask this server’s administrator to restart it.".into()),
+        _ => return Err(UNMANAGED.into()),
     };
+    let status = control.server_status().await.map_err(|e| e.to_string())?.payload;
+    let sessions = control.session_list().await.map_err(|e| e.to_string())?.payload;
     let shared = over.as_ref().is_some_and(|r| r.rex_scope() == Some(RexScope::Shared));
-    let warning = if shared { "Restarting the shared server needs administrator access and ends everyone’s programs." } else { "Restarting the server ends every program in its open sessions." };
-    let question = olo_kit::tr!("Restart Rex on {}? Open sessions on this server · {}\n{}", choice.address, status.session_count, olo_kit::words::tr(warning));
+    let question = restart_question(&choice.address, status.session_count, shared);
     confirm(&permit, "Restart Rex Server", &question, "Restart").await?;
-    if !choice.current(Operation::Restart) {
+    if !choice.current(operation) {
         return Err(GONE.into());
     }
     let current = control.server_status().await.map_err(|e| e.to_string())?.payload;
@@ -397,13 +413,20 @@ impl RexWindow {
                 Ok(json!({"requested":"add-host"}))
             }));
         }
-        let operation = Operation::named(provider)?;
+        Some(self.run_host_action(Operation::named(provider)?, args))
+    }
+
+    pub(super) fn restart_selected_host(&self) -> ProviderRun {
+        self.run_host_action(Operation::RestartSelected, None)
+    }
+
+    fn run_host_action(&self, operation: Operation, args: Option<&Value>) -> ProviderRun {
         let permit = Permit::current().unwrap_or_default();
         if let Err(why) = permit.waiting() {
-            return Some(ProviderRun::refused(why));
+            return ProviderRun::refused(why);
         }
         if self.role != WinRole::Workspace || self.active_screen.is_some() {
-            return Some(ProviderRun::refused("Choose the Rex workspace first."));
+            return ProviderRun::refused("Choose the Rex workspace first.");
         }
         let hub = the_hub();
         let selection = {
@@ -413,7 +436,7 @@ impl RexWindow {
         let win = self.id;
         let (tx, rx) = oneshot::channel();
         match selection {
-            Err(why) => return Some(ProviderRun::refused(why)),
+            Err(why) => return ProviderRun::refused(why),
             Ok(Selection::Exact(choice)) => {
                 let _ = tx.send(choice);
             }
@@ -421,11 +444,11 @@ impl RexWindow {
                 let index = rows.iter().position(|r| r.key == self.active_host).unwrap_or(0);
                 let window = olo_kit::open_window(WindowOptions::new("Choose a Host", 400., 180.).dialog(), move |_| Picker { choices: rows, index, operation, done: Some(tx) });
                 if let Err(why) = permit.prompt(&window) {
-                    return Some(ProviderRun::refused(why));
+                    return ProviderRun::refused(why);
                 }
             }
         }
-        Some(ProviderRun::pending(async move {
+        ProviderRun::pending(async move {
             let choice = rx.await.map_err(|_| "Host selection cancelled.")?;
             permit.waiting()?;
             if !choice.current(operation) {
@@ -449,10 +472,10 @@ impl RexWindow {
                     connected(&choice.key, choice.instance, None).await
                 }
                 Operation::Remove => remove(choice, permit).await,
-                Operation::Restart => restart(choice, permit).await,
+                Operation::Restart | Operation::RestartSelected => restart(choice, operation, permit).await,
                 Operation::Forward | Operation::StopForward => routes::request(&choice.key, operation == Operation::StopForward, permit).await,
             }
-        }))
+        })
     }
 }
 
@@ -518,14 +541,52 @@ mod tests {
     }
 
     #[test]
+    fn the_public_restart_always_names_the_managed_local_server() {
+        let mut state = HubState::test_empty();
+        add_host(&mut state, "work", "Office", HostConnState::Connected);
+        add_host(&mut state, "local", "This computer", HostConnState::Connected);
+        let local = state.hosts.get_mut("local").unwrap();
+        local.is_local = true;
+        local.endpoint_raw = "local".into();
+        local.endpoint = Some(RexEndpoint::Local { autostart: true });
+        let op = Operation::named("client.server.restart").unwrap();
+        let Ok(Selection::Exact(choice)) = selection(&state, op, None, "work") else { panic!("Expected a local restart") };
+        assert_eq!(choice.key, "local");
+        assert!(selection(&state, op, Some(&json!("work")), "work").is_err());
+        // A custom home entry can still use the reserved local key.
+        let local = state.hosts.get_mut("local").unwrap();
+        local.endpoint_raw = "ssh://office".into();
+        local.is_local = false;
+        assert!(selection(&state, op, None, "local").is_err());
+        let local = state.hosts.get_mut("local").unwrap();
+        local.is_local = true;
+        local.endpoint_raw = "unix:///example".into();
+        local.endpoint = Some(RexEndpoint::Unix("/example".into()));
+        assert!(selection(&state, op, None, "work").is_err());
+    }
+
+    #[test]
     fn stale_active_ids_are_never_labels_for_server_actions() {
         let mut state = HubState::test_empty();
         add_host(&mut state, "other", "retired", HostConnState::Connected);
-        for operation in [Operation::Restart, Operation::Forward, Operation::StopForward] {
+        for operation in [Operation::Restart, Operation::RestartSelected, Operation::Forward, Operation::StopForward] {
             assert!(selection(&state, operation, None, "retired").is_err());
         }
         let Ok(Selection::Exact(selected)) = selection(&state, Operation::Disconnect, Some(&json!("RETIRED")), "local") else { panic!("Expected a unique name") };
         assert_eq!(selected.key, "other");
+    }
+
+    #[test]
+    fn only_the_host_tool_can_restart_the_selected_ssh_server() {
+        let mut state = HubState::test_empty();
+        add_host(&mut state, "work", "Office", HostConnState::Connected);
+        assert!(selection(&state, Operation::Restart, None, "work").is_err());
+        let op = Operation::RestartSelected;
+        let Ok(Selection::Exact(choice)) = selection(&state, op, None, "work") else { panic!("Expected the selected host") };
+        assert_eq!(choice.key, "work");
+        assert!(choice.check(&state, op).is_ok());
+        state.hosts.get_mut("work").unwrap().screens_conn_id += 1;
+        assert!(choice.check(&state, op).is_err());
     }
 
     #[test]
@@ -554,6 +615,19 @@ mod tests {
         }
         assert!(hub.connect_host_checked("work", |state| start.check(state, Operation::Connect)).is_err());
         assert!(!hub.state.lock().unwrap().hosts["work"].awaiting_connection());
+    }
+
+    #[test]
+    fn restart_names_the_target_and_the_scope_of_interruption() {
+        for (shared, target, count, warning) in [
+            (false, "local", 2, "Restarting the server ends every program in its open sessions."),
+            (true, "ssh://office", 17, "Restarting the shared server needs administrator access and ends everyone’s programs."),
+        ] {
+            let question = restart_question(target, count, shared);
+            assert!(question.contains(target));
+            assert!(question.contains(count.to_string().as_str()));
+            assert!(question.contains(olo_kit::words::tr(warning)));
+        }
     }
 
     #[test]

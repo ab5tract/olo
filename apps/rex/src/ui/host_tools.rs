@@ -36,6 +36,7 @@ impl Reported {
 #[derive(Clone, Copy)]
 enum Action {
     Command(&'static str),
+    Restart,
     Edit,
     Routes,
     Temporary(olo_rex_client::tunnel::approved::Lifetime),
@@ -69,7 +70,7 @@ const TOOLS: &[(&str, &str, Action)] = &[
     ("host-update", "Check Server Update…", Action::Server { update: true }),
     ("host-diagnostics", "Diagnostics…", Action::Command("client.diagnostics")),
     ("host-resources", "Server Resources…", Action::Inspect(inspection::Topic::Resources)),
-    ("host-restart", "Restart Rex Server…", Action::Command("client.server.restart")),
+    ("host-restart", "Restart Rex Server…", Action::Restart),
 ];
 
 pub(super) fn named(name: &str) -> Option<(&'static str, &'static str)> {
@@ -251,6 +252,7 @@ impl RexWindow {
                     self.run_command(command, None, cx).local(self.id);
                 }
             }
+            Action::Restart => self.restart_selected_host().local(self.id),
             Action::Edit => super::host_actions::saved::edit(&self.active_host).local(self.id),
             Action::Routes => routes::open(&self.active_host),
             Action::Temporary(limit) => routes::open_with(&self.active_host, Some(limit)),
@@ -292,6 +294,7 @@ mod tests {
             assert!(named(command).is_none());
             assert!(!Facts(vec!["local", "ready", "restart"]).admits(command));
         }
+        assert!(TOOLS.iter().any(|&(id, _, action)| id == "host-restart" && matches!(action, Action::Restart)));
         for &(id, label, action) in TOOLS {
             assert_eq!(named(id), Some((id, label)));
             assert!(!Facts(vec!["blocked"]).admits(id));
