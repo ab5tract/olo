@@ -55,6 +55,99 @@ fn route_and_forward_fields_are_distinct_and_cancel_with_the_caller() {
 }
 
 #[test]
+fn the_update_panel_names_the_installation_and_protects_active_work() {
+    use crate::server::{Managed, demo};
+    use olo_rex_client::manage::upgrade::Installation;
+    use olo_rex_panels::server_panel::{SERVER_WIDTH, ServerDo, render_server_panel};
+    use std::sync::mpsc;
+
+    let test = "ui::routes::tests::the_update_panel_names_the_installation_and_protects_active_work";
+    if !crate::ui::client_tests::isolated(test, false) {
+        return;
+    }
+    let _lint = lint::Lint::new();
+    words::set("en");
+
+    // Keep the real panel and its keyboard defaults. The buttons can
+    // only send their choice to this test.
+    struct Review(Managed, widgets::ListModel, mpsc::Sender<ServerDo>);
+    impl olo_rex_panels::Holds for Review {}
+    impl View for Review {
+        type Message = ();
+
+        fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+            let sent = self.2.clone();
+            render_server_panel(cx, &self.0, 0., &self.1, &Default::default(), None, None, move |action, _| sent.send(action.clone()).unwrap(), |_, _| {}, |_, _| {}, |_, _| {}, |_, _| {}, |_, _| {})
+        }
+    }
+
+    for stage in ["confirm-update", "confirm-channel", "personal", "checking-update", "working", "failed-update", "pending-update"] {
+        let mut record = demo(if stage == "personal" { "confirm-update" } else { stage }).unwrap();
+        let host = record.server.as_mut().unwrap();
+        if stage == "personal" {
+            host.facts.login.active = false;
+            host.upgrade.method = Some(Installation::User);
+            host.upgrade.path = "~/.local/bin/rex".into();
+        } else if stage.starts_with("confirm-") {
+            host.facts.shared.active = true;
+            host.sessions.push(("rex".into(), 3));
+        }
+        let (send, reply) = mpsc::channel();
+        let options = WindowOptions::new("Rex Server", SERVER_WIDTH, 120.).dialog();
+        let window = olo_kit::open_window(options, move |_| Review(record, widgets::ListModel::new(false), send));
+        lint::settle(&window);
+        let nodes = lint::nodes(&window);
+        let visible = || nodes.iter().filter(|n| !n.offscreen);
+        let text = visible().filter_map(|n| n.name.as_deref()).collect::<Vec<_>>().join(" ");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let shows = |part: &str| assert!(text.contains(part), "{stage} omitted {part} from {text}");
+        let enabled = |title: &str| visible().find(|n| n.role == "Button" && n.name.as_deref() == Some(title)).unwrap_or_else(|| panic!("{stage} omitted {title}")).enabled;
+        match stage {
+            "confirm-update" | "confirm-channel" => {
+                shows("root@build.example");
+                shows("/usr/bin/rex");
+                shows("/var/backups/olo-rex");
+                shows("Open shared sessions: 3.");
+                shows("Each account keeps its running server");
+                if stage == "confirm-channel" {
+                    shows("This is a downgrade.");
+                    shows("APT · stable · 1.0.1 · API 31");
+                    assert!(enabled("Change Channel"));
+                } else {
+                    shows("Save everyone’s work");
+                    shows("APT · snapshot · 1.1.0-snapshot.3930 · API 75");
+                    assert!(enabled("Update"));
+                }
+                assert!(enabled("Cancel"));
+                lint::drawn(&window, |cx| cx.headless_key("enter")).recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(reply.recv_timeout(Duration::from_secs(5)).unwrap(), ServerDo::Back);
+            }
+            "personal" => {
+                shows("alice@build.example");
+                shows("~/.local/bin/rex");
+                shows("~/.local/state/olo/rex-upgrades");
+                assert!(!text.contains("root@") && !text.contains("/var/backups"));
+            }
+            "checking-update" => assert!(enabled("Cancel")),
+            "working" => assert!(!enabled("Cancel")),
+            "failed-update" => {
+                shows("Check the installed and running versions");
+                assert!(enabled("OK"));
+            }
+            "pending-update" => {
+                shows("Installed 1.1.0-snapshot.3930");
+                shows("Running 1.1.0-snapshot.3927");
+                shows("Activation pending.");
+                assert!(!enabled("Update…"));
+            }
+            _ => unreachable!(),
+        }
+        assert!(reply.try_recv().is_err());
+        window.close();
+    }
+}
+
+#[test]
 fn a_route_confirmation_cannot_follow_a_saved_host_to_a_new_connection() {
     let Some(desk) = Desk::open("ui::routes::tests::a_route_confirmation_cannot_follow_a_saved_host_to_a_new_connection") else { return };
     let profile = crate::test_dir::new("rex-preferred-route-");
