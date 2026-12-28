@@ -41906,3 +41906,9 @@ Esse link não está mais visível. Escolha outro.
 
 Visible Links
 Links visíveis
+
+The custom SSH agent didn’t respond. Start it or choose another socket in Preferences.
+O agente SSH personalizado não respondeu. Inicie o agente ou escolha outro socket em Preferências.
+
+The custom SSH agent has no keys. Add a key or unlock the agent.
+O agente SSH personalizado não tem chaves. Adicione uma chave ou desbloqueie o agente.

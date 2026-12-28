@@ -41535,3 +41535,9 @@ That link is no longer visible. Choose another link.
 
 Visible Links
 표시된 링크
+
+The custom SSH agent didn’t respond. Start it or choose another socket in Preferences.
+사용자 지정 SSH 에이전트가 응답하지 않았습니다. 에이전트를 시작하거나 환경설정에서 다른 소켓을 선택하세요.
+
+The custom SSH agent has no keys. Add a key or unlock the agent.
+사용자 지정 SSH 에이전트에 키가 없습니다. 키를 추가하거나 에이전트의 잠금을 해제하세요.

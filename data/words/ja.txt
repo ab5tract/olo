@@ -41535,3 +41535,9 @@ That link is no longer visible. Choose another link.
 
 Visible Links
 表示中のリンク
+
+The custom SSH agent didn’t respond. Start it or choose another socket in Preferences.
+カスタム SSH エージェントから応答がありませんでした。エージェントを起動するか、環境設定で別のソケットを選択してください。
+
+The custom SSH agent has no keys. Add a key or unlock the agent.
+カスタム SSH エージェントに鍵がありません。鍵を追加するか、エージェントのロックを解除してください。

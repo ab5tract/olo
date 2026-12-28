@@ -41535,3 +41535,9 @@ That link is no longer visible. Choose another link.
 
 Visible Links
 可见链接
+
+The custom SSH agent didn’t respond. Start it or choose another socket in Preferences.
+自定义 SSH 代理未响应。请启动代理或在偏好设置中选择其他套接字。
+
+The custom SSH agent has no keys. Add a key or unlock the agent.
+自定义 SSH 代理没有密钥。请添加密钥或解锁代理。

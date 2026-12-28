@@ -41902,3 +41902,9 @@ That link is no longer visible. Choose another link.
 
 Visible Links
 दिख रहे लिंक
+
+The custom SSH agent didn’t respond. Start it or choose another socket in Preferences.
+कस्टम SSH एजेंट ने जवाब नहीं दिया। इसे शुरू करें या वरीयताओं में कोई दूसरा सॉकेट चुनें।
+
+The custom SSH agent has no keys. Add a key or unlock the agent.
+कस्टम SSH एजेंट के पास कोई कुंजी नहीं है। कोई कुंजी जोड़ें या एजेंट का लॉक खोलें।

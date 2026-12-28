@@ -42636,3 +42636,9 @@ That link is no longer visible. Choose another link.
 
 Visible Links
 Видимые ссылки
+
+The custom SSH agent didn’t respond. Start it or choose another socket in Preferences.
+Выбранный SSH-агент не ответил. Запустите его или выберите другой сокет в настройках.
+
+The custom SSH agent has no keys. Add a key or unlock the agent.
+У выбранного SSH-агента нет ключей. Добавьте ключ или разблокируйте агент.

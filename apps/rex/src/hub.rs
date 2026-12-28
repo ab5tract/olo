@@ -11806,13 +11806,24 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             // passed before a terminal's first screen came, one after
             // another, and over SSH more.)
             let terminals_known = terminals_of(&self.state.lock().unwrap_or_else(|e| e.into_inner()).blocks, &host_key).max(panes_at_loss);
+            let mut agent_issue = None;
             let connected = async {
                 // The host is reached first (over SSH: signed in to):
                 // from here its streams are opened side by side. (Not
                 // before: a host that can't be reached, or whose key
                 // the person doesn't trust, would be tried, and asked
                 // about, once for each.)
-                endpoint.reach().await?;
+                if let RexEndpoint::Ssh { target, pool, askpass } = &endpoint
+                    && target.agent_socket.is_some()
+                    && crate::alternate::profile().is_some()
+                {
+                    if let Err((error, issue)) = pool.reach_with_agent_issue(target, askpass.clone()).await {
+                        agent_issue = issue;
+                        return Err(error);
+                    }
+                } else {
+                    endpoint.reach().await?;
+                }
                 let verified_ssh = match &endpoint {
                     RexEndpoint::Ssh { target, pool, .. } => pool.verified(target),
                     _ => None,
@@ -12374,7 +12385,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     attempt += 1;
                     let interrupted = screen.is_some() && screen != crate::ui::sign_in::screen() && matches!(&e, olo_rex_client::RexError::Ssh(why) if why == "SSH authentication cancelled");
                     let manual = crate::alternate::profile().is_some() && !interrupted && routes::needs_attention(&e);
-                    let err_msg = if manual { routes::login_error(&endpoint, &e).await } else { e.to_string() };
+                    let err_msg = if manual { routes::login_error(&endpoint, &e, agent_issue).await } else { e.to_string() };
                     let reconnect_seq = {
                         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(h) = st.hosts.get_mut(&host_key).filter(|h| h.host_instance_id == host_inst_id && h.retry.as_ref().is_some_and(|r| Arc::ptr_eq(r, &retry))) {

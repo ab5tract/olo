@@ -2,7 +2,7 @@
 //! separate host-key check and login. Its only channel leads to the next
 //! named SSH endpoint. The destination alone gets the Rex agent grant.
 
-use super::{AgentCell, KeyCell, PeerCell, PinnedEndpoint, PooledHandle, ResolvedSshConfig, RexError, SshAskpass, SshTarget, authenticate_one, resolve_ssh_config};
+use super::{KeyCell, PeerCell, PinnedEndpoint, PooledHandle, ResolvedSshConfig, RexError, SshAskpass, SshTarget, authenticate_one, resolve_ssh_config};
 use std::{collections::HashSet, sync::Arc};
 
 const MAX_JUMPS: usize = 8;
@@ -43,7 +43,7 @@ pub(super) async fn open(target: &SshTarget, destination: &ResolvedSshConfig, as
     let mut via = None;
     for (hop, resolved) in chain(target, destination)? {
         let pinned = PinnedEndpoint { resolved, peer_addr: None, verified_key: None, generation, via };
-        let handle = authenticate_one(&hop, askpass.clone(), AgentCell::default(), pinned, PeerCell::default(), KeyCell::default(), false).await?;
+        let handle = authenticate_one(&hop, askpass.clone(), Default::default(), pinned, PeerCell::default(), KeyCell::default(), false).await?;
         via = Some(Arc::new(handle));
     }
     Ok(via)

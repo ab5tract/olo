@@ -13844,3 +13844,5 @@ Select files without folders.
 Show fewer links in the pane and try again.
 That link is no longer visible. Choose another link.
 Visible Links
+The custom SSH agent didn’t respond. Start it or choose another socket in Preferences.
+The custom SSH agent has no keys. Add a key or unlock the agent.

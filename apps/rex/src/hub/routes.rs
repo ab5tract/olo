@@ -2,7 +2,7 @@
 //! locally selected address can change how we reach a saved host.
 
 use super::{HostConnState, HubNotice, HubState, RexEndpoint, RexHub, RexHubInner};
-use olo_rex_client::{RexError, ServerStatus, transport::RelayRoute};
+use olo_rex_client::{RexError, ServerStatus, ssh::AgentIssue, transport::RelayRoute};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -270,16 +270,20 @@ impl RexHubInner {
 
 // Check the path used by this attempt only after SSH has tried its
 // other sign-in methods. Never reconnect to the agent for a diagnostic.
-pub(super) async fn login_error(endpoint: &RexEndpoint, error: &RexError) -> String {
+pub(super) async fn login_error(endpoint: &RexEndpoint, error: &RexError, agent: Option<AgentIssue>) -> String {
     use std::os::unix::fs::FileTypeExt;
 
     let message = error.to_string();
     let (RexEndpoint::Ssh { target, .. }, RexError::SshRefused(_)) = (endpoint, error) else { return message };
     let Some(path) = &target.agent_socket else { return message };
-    let note = match tokio::time::timeout(std::time::Duration::from_secs(1), tokio::fs::metadata(path)).await {
-        Ok(Ok(meta)) if meta.file_type().is_socket() => return message,
-        Ok(Ok(_)) => olo_kit::words::tr("The custom SSH agent path doesn’t point to a socket."),
-        _ => olo_kit::words::tr("The custom SSH agent socket is unavailable. Check the path in Preferences."),
+    let note = match agent {
+        Some(AgentIssue::Empty) => olo_kit::words::tr("The custom SSH agent has no keys. Add a key or unlock the agent."),
+        None => return message,
+        Some(AgentIssue::Unavailable) => match tokio::time::timeout(std::time::Duration::from_secs(1), tokio::fs::metadata(path)).await {
+            Ok(Ok(meta)) if meta.file_type().is_socket() => olo_kit::words::tr("The custom SSH agent didn’t respond. Start it or choose another socket in Preferences."),
+            Ok(Ok(_)) => olo_kit::words::tr("The custom SSH agent path doesn’t point to a socket."),
+            _ => olo_kit::words::tr("The custom SSH agent socket is unavailable. Check the path in Preferences."),
+        },
     };
     format!("{message}. {note}")
 }
@@ -304,19 +308,24 @@ mod tests {
         let mut endpoint = RexEndpoint::parse_login("ssh://alice@example.test", Default::default(), None).unwrap();
         let denied = RexError::SshRefused("alice@example.test:22".into());
         let base = denied.to_string();
-        assert_eq!(login_error(&endpoint, &denied).await, base);
+        assert_eq!(login_error(&endpoint, &denied, Some(AgentIssue::Empty)).await, base);
         let RexEndpoint::Ssh { target, .. } = &mut endpoint else { unreachable!() };
         target.agent_socket = Some(path.clone());
         let cancelled = RexError::Ssh("SSH authentication cancelled".into());
-        assert_eq!(login_error(&endpoint, &cancelled).await, cancelled.to_string());
+        assert_eq!(login_error(&endpoint, &cancelled, Some(AgentIssue::Unavailable)).await, cancelled.to_string());
         let unavailable = olo_kit::words::tr("The custom SSH agent socket is unavailable. Check the path in Preferences.");
-        assert_eq!(login_error(&endpoint, &denied).await, format!("{base}. {unavailable}"));
+        assert_eq!(login_error(&endpoint, &denied, Some(AgentIssue::Unavailable)).await, format!("{base}. {unavailable}"));
         std::fs::write(&path, []).unwrap();
+        assert_eq!(login_error(&endpoint, &denied, None).await, base);
         let wrong = olo_kit::words::tr("The custom SSH agent path doesn’t point to a socket.");
-        assert_eq!(login_error(&endpoint, &denied).await, format!("{base}. {wrong}"));
+        assert_eq!(login_error(&endpoint, &denied, Some(AgentIssue::Unavailable)).await, format!("{base}. {wrong}"));
         std::fs::remove_file(&path).unwrap();
         let _socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        assert_eq!(login_error(&endpoint, &denied).await, base);
+        assert_eq!(login_error(&endpoint, &denied, None).await, base);
+        let empty = olo_kit::words::tr("The custom SSH agent has no keys. Add a key or unlock the agent.");
+        let stopped = olo_kit::words::tr("The custom SSH agent didn’t respond. Start it or choose another socket in Preferences.");
+        assert_eq!(login_error(&endpoint, &denied, Some(AgentIssue::Empty)).await, format!("{base}. {empty}"));
+        assert_eq!(login_error(&endpoint, &denied, Some(AgentIssue::Unavailable)).await, format!("{base}. {stopped}"));
     }
 
     #[test]

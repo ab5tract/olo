@@ -41901,3 +41901,9 @@ Deze koppeling is niet meer zichtbaar. Kies een andere.
 
 Visible Links
 Zichtbare koppelingen
+
+The custom SSH agent didn’t respond. Start it or choose another socket in Preferences.
+De aangepaste SSH-agent heeft niet gereageerd. Start de agent of kies een andere socket in Voorkeuren.
+
+The custom SSH agent has no keys. Add a key or unlock the agent.
+De aangepaste SSH-agent heeft geen sleutels. Voeg een sleutel toe of ontgrendel de agent.
