@@ -744,7 +744,7 @@ pub struct Activity {
     /// menu, the buttons under it and the Process menu act on.
     pub selected: Vec<Id>,
     pub collapsed: HashSet<Id>,
-    pub rows_cache: Option<(u64, processes::RowsKey, Rc<processes::Rows>)>,
+    pub rows_cache: processes::RowsCache,
     /// Where each tree row's triangle was drawn, for a press on it (kept
     /// from frame to frame: a row drawn as it was isn't drawn again to
     /// say).
@@ -808,7 +808,6 @@ impl Activity {
         cx.subscribe(&search, |a: &mut Activity, e: &SearchEvent, cx| {
             if let SearchEvent::Changed = e {
                 a.settings.search = a.search.read(cx).text(cx).to_owned();
-                a.rows_cache = None;
                 a.store();
                 cx.invalidate();
             }
@@ -841,7 +840,7 @@ impl Activity {
             list: ListModel::new(true),
             selected: Vec::new(),
             collapsed: HashSet::new(),
-            rows_cache: None,
+            rows_cache: Default::default(),
             triangles: Default::default(),
             facets: None,
             reveal_selected: false,
@@ -1302,7 +1301,6 @@ impl Activity {
             }
             "tree" => {
                 self.settings.tree = !self.settings.tree;
-                self.rows_cache = None;
                 self.store();
             }
             "smooth" => {

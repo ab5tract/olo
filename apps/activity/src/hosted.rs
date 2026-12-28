@@ -473,6 +473,203 @@ mod tests {
         assert!(nodes.iter().any(|n| n.role == "Row" && n.name.as_deref().is_some_and(|name| name.contains("Map Studio"))));
     }
 
+    fn on_processes<T: Send + 'static>(window: &WindowHandle<Parent>, f: impl FnOnce(&mut Activity, &mut Cx<Activity>) -> T + Send + 'static) -> T {
+        lint::drawn(window, move |cx| cx.update_main_view(|parent: &mut Parent, cx| parent.0.update(cx, f)).unwrap())
+    }
+
+    fn press(window: &WindowHandle<Parent>, key: &'static str) {
+        lint::drawn(window, move |cx| cx.headless_key(key)).recv_timeout(lint::HANG_GUARD).unwrap();
+    }
+
+    fn selected_rows(window: &WindowHandle<Parent>) -> Vec<String> {
+        lint::drawn(window, |cx| {
+            agent::tree(cx).nodes.into_iter().filter(|n| n.role == "Row" && n.selected == Some(true)).filter_map(|n| n.name).map(|row| row.split("  ").next().unwrap().to_owned()).collect()
+        })
+    }
+
+    fn process_list() -> WindowHandle<Parent> {
+        let window = olo_kit::open_window(WindowOptions::new("Activity (otalk)", 900., 620.), |cx| {
+            Parent(cx.new_view(|cx| {
+                let mut app = Activity::example(cx);
+                app.processes.truncate(3);
+                app.configure("Processes", &[], cx);
+                app
+            }))
+        });
+        on_processes(&window, |app, cx| app.list.focus(cx));
+        window
+    }
+
+    fn process_range() -> WindowHandle<Parent> {
+        let window = process_list();
+        press(&window, "home");
+        press(&window, "shift-down");
+        assert_eq!(selected_rows(&window), ["Map Studio", "Sound Desk"]);
+        window
+    }
+
+    fn sound_desk_sample(window: &WindowHandle<Parent>, cpu: f64) {
+        on_processes(window, move |app, cx| {
+            let mut rows = app.processes.clone();
+            rows[1].cpu = cpu;
+            let sample = sample::Sample { processes: Some(rows), system: app.system.clone(), ..Default::default() };
+            app.message(Msg::Sample(Box::new(sample), false), cx);
+        });
+    }
+
+    #[test]
+    fn process_range_select_all_follows_the_first_process() {
+        let _lint = Lint::new();
+        let window = process_list();
+        press(&window, "ctrl-a");
+        assert_eq!(selected_rows(&window), ["Map Studio", "Sound Desk", "Atlas"]);
+        let ends = on_processes(&window, |app, _| {
+            let state = app.list.state();
+            (state.cursor(), state.anchor)
+        });
+        sound_desk_sample(&window, 75.);
+        press(&window, "shift-end");
+        let selected = selected_rows(&window);
+        window.close();
+        assert_eq!(ends, (Some(0), Some(0)));
+        assert_eq!(selected, ["Map Studio", "Atlas"]);
+    }
+
+    #[test]
+    fn process_range_a_click_below_the_last_row_forgets_the_shift_anchor() {
+        let _lint = Lint::new();
+        let window = process_list();
+        press(&window, "home");
+        press(&window, "down");
+        assert_eq!(selected_rows(&window), ["Sound Desk"]);
+        let at = on_processes(&window, |app, _| {
+            let blank = app.list.row_bounds(4).center();
+            assert!(app.list.rows_bounds().contains(&blank));
+            blank
+        });
+        for down in [true, false] {
+            lint::drawn(&window, move |cx| cx.headless_button(at, olo_kit::MouseButton::Left, down)).recv_timeout(lint::HANG_GUARD).unwrap();
+        }
+        assert!(selected_rows(&window).is_empty());
+        press(&window, "shift-end");
+        let selected = selected_rows(&window);
+        window.close();
+        assert_eq!(selected, ["Atlas"]);
+    }
+
+    #[test]
+    fn process_range_flat_rows_ignore_the_old_tree_controls() {
+        let _lint = Lint::new();
+        let window = process_list();
+        let at = on_processes(&window, |app, _| {
+            assert!(!app.settings.tree);
+            let row = app.list.row_bounds(1);
+            // A previous tree frame painted its triangle at this point.
+            app.triangles.borrow_mut().insert(1, row);
+            row.center()
+        });
+        for down in [true, false] {
+            lint::drawn(&window, move |cx| cx.headless_button(at, olo_kit::MouseButton::Left, down)).recv_timeout(lint::HANG_GUARD).unwrap();
+        }
+        let selected = selected_rows(&window);
+        let folded = on_processes(&window, |app, _| !app.collapsed.is_empty());
+        window.close();
+        assert_eq!(selected, ["Sound Desk"]);
+        assert!(!folded);
+    }
+
+    #[test]
+    fn process_range_release_does_not_pick_a_replacement() {
+        let _lint = Lint::new();
+        let window = process_range();
+        let click = |cpu| {
+            let at = on_processes(&window, |app, _| app.list.row_bounds(0).center());
+            let button = |down| lint::drawn(&window, move |cx| cx.headless_button(at, olo_kit::MouseButton::Left, down)).recv_timeout(lint::HANG_GUARD).unwrap();
+            button(true);
+            sound_desk_sample(&window, cpu);
+            button(false);
+            selected_rows(&window)
+        };
+        // The first reading leaves Map Studio first. The second moves it under Sound Desk.
+        assert_eq!(click(40.), ["Map Studio"]);
+        let selected = click(75.);
+        let chosen = on_processes(&window, |app, _| app.chosen() == [app.processes[0].id()]);
+        window.close();
+        assert_eq!(selected, ["Map Studio"]);
+        assert!(chosen);
+    }
+
+    #[test]
+    fn process_range_follows_a_new_sample() {
+        let _lint = Lint::new();
+        let window = process_range();
+        sound_desk_sample(&window, 75.);
+        let ends = on_processes(&window, |app, _| {
+            let state = app.list.state();
+            (state.cursor(), state.anchor)
+        });
+        press(&window, "shift-end");
+        let selected = selected_rows(&window);
+        window.close();
+        assert_eq!(ends, (Some(0), Some(1)));
+        assert_eq!(selected, ["Map Studio", "Atlas"]);
+    }
+
+    #[test]
+    fn process_range_follows_a_header_sort() {
+        let _lint = Lint::new();
+        let window = process_range();
+        assert!(on_processes(&window, |app, cx| app.list.focus_header(cx)));
+        press(&window, "space");
+        press(&window, "down");
+        press(&window, "shift-home");
+        let selected = selected_rows(&window);
+        window.close();
+        assert_eq!(selected, ["Atlas", "Sound Desk", "Map Studio"]);
+    }
+
+    #[test]
+    fn process_range_keeps_the_cursor_on_an_unselected_process() {
+        let _lint = Lint::new();
+        let window = process_range();
+        on_processes(&window, |app, cx| {
+            // Move the cursor to Atlas without changing the selection.
+            app.list.state_mut().move_cursor(2);
+            cx.invalidate();
+        });
+        let cursor = || on_processes(&window, |app, _| app.list.state().cursor());
+        let redrawn = cursor();
+        assert!(on_processes(&window, |app, cx| app.list.focus_header(cx)));
+        press(&window, "space");
+        press(&window, "down");
+        let sorted = cursor();
+        let selected = selected_rows(&window);
+        window.close();
+        assert_eq!(redrawn, Some(2));
+        assert_eq!(sorted, Some(0));
+        assert_eq!(selected, ["Sound Desk", "Map Studio"]);
+    }
+
+    #[test]
+    fn process_range_drops_filtered_rows_before_the_buttons_are_drawn() {
+        let _lint = Lint::new();
+        let window = process_range();
+        let (tx, rx) = mpsc::channel();
+        on_processes(&window, move |app, cx| {
+            app.search.update(cx, |field, cx| field.choose("pid:103", cx));
+            cx.after_flush(move |cx| {
+                let tree = agent::tree(cx);
+                let inspect = tree.nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(olo_kit::words::tr("Inspect")));
+                tx.send(inspect.map(|n| n.enabled)).unwrap();
+            });
+        });
+        let enabled = rx.recv_timeout(lint::HANG_GUARD).unwrap();
+        let selected = selected_rows(&window);
+        window.close();
+        assert!(selected.is_empty());
+        assert_eq!(enabled, Some(false));
+    }
+
     #[test]
     fn inspector_commands_follow_the_current_menu() {
         let menus = [Menu::new("File").item("Close", "close").item("Inspect", "inspect-process").enabled(false)];

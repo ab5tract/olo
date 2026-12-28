@@ -409,6 +409,16 @@ fn overview(app: &Activity, me: &Me, area: f32, cx: &Cx<Activity>) -> Vec<Elemen
         cards.push(Section::Sensors);
     }
     let widths = columns(area, cards.len(), 250.0, 3);
+    // A short tile fits a sparkline below the CPU caption. Give the plot
+    // the space saved when the section chooser or example label is absent.
+    let viewport = cx.viewport_size();
+    let mut graph_limit = MINI_GRAPH + (f32::from(viewport.height) - crate::MIN_HEIGHT).max(0.0);
+    if crate::section_layout(f32::from(viewport.width)).0 {
+        graph_limit += m::CONTROL_HEIGHT + m::SPACING;
+    }
+    if !app.example_data() {
+        graph_limit += m::LABEL_ROW;
+    }
     let mut out = Vec::new();
     for (k, s) in cards.iter().enumerate() {
         let card_inner = widths[k % widths.len()] - 2.0 * m::CARD_INSET;
@@ -473,8 +483,8 @@ fn overview(app: &Activity, me: &Me, area: f32, cx: &Cx<Activity>) -> Vec<Elemen
             items.extend(legend_items(app, &p, &["battery-power"], &[tr_keyed("Electrical Power", "Power")]));
         }
         let lh = legend_height(card_inner, &items);
-        let head = dashboard::Card::height(0.0, !caption.is_empty());
-        let graph_h = (OVERVIEW_CARD - head - lh - m::TIGHT).max(20.0);
+        let fixed = Card::height(lh + m::TIGHT, !caption.is_empty());
+        let graph_h = (OVERVIEW_CARD - fixed).clamp(20.0, graph_limit);
         let go = *me;
         let section = *s;
         let mut card =
@@ -492,7 +502,7 @@ fn overview(app: &Activity, me: &Me, area: f32, cx: &Cx<Activity>) -> Vec<Elemen
             card = card.child(graph(app, None, &keys, None, graph_h, cx));
         }
         card = card.child(div().h(px(m::TIGHT))).child(legend_row(items, lh));
-        out.push(div().min_h(px(OVERVIEW_CARD)).flex().flex_col().child(card).into_any_element());
+        out.push(div().min_h(px(fixed + graph_h)).flex().flex_col().flex_grow().child(card).into_any_element());
     }
     vec![flow(out, area, 250.0, 3), busiest(app, me, area - 2.0 * m::CARD_INSET)]
 }
@@ -2753,6 +2763,23 @@ mod tests {
                 for &(key, _) in &crate::sample::TUNABLES[..rows] {
                     assert!(nodes.iter().any(|n| n.role == "Row" && n.name.as_deref().is_some_and(|text| text.contains(key))), "{width} pt, {key}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn overview_keeps_the_first_graph_visible_in_a_short_tile() {
+        let mut lint = Lint::new();
+        for (width, height) in [(crate::MIN_WIDTH, crate::MIN_HEIGHT), (408.0, crate::MIN_HEIGHT), (360.0, 560.0)] {
+            let nodes = lint.tree_after(&WindowOptions::new("Activity", width, height), |cx| Page(cx.new_view(Activity::example)), |_, _| {});
+            let graph = nodes.iter().find(|n| n.role == "Figure" && n.name.as_deref() == Some("Graph") && !n.offscreen).unwrap();
+            assert!(graph.clickable && graph.height >= MINI_GRAPH);
+            // Page leaves out the menu bar that OTalk puts above Activity.
+            assert!(graph.y + graph.height + m::TIGHT + m::MENU_BAR_HEIGHT <= height - m::WINDOW_INSET, "{width} by {height}");
+            if height > crate::MIN_HEIGHT {
+                let cpu = nodes.iter().find(|n| n.role == "Button" && n.name.as_deref() == Some(tr("CPU"))).unwrap();
+                assert_eq!(cpu.height, OVERVIEW_CARD);
+                assert!(graph.height > MINI_GRAPH);
             }
         }
     }
