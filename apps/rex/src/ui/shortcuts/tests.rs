@@ -225,6 +225,89 @@ fn hosted_command_shift_searches_backwards_then_enters_copy_mode() {
 }
 
 #[test]
+fn an_unbound_browser_key_reaches_its_provider_once_with_text_and_release() {
+    let Some(desk) = crate::ui::client_tests::Desk::open("ui::shortcuts::tests::an_unbound_browser_key_reaches_its_provider_once_with_text_and_release") else { return };
+    let profile = crate::test_dir::new("rex-provider-key-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let (control, mut requests) = desk.hub.rt.block_on(desk.hub.test_requests_at(Some(75)));
+    let key = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "b".into() };
+    let session = serde_json::from_value(json!({
+        "session_id":"s", "revision":1, "active_window_id":"w",
+        "windows":[{"window_id":"w","focused_block_id":"b","layers":[{
+            "kind":"tiled","layer_id":"tile","blocks":[{
+                "block_id":"b","owner":control.client_id(),"ui":["terminal"],
+                "creator_name":"com.superlogical.fs","flavor":"com.superlogical.fs.browser"
+            }]
+        }]}]
+    }))
+    .unwrap();
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let mut block = crate::hub::BlockRuntime::new(40, 12, &TerminalTheme::default());
+        block.creator_name = "com.superlogical.fs".into();
+        block.data_connected = true;
+        block.input_ready = true;
+        state.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
+        let host = state.hosts.get_mut("local").unwrap();
+        host.session_summaries.push(olo_rex_client::SessionSummary { session_id: "s".into(), label: "Browser".into() });
+        host.sessions.insert("s".into(), session);
+    }
+    drawn(&desk.window, |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession("local".into(), "s".into()), cx)).unwrap();
+    });
+    desk.hub.test_action_queue(&control);
+    app().keymap.rebuild(&[], &[], &[]);
+    drawn(&desk.window, move |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| {
+            assert_eq!(v.focused_block_key().as_ref(), Some(&key));
+            let mut pressed = KeyDownEvent { keystroke: olo_kit::Keystroke::parse("j->j").unwrap(), is_held: false };
+            v.handle_terminal_key(&pressed, cx);
+            pressed.is_held = true;
+            v.handle_terminal_key(&pressed, cx);
+            v.release_configured_key(&olo_kit::KeyUpEvent { keystroke: pressed.keystroke }, cx);
+            v.insert_text("山川", cx);
+        })
+        .unwrap();
+    });
+    let source = Source::capture(&desk.hub.state.lock().unwrap(), "local").unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    assert!(desk.hub.queue_client_action(&source, async move {
+        let _ = tx.send(());
+    }));
+    desk.hub.rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            for (phase, text) in [("press", "j"), ("repeat", "j"), ("release", ""), ("paste", "山川")] {
+                let (request, reply) = loop {
+                    let (request, reply) = requests.recv().await.unwrap();
+                    if request["method"] != "com.superlogical.terminal.resize" {
+                        break (request, reply);
+                    }
+                    let _ = reply.send(json!({}));
+                };
+                assert_eq!(request["method"], "block.event");
+                let payload = &request["payload"];
+                assert_eq!(payload["session_id"], "s");
+                assert_eq!(payload["block_id"], "b");
+                let event = &payload["event"];
+                assert_eq!(event["payload"]["text"], text);
+                if phase == "paste" {
+                    assert_eq!(event["type"], "paste");
+                } else {
+                    assert_eq!(event["type"], "key");
+                    assert_eq!(event["payload"]["action"], phase);
+                    assert_eq!(event["payload"]["key"], "key_j");
+                    assert_eq!(event["payload"]["unshifted_codepoint"], 106);
+                }
+                reply.send(json!({})).unwrap();
+            }
+            rx.await.unwrap();
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
 fn a_forwarded_key_releases_once_on_focus_loss_before_key_up() {
     let Some(desk) = crate::ui::client_tests::Desk::open("ui::shortcuts::tests::a_forwarded_key_releases_once_on_focus_loss_before_key_up") else { return };
     let profile = crate::test_dir::new("rex-key-release-");

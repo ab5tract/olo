@@ -35,13 +35,64 @@ fn control_assignment(key: &olo_kit::Keystroke) -> Option<&'static str> {
     })
 }
 
+// A file browser or viewer uses a terminal grid for display. Its keys
+// belong to that block's UI. Only the terminal creator accepts VT bytes.
+pub(super) fn provider_owner(block: &crate::hub::BlockRuntime) -> Option<u64> {
+    (!block.creator_name.is_empty() && block.creator_name != "com.superlogical.terminal" && block.creator_name != onboarding::CREATOR && crate::alternate::profile().is_some())
+        .then_some(block.frame.owner)
+}
+
+fn provider_event(source: &Source, key: &BlockKey, owner: u64, event: olo_rex_client::BlockEvent) -> bool {
+    if !source.control.supports("block.event") {
+        return false;
+    }
+    let hub = the_hub();
+    let weak = Arc::downgrade(hub);
+    let target = key.clone();
+    let queued = source.clone();
+    hub.queue_otalk(key, &source.control, async move {
+        let Some(hub) = weak.upgrade() else { return };
+        {
+            let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !queued.current(&state) {
+                return;
+            }
+            let Some((_, _, info)) = state.hosts[&target.host_key].sessions.get(&target.session_id).and_then(|view| view.find_block(&target.block_id)) else { return };
+            let Some(block) = state.blocks.get(&target) else { return };
+            let block = block.lock().unwrap_or_else(|e| e.into_inner());
+            if block.frame.owner != owner
+                || !block.data_connected
+                || !block.input_ready
+                || !block.is_terminal
+                || block.creator_name != info.creator_name
+                || info.availability.as_ref().is_some_and(|a| !a.is_ready())
+            {
+                return;
+            }
+        }
+        let _ = queued.control.block_event(&target.session_id, &target.block_id, event).await;
+    })
+}
+
+pub(super) fn provider_text(block: &BlockKey, owner: u64, text: &str) {
+    let source = Source::capture(&the_hub().state.lock().unwrap_or_else(|e| e.into_inner()), &block.host_key);
+    if let Some(source) = source {
+        provider_event(&source, block, owner, olo_rex_client::BlockEvent::Paste { text: text.into() });
+    }
+}
+
+enum KeyRoute {
+    Configured(Vec<String>),
+    Provider(u64),
+}
+
 struct Forwarded {
     key: String,
     physical: Option<u32>,
     source: Source,
     block: BlockKey,
     release: olo_rex_client::KeyEvent,
-    prefix: Vec<String>,
+    route: KeyRoute,
 }
 
 impl Forwarded {
@@ -50,9 +101,12 @@ impl Forwarded {
     }
 
     fn send(&self, event: olo_rex_client::KeyEvent) -> bool {
+        let prefix = match &self.route {
+            KeyRoute::Provider(owner) => return provider_event(&self.source, &self.block, *owner, olo_rex_client::BlockEvent::Key(event)),
+            KeyRoute::Configured(prefix) => prefix.clone(),
+        };
         let key = self.block.clone();
         let ctrl = self.source.control.clone();
-        let prefix = self.prefix.clone();
         the_hub().queue_client_action(&self.source, async move {
             // handled:false can mean Rex already delivered the key.
             let _ = ctrl.client_key(&key.session_id, Some(&key.block_id), &event, Some(&prefix)).await;
@@ -144,7 +198,7 @@ impl RexWindow {
                 KeyTarget::Server | KeyTarget::Block => self.server_action(action, args, target == KeyTarget::Block, "key").local(self.id),
                 KeyTarget::Forward => {
                     if let Some(block) = block {
-                        self.forward_key(event, cmd, physical, block, prefix, cx);
+                        self.forward_key(event, cmd, physical, block, KeyRoute::Configured(prefix), cx);
                     }
                 }
             },
@@ -156,7 +210,11 @@ impl RexWindow {
         true
     }
 
-    fn forward_key(&self, event: &KeyDownEvent, cmd: bool, physical: Option<u32>, block: BlockKey, prefix: Vec<String>, cx: &mut olo_kit::Cx<Self>) {
+    pub(super) fn provider_key(&self, event: &KeyDownEvent, cmd: bool, block: BlockKey, owner: u64, cx: &mut olo_kit::Cx<Self>) {
+        self.forward_key(event, cmd, cx.physical_keycode(), block, KeyRoute::Provider(owner), cx);
+    }
+
+    fn forward_key(&self, event: &KeyDownEvent, cmd: bool, physical: Option<u32>, block: BlockKey, route: KeyRoute, cx: &mut olo_kit::Cx<Self>) {
         let held = &mut cx.window_state::<Held>().0;
         let key = &event.keystroke;
         let press = keymap::to_forwarded_key(event, cmd, physical);
@@ -168,7 +226,7 @@ impl RexWindow {
         }
         let source = Source::capture(&the_hub().state.lock().unwrap_or_else(|e| e.into_inner()), &block.host_key);
         let Some(source) = source else { return };
-        let forward = Forwarded { key: key.key.clone(), physical, source, block, release: keymap::released_key(key, cmd, physical), prefix };
+        let forward = Forwarded { key: key.key.clone(), physical, source, block, release: keymap::released_key(key, cmd, physical), route };
         if forward.send(press) {
             held.push(forward);
         }

@@ -4684,6 +4684,7 @@ impl RexWindow {
         self.pending_restored_screen = None;
 
         let mut setup_controls = false;
+        let mut provider = None;
         // Copy mode owns the keyboard before shortcuts or terminal input.
         if let Some(bk) = self.focused_block_key() {
             let hub = the_hub().clone();
@@ -4692,6 +4693,7 @@ impl RexWindow {
                 let cm_action = {
                     let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
                     setup_controls = g.creator_name == onboarding::CREATOR && crate::alternate::profile().is_some();
+                    provider = shortcuts::provider_owner(&g).map(|owner| (bk.clone(), owner));
                     // A literal find character or search query belongs to
                     // the copy cursor even when a shortcut uses that key.
                     if crate::alternate::profile().is_some() && g.copy_mode.as_ref().is_some_and(|cm| cm.pending.is_none() && cm.search_prompt.is_none()) {
@@ -4872,6 +4874,11 @@ impl RexWindow {
         }
 
         if setup_controls || e.keystroke.composing {
+            return;
+        }
+        if let Some((block, owner)) = provider {
+            self.provider_key(e, cmd, block, owner, cx);
+            cx.stop_propagation();
             return;
         }
         let terminal = keymap::terminal_key(e, cx);
@@ -8172,6 +8179,7 @@ impl TextInput for RexWindow {
             // Only a single character can act as a Copy Mode key. An input
             // method can commit a whole word such as “enter” as search text.
             let hub = the_hub().clone();
+            let mut provider = None;
             let handled_cm = {
                 if let Some(br) = hub.state.lock().unwrap_or_else(|e| e.into_inner()).blocks.get(&bk).cloned() {
                     let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
@@ -8180,6 +8188,7 @@ impl TextInput for RexWindow {
                     if g.creator_name == onboarding::CREATOR && crate::alternate::profile().is_some() {
                         return;
                     }
+                    provider = shortcuts::provider_owner(&g);
                     if let Some(mut cm) = g.copy_mode.take() {
                         let key = if text.chars().nth(1).is_none() { text } else { "" };
                         let res = if crate::alternate::profile().is_some()
@@ -8213,6 +8222,10 @@ impl TextInput for RexWindow {
                     copy.send(self.id, |_| {});
                 }
                 self.redraw_panes(cx);
+                return;
+            }
+            if let Some(owner) = provider {
+                shortcuts::provider_text(&bk, owner, text);
                 return;
             }
             let targets = self.input_target_blocks(&bk);
