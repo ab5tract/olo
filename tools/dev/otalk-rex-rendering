@@ -218,7 +218,7 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
     # These are shipped faces. The symbols are present in both Math and
     # Symbols 2, but absent from Noto Sans Mono.
     glyph_sample = (r"printf '\033[2J\033[Hofficeffl\n↯⇫⇮⇳⎔␢␣✹\033[9G👩‍💻Z\033[13G👩‍💻Z\nglyphZqy\n"
-                    r"\033[3mglyphZqy\033[0m\nweights\n'")
+                    r"\033[3mglyphZqy\033[0m\nofficeffl界\nweights\n'")
     write(glyph_sample + "\r")
     wait_for("the type samples", lambda: lines()[-2:] == ["weights", prompt])
     geometry = wait_for("the reopened grid", bounds)
@@ -277,6 +277,16 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
 
     set_value(FONT + "ligatures", True)
     shaped = altered("ligatures in office", regular)
+    # The second copy has a wide letter immediately after the two ligatures.
+    mixed = sample_row(4)
+    cw = geometry["cw"]
+    prefix = (0, 0, 6 * cw, mixed.height)
+    suffix = (9 * cw, 0, 11 * cw, mixed.height)
+    shift = changed(shaped.crop(prefix), mixed.crop(prefix))
+    added = changed(shaped.crop(suffix), mixed.crop(suffix))
+    record("ligature_before_wide", shifted=shift, added=added)
+    check(added > 8, "The ideograph after officeffl disappeared.")
+    check(shift == 0, "A wide letter moved the preceding ffi ligature.")
     # Start at the second f of office. The ligature spans three cells,
     # but the selection begins inside it and ends after the i.
     w = session.front(title)
@@ -297,7 +307,7 @@ def exercise_rendering(session, title, target, intent, *, check, wait_for, save_
     # advances Bash's read builtin once. The timeout also releases the shell
     # if the fixture stops before the last position.
     set_value(CURSOR + "style", "bar")
-    write(glyph_sample + r"""; for c in 2 3 4 5; do printf '\033[1;%sH' "$c"; IFS= read -r -t 15 || break; done; printf '\033[6;1H\033[J'""" + "\r")
+    write(glyph_sample + r"""; for c in 2 3 4 5; do printf '\033[1;%sH' "$c"; IFS= read -r -t 15 || break; done; printf '\033[7;1H\033[J'""" + "\r")
 
     def bar_at(column):
         pixels = sample_row()

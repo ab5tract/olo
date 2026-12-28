@@ -78,6 +78,7 @@ Use --client-case browser-keys with a private preview or snapshot executable to
 check j in a file browser before, during and after a shortcut override.
 Use --client-case tab-edges for full-screen menus, sidebar changes and minimized panes.
 Use --client-case split-input for split controls, cell hits and inactive window outlines.
+Use --client-case terminal-coding for a text review, selection and a wrapped prompt across width changes.
 Use --client-case terminal-input for Alt, AltGr, composition and pinch gestures.
 Use --client-case terminal-resize for delayed program redraws during a divider drag.
 Use --client-case terminal-marks for stacked accents, an ideographic space and selection at the last row.
@@ -4976,7 +4977,7 @@ def workspace(args):
                                save_report=save_report, view=view, rpc=rpc, close_tab=close_tab)
             check(not session.failures, f"Review the workspace layouts in {session.failures}.")
             return
-        if args.client_case in (["split-input"], ["split-motion"], ["terminal-input"], ["terminal-resize"], ["terminal-marks"]):
+        if args.client_case in (["split-input"], ["split-motion"], ["terminal-input"], ["terminal-resize"], ["terminal-marks"], ["terminal-coding"]):
             split = runpy.run_path(str(Path(__file__).with_name("otalk-rex-split-input")))
             split["exercise"](session, title, target, intent, sample, check=check, wait_for=wait_for,
                               save_report=save_report, view=view, rpc=rpc)
@@ -5261,6 +5262,7 @@ STANDALONE = {
     "agents": (), "appearance": ("appearance",), "child-exit": ("close", "groups"),
     "appearance-restart": ("appearance-restart",),
     "split-input": ("split-input",),
+    "terminal-coding": ("split-input", "coding"),
     "terminal-input": ("split-input", "input"),
     "terminal-resize": ("split-input", "effects", "resize"),
     "terminal-marks": ("split-input", "effects", "marks"),
@@ -5428,7 +5430,7 @@ def unlisted_files(scratch, out, args):
         check(child.returncode == 0, "The unlisted file server did not close cleanly.")
 
 
-def sandbox(scratch, out, args, *, serve=False, files=None):
+def sandbox(scratch, out, args, *, serve=False, files=None, worklist=None):
     # Do not expose the account's home, service sockets, network, provider
     # binaries or shell startup files. The server and the desktop share a
     # PID namespace, so the PID from Rex can identify a fake harness.
@@ -5477,7 +5479,18 @@ def sandbox(scratch, out, args, *, serve=False, files=None):
             pinned.chmod(0o500)
             source = pinned
         cmd += ["--ro-bind", source.resolve(), command]
-    for name in ["otalk-rex", "otalk", "tsession", "tsession-paths", "dev-build", *drivers(args)]:
+    entry = "otalk-rex"
+    if worklist is not None:
+        check(args.client and args.server_bin and not args.fixture_only and files is None and not serve,
+              "The work list needs its own private server and desktop.")
+        entry = "rex-worklist-check"
+        config = scratch / "worklist.json"
+        config.write_text(json.dumps(worklist))
+        cmd += ["--ro-bind", config, "/src/worklist.json"]
+        extra = [entry, "worklist"]
+    else:
+        extra = drivers(args)
+    for name in ["otalk-rex", "otalk", "tsession", "tsession-paths", "dev-build", *extra]:
         cmd += ["--ro-bind", ROOT / "tools/dev" / name, "/src/tools/dev/" + name]
     if args.client_case == ["ssh"]:
         cmd += ["--ro-bind", ROOT / "crates/rex/tests/remote/fixture.py", "/fixture.py"]
@@ -5554,7 +5567,7 @@ def sandbox(scratch, out, args, *, serve=False, files=None):
         env.update(SHELL="/bin/bash", OT_REX_UNLISTED_USER="1")
     env["OT_REX_OPTIONS"] = json.dumps({k: getattr(args, k) for k in ("client", "client_case", "migration_agent", "fixture_only", "identity_only", "startup_only", "theme", "scale", "pictures", "fractional", "compact")})
     cmd += ["--chdir", WORK, "--", "/usr/bin/python3", "-IB", "-c",
-            'import runpy; runpy.run_path("/src/tools/dev/otalk-rex")["exercise"]()']
+            f'import runpy; runpy.run_path("/src/tools/dev/{entry}")["exercise"]()']
     if serve:
         env["OT_REX_SERVE_FILES"] = "1"
         return subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE)

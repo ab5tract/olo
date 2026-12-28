@@ -280,7 +280,8 @@ Undo history and runs on its own.
 | `split-input`, `split-motion` | Click the edges of a split and its divider. Track both focus outlines through a resize and compare text, images, selection and pane backgrounds. |
 | `rendering` | Check palette entries, padding, cursor shape, selection and font changes against the terminal pixels. |
 | `rendering-srgb` | Start the software desktop without Wayland color management. Request Display P3 and compare the sRGB fallback with the expected colors. |
-| `terminal-marks` | Load a test font for U+3000, check the last column and drag a selection to the bottom of a full-screen terminal. |
+| `terminal-marks` | Load a test font for U+3000 and 界, check the last column and drag a selection to the bottom of a full-screen terminal. |
+| `terminal-coding` | Resize a review list and its draft prompt. Check both borders, the selected file, the cursor, wide letters and combining marks. Return to the original width and compare the pixels. |
 | `agents` | Preview a skill, cancel, install, compare the file with the preview and undo in a disposable home. |
 | `setup` | Check all six setup pages. When run alone, follow the shared page in a server pane and resize it. |
 | `migration` | Review a conflicting size, cancel, import, then undo. Check that the input file, grants and tabs are unchanged. |
@@ -617,6 +618,36 @@ kept the original program through both interruptions. The app and server
 agreed on 105 × 30 cells after data loss and 119 × 30 after control loss.
 With `--existing a_transfer_with_a_lost_reply_keeps_the_running_program`,
 the committed tab move ran once and the destination kept both programs.
+
+### Check pictures in a progress pane
+
+Use Linux with Bubblewrap and Pillow. Choose a private desktop export
+under `/var/tmp` containing `olo-rex`, `otalk`, `olo-app-server`,
+`olo-bus`, `olo-fakesound` and `olo-deskbar`. Set `desktop` to that
+directory and `builds` to the directory of verified Rex servers above.
+Use absolute paths to your own files. The check rejects installed
+programs, symbolic links and existing output folders.
+
+```sh
+scratch=$(mktemp -d /var/tmp/rex-worklist.XXXXXXXX)
+server="$builds/1.1.0-snapshot.3930/rex"
+/usr/bin/python3 -IB tools/dev/rex-worklist-check --desktop-dir "$desktop" \
+  --server-bin "$server" --out "$scratch/native" --app native
+/usr/bin/python3 -IB tools/dev/rex-worklist-check --desktop-dir "$desktop" \
+  --server-bin "$server" --out "$scratch/otalk" --app otalk --tall
+```
+
+Each run opens a fresh server and headless desktop. The left pane
+displays a fixed picture of 12 columns by 3 rows. The right pane runs
+`tools/dev/worklist show` with a generated PNG. The check drags the
+divider and measures the colors and bounds before and after replacing
+the list at the same width. A missing, clipped or stale picture fails
+the check. It waits for the renderer to finish preparing the texture.
+
+Inspect `worklist.json` and the saved pane crops on failure. Add
+`--pictures` to save successful crops too. Use `--widths 22,41,53` for
+a shorter run, `--packed` for a single PNG chunk, or `--control rgb`
+for a raw RGB picture on the left.
 
 ### Delayed connections
 

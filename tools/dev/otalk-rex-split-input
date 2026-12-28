@@ -105,7 +105,7 @@ def receiver():
                     return b"  Z\x1b[38;2;243;201;47;48;2;18;47;79m" + spaces + b"\x1b[0mZ"
                 band = b"\x1b[38;2;241;118;74;48;2;31;65;88mX        X\x1b[0m"
                 os.write(1, b"\x1b[?1000l\x1b[?1006l\x1b[?25l\x1b[3J\x1b[2J\x1b[H"
-                         + line("\u3000".encode()) + b"\r\n" + line(b"  ")
+                         + line("\u3000".encode()) + b"\r\n" + line(b"  ") + b"\r\n" + line("界".encode())
                          + f"\x1b[4;{cols}H\x1b[48;2;32;182;151m \x1b[0m".encode()
                          + f"\x1b[{rows-1};3H".encode() + band + f"\x1b[{rows};3H".encode() + band)
                 print("g", file=out, flush=True)
@@ -134,7 +134,7 @@ def receiver():
 
 def exercise(session, title, target, intent, sample, *, check, wait_for, save_report, view, rpc):
     env = session.desktop()
-    check(session.args.client_case in (["split-input"], ["split-motion"], ["terminal-input"], ["terminal-resize"], ["terminal-marks"]) and os.getuid() != 0 and SELF.samefile(__file__)
+    check(session.args.client_case in (["split-input"], ["split-motion"], ["terminal-input"], ["terminal-coding"], ["terminal-resize"], ["terminal-marks"]) and os.getuid() != 0 and SELF.samefile(__file__)
           and sample.resolve(strict=True) == sample == SAMPLE and Path.cwd() == ROOT
           and session.scratch == DESK and session.profile.resolve(strict=True) == session.profile == DESK / "profile"
           and env["OLO_TEST_DESKTOP"] == session.name and env.get("OLO_TEST_DESKTOP_ID")
@@ -198,6 +198,9 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
         return len(clients) == 1 and clients[0]["principal"]["pid"] == owner["pid"]
 
     receiver_path = SELF.with_name("otalk-rex-input") if session.args.client_case == ["terminal-input"] else SELF
+
+    if session.args.client_case == ["terminal-coding"]:
+        receiver_path = SELF.with_name("otalk-rex-coding")
 
     def fixture(name):
         command = ["/usr/bin/python3", "-IB", str(receiver_path), name]
@@ -389,7 +392,7 @@ def exercise(session, title, target, intent, sample, *, check, wait_for, save_re
     place = pair(target, "")
     screen(owner, heads=2)
     guard(place)
-    if session.args.client_case in (["terminal-resize"], ["terminal-marks"]):
+    if session.args.client_case in (["terminal-resize"], ["terminal-marks"], ["terminal-coding"]):
         import runpy
         driver = runpy.run_path(str(SELF.with_name("otalk-rex-" + session.args.client_case[0].removeprefix("terminal-"))))
         pad = (17, 11)
