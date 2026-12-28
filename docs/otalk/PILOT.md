@@ -281,11 +281,30 @@ disconnected server still offers recovery options. Switching pages
 doesn’t start a connection or grant access. In **Commands and Shortcuts**,
 choose **My Changes** to review the bindings you saved.
 
+**Hosts ▸ Permissions…** shows the selected host above the controls for
+this computer. **Host Permissions…** opens the grants for that host.
+**Device Access…** asks the connected server which devices it allows.
+Sound and Notifications open local Preferences. When Olo asks you to
+share a window or screen, check the selection before you choose **Share**.
+
+To choose an SSH agent, search for **Custom socket** in Rex Preferences.
+Choose the provider under **Socket for**, enter the absolute path to its
+socket and apply the change. Select it under **SSH agent**. Rex remembers
+each provider’s path separately. If that agent stops, Rex reports the
+problem and waits for you to retry or choose another agent.
+
 Each profile keeps its terminal preferences under `rex/terminal`.
 Search Preferences by label or exact setting ID. Use the scope menu to
 reset a setting, its group or every setting. Revert returns to the
 values you had when you opened the panel. Server access and permissions
 still belong to the host. Review them before sharing a session.
+
+In **Insert Path**, select a recent file or folder and click **Forget**
+to remove it from the list. Turning off **Keep recent paths** hides
+saved visits, including those in an open picker. It keeps the files in
+place. **Quick Look Path…** opens the selected files in their viewers.
+For a web address, select **Visible Links**, choose the address and click
+**Open Link**. Selecting a link alone leaves it unopened.
 
 Choose **View ▸ Activity Window** to keep an eye on jobs while you use
 the sidebar for sessions. Filter by state or type a name. Choose
@@ -296,6 +315,12 @@ a job takes you to its tab and pane in the window that opened Activity.
 the same pane. The link identifies the running server, session, tab and
 pane. It doesn't contain the shell command or give anyone access. A
 link from a previous server instance won't open a replacement pane.
+
+**Review Update When Idle…** waits until all the client’s windows are
+out of sight and uploads have finished. You can minimise the windows
+and leave the shells running. Cancel the request with the close button
+on the status line. Software Update shows what would change and asks
+before installing anything. Rex server updates are separate.
 
 To change how the workspace opens, right-click the title tab and choose
 **Change App**. Try “Put Activity before Sessions, and keep Sessions

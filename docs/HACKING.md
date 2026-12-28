@@ -46537,6 +46537,28 @@ first reply returns. Reporting a replayed view as a new click keeps
 resizing the terminal. The regression in `ui::embedded::navigation_tests`
 delivers those replies late and checks the next user choice too.
 
+When adding a host tool, bind its sheet in the editable workspace and
+check the server capability and the selected host again on dispatch.
+For example, `client.permissions` completes when the window has accepted
+the Permissions page for that host. `host.permissions` takes the user
+straight to its inspector. A host switch can invalidate the first
+request while OTalk is rendering it. The server cannot use either
+command to grant itself access.
+
+Keep workspace files in the profile. Palette resolves its standalone
+session index with `olo-rex`. The OTalk client contributes its own menu
+commands and registered launcher. It must leave the standalone index
+alone. In an open file picker, carry the original tab, block, account
+and control connection through selection and insertion. A different
+connection can reuse a block ID.
+
+For the visibility check on a deferred update review, subscribe to
+`OwnWindows` and `Workspace` before reading `ListWindows`. Use that
+reply’s frame to test visibility across displays. The event omits
+frames. Check Quick Terminal separately because a layer surface can
+be absent from the window list. Drop the subscription on cancellation
+or close. Only Software Update can approve an installation.
+
 The app registers a command only where the connection supports its
 provider. Check the live action table and keymap together. The fixture
 compares a private client with the Mac reference. `tools/dev/rex-check

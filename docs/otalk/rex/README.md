@@ -19,7 +19,7 @@ or host page to show. Its other files have distinct responsibilities.
 | `keys.otalk` | Default keys, sequences, command arguments and keyboard profile mappings |
 | `commands.otalk` | Command pages, session and tab choices, shortcut recorder, filters and toolbar operations |
 | `diagnostics.otalk` | Pages, labels and fields in the selected host’s private report |
-| `preferences.otalk` | Page groups, search terms, help and editors for 88 settings |
+| `preferences.otalk` | Editors for 88 reference settings and the local Undo Close time limit |
 | `themes.otalk` | Palette source, RGB ramps, hue and saturation wheel, lightness, swatches, preview, undo and discard |
 | `quick-terminal.otalk` | Display, edge, size, controls, colors, the desktop shortcut and whether to hide an inactive terminal |
 | `hosts.otalk` | Available tools, guidance and recovery steps for each connection state |
@@ -36,6 +36,19 @@ together. Showing them again returns focus to the last window in use.
 If a confirmation needs an answer, the command leaves the windows alone.
 The Diagnostics window stays private. A Quick Terminal pinned to a screen
 edge has its own shortcut.
+
+## Sidebar text size
+
+Session and tab titles in the sidebar follow **Preferences ▸ Appearance ▸
+Window title size** on the Olo desktop. To set a different size, open
+**Olo Rex Client Preferences ▸ Interface ▸ Window ▸ Sidebar text size**.
+Changing it leaves the terminal grid alone.
+
+Rex keeps any saved size, including 12 points in older profiles. To
+follow the desktop again, select **Sidebar text size**, choose **Setting**
+under **Scope** and click **Defaults**. The local action
+`client.setting.interface.window.sidebar_text_size` accepts
+`{"reset":true}` for the same change.
 
 ## Quick Terminal
 
@@ -70,6 +83,25 @@ A separate `--profile` has its own terminal. Use its app menu or
 The standalone pilot uses `bin/otalk`. Use the executable that opened
 your workspace for the `otalk` commands in the examples below.
 
+## Undo Close
+
+In **Preferences ▸ Interface ▸ Tabs**, set **Undo Close time limit
+(seconds)** to a whole number from 0 to 600. The default is 60. While
+the server holds a closed program, **Undo Close** can bring it back.
+Set 0 to end programs immediately. Changing the limit leaves earlier
+closes on their original deadlines.
+
+The Olo command is `client.setting.interface.undo_close.seconds` with
+`{"value":30}` for 30 seconds. From API 33, Rex sends the exact duration.
+APIs 20 through 32 offer a fixed hold of about a minute or no hold.
+If the server cannot honor the setting, Rex asks before closing.
+
+**Confirm before closing** is a separate choice. **Automatic** asks
+about a live shell because a shell at a prompt and one waiting for input
+can report the same process. Even for a finished program, Rex checks
+for unread results, program reports and other attached clients before
+skipping the question.
+
 ## Setup and shortcut migration
 
 The [walkthrough](../PILOT.md#try-olo-rex-client-in-otalk) explains
@@ -92,13 +124,18 @@ process before offering placement. **Place in Pane** sends a single
 bracketed paste into an empty editor. The user submits it in the
 terminal. OpenCode always uses **Copy Prompt**.
 
-The guide receives `migration:` events for the original split. It can
-offer **Reload Settings**, **Return to Setup** and **Dismiss**. Reload
-can execute the user's Rex configuration. It requires an explicit
-click. A successful reply alone cannot establish that the shortcuts
-changed. The client checks the configuration identity, generation,
-hash, published keymap and diagnostics. Dismiss closes the review
-without touching the terminal or its program.
+The `migration-review` view in `app.otalk` receives the status of the
+original split. **Reload Settings** runs the local Rex configuration
+only when you choose it. The client checks the configuration identity,
+generation, hash, published keymap and diagnostics.
+
+If Rex reports a shortcut problem, open **Shortcuts** and choose
+**More ▸ Next Problem**. Close the editor, correct the file and choose
+**Reload Settings** again. In a small tile, look under **More** for
+**Reload Settings** and **Return to Setup**. When the server cannot
+verify changes, the review offers **Shortcuts** in place of **Reload
+Settings**. **Return to Setup** selects the original pane. **Dismiss**
+leaves both panes open.
 
 ## What the checks cover
 
@@ -110,6 +147,15 @@ server matrix, release checks and ten separate Mac comparison scenarios.
 Each line is a JSON object. Keep its ID and argument contract unchanged.
 Fill in the location, entry points, check and observed outcome as evidence
 arrives. Clear `remaining` only after every part of the row passes.
+
+Olo uses the Mac app as a feature reference. Its 237 applicable actions
+exclude the two settings for the Mac application's own release channel and
+automatic installation. Olo updates the whole desktop. The `--olo` check
+requires every applicable action in the running client, verifies aliases,
+arguments and bindings, and rejects an advertised app update policy.
+It reports observed outcomes separately. The full reference comparison
+remains available by omitting `--olo`. It includes the Mac-only settings
+and comparisons from a live Mac, which are optional for Olo releases.
 
 `details.jsonl` records 1,143 comparisons from the 53 numbered sections
 of the Mac client deep dive. Some describe the same action in different
@@ -143,7 +189,7 @@ tested. Choose an empty output directory and a pinned Rex executable.
 
 ```sh
 /usr/bin/python3 -IB tools/dev/otalk-rex --client --server-bin "$server" --out "$scratch/client"
-tools/dev/otalk-rex-coverage --report "$scratch/client/registry.json" \
+tools/dev/otalk-rex-coverage --olo --report "$scratch/client/registry.json" \
   --actions "$scratch/client/actions.json" --keymap "$scratch/client/keymap.json"
 ```
 
@@ -170,42 +216,62 @@ Undo history and runs on its own.
 | --- | --- |
 | `close` | Seven protected close operations, cancellation before each approval, nine Undo results and the original shell identities |
 | `close-input` | Close the selected tab by key and another tab by its close button. Cancel and retry each request. |
+| `policy-pane`, `policy-tab`, `policy-session` | Try Never, Automatic and Always at a Bash prompt, with unsent text, during a job or a line read, for each progress report and after exit. Check the exact selection, input and process after Cancel or Undo. |
 | `tab-undo`, `tab-confirm`, `tab-exit`, `tab-status` | Exercise expiry, close confirmation, a foreground program ending normally and each close setting during a job. |
+| `tab-limit` | Verify expiry at 4 seconds, restore a program held for up to 600 seconds and turn Undo Close off. On an older server, cancel the fixed-limit warning. |
 | `tab-controls`, `tab-balance` | Move the pointer through two panes, open a menu, drag the divider, split and close the middle pane. |
 | `tab-rename`, `tab-picker` | Change the selected tab while a rename is open, then distinguish repeated names by ID. |
 | `tab-shell`, `tab-folders` | Correct an invalid command and check which directory each new shell actually uses after a rename. |
 | `tab-vanished`, `tab-missing` | Remove an empty fixture folder under a live shell, then try an unavailable default folder in a fresh run. Check New Tab and both split directions. |
 | `tab-burst`, `tab-return` | Open tabs in rapid succession. Detach a tab and return it after closing its old window or reloading the desktop. |
 | `tab-idle`, `tab-unread` | Compare an unused shell with one waiting for input. Mark a finished job unread and cancel its close. |
+| `tab-shared` | Read a finished job from two clients. Cancel Close in the first and quit the second. Check that Automatic waits for the last reader. |
+| `tab-edges` | Place minimized panes in each corner. Check both grids and the first mouse report after a resize. Open View in full screen with the tabs below the terminal. |
+| `tab-position` | Resize a sidebar with 16 tabs. Close two neighbors without moving the pointer. Select hidden tabs by keyboard and mouse in a small tile. |
 | `tab-floats`, `tab-reveal` | Float, minimize, restore and reveal panes while checking their original processes. |
 | `groups` | Move a group of tabs and check the selected child, its original shell and the parent tab |
 | `child-exit` | Let a child finish normally while another session has focus. Check that clicking the group returns to its parent. |
 | `peers` | Two clients change focus and resize a shared tab. Check the visible grids and the minimized panes. |
 | `server-restart` | Cancel a local restart, retry and open a new shell in the same window after Rex reconnects. |
 | `server-restart-host` | Keep a second Studio tab selected on a saved host inside the test desktop. Restart only the managed local server. |
+| `pinned-restart` | Keep a detached tab and Quick Terminal open while the private server restarts. Check that both wait for their original sessions and tabs. |
+| `providers` | Assign and remove a Control shortcut. Check the OTalk launcher, command palette and the standalone session index. Requires `olo-palette`. |
+| `paths` | Follow filenames next to Chinese and Japanese punctuation. Copy the selected file from Tracker into another terminal. Requires `olo-tracker`. |
 | `hosts` | Reject a stale link, rename the saved host, cancel a connection, switch hosts, disconnect and reconnect |
+| `host-states` | Check unavailable host links and refused commands. Leave Forwarding open while a session starts and check which controls disappear on disconnect. |
+| `setup-peers` | Edit one setup guide from two profiles. Delay a reply, switch to a second guide and disconnect one client with Back pending. |
+| `quick-look` | Cancel a link, approve the exact address, handle a missing viewer, then open three files and check which picture is in front. Requires `olo-viewer`. |
 | `update-review` | Open both commands against a local build, cancel each confirmation and verify that the shell and offer are unchanged. |
 | `update-accept`, `update-install` | Confirm Install & Reload on separate private desktops. Check the three replaced programs, original tab and shell, app permissions and restart flag. |
-| `restart` | Cancel a busy review, open Software Update twice, replace the private executable and check the restart flag |
+| `restart` | Cancel a review, open Software Update from both direct commands and after hiding a window with two live shells, then replace the private executable and check the restart flag. |
 | `panes` | Resize and balance a split, change direction, zoom a pane, minimize a float and visit the tenth tab |
-| `quick` | Launch from the keyboard, remove a virtual display and open a link to a panel over a different workspace. |
+| `quick` | Launch from the keyboard, change layouts, check a shortcut conflict, remove a virtual display and open a link to a panel over a different workspace. |
 | `quick-remote` | Pin a running job on a second server. Refuse a connection, reconnect and remove the saved host. |
 | `quick-reload` | Dismiss settings, check focus, reload both windows and compare the frames and original shells. |
 | `workspace` | Quick Terminal placement, visibility and size while the attached shell keeps running |
 | `activity` | A waiting child, a separate window, returning to the sidebar, the exact pane selected and Deskbar state |
 | `notifications` | Compare the banner, activation target and private speaker samples. Change Do Not Disturb, sound levels and desktop permissions. |
+| `notification-move` | Click an alert while its tab moves between windows. Check the selected pane, the two windows and both live and cleared notifications. |
+| `notification-restart` | Replace the private server and reopen the client. Check muted tabs, stale callbacks and delivery when the only window belongs to another tab. |
 | `files` | File and photo selection, stale paths, clipboard contents and receipts from the private viewer |
 | `drag` | Pointer drag from a file browser to Tracker, source identity, permissions and the delivered bytes |
 | `remote-drag` | Drag from a second private server into Tracker with a different file of the same name on the first server. |
+| `tree-drag`, `remote-tree-drag` | Drag a nested folder to Tracker, then drop the copy on the original shell. Compare its contents, empty directories, timestamps and quoted path. |
+| `tree-stop` | Stop a folder download before it finishes. Verify the count, source and empty destination, then transfer a different folder. |
+| `drop-batch` | Drop two folders in Tracker order. Check the draft before and after all 8,193 files arrive, then cancel a second batch. |
+| `drop-changed` | Replace a queued file with one of equal length, then try a missing file. Check the explanation, draft and remote contents. |
+| `drop-conflicts` | Refuse a file and folder collision, move the destination and retry from a server without `olo-rex-link`. |
+| `browser-keys` | Move the browser selection with **j**, bind **j** to Find and remove the binding. Check which action runs on each press. |
 | `relay` | Drag from the second server into the open folder in another Rex window. Check both files and the child folder. |
 | `ssh` | Refuse a sign-in, select a private SSH agent, reconnect, disconnect and restore the saved choices. |
 | `sessions` | Duplicate labels, stale selections, boundaries, denied actions and the restored sidebar |
 | `windows` | Check full screen and a second workspace. Hide both workspaces with Preferences, Shortcuts and Diagnostics open. Keep focus on a pending Close Tab question. |
+| `share-window` | Start a private ScreenCast portal. Cancel the picker, share only the Studio test window without control, then cancel a second time. Run this case alone at one scale. |
 | `startup` | Background launch with no workspace, followed by an explicit window in the same process |
 | `terminal` | Copy Mode, prompt jumps, scroll distances and retained selection when Find shortens the grid |
 | `commands` | The keymap recorder, mode and prefix handling, raw terminal bytes and picker destinations |
 | `key-owners` | Palette ownership in two workspaces, modes in separate clients and competing shortcut edits |
-| `settings` | All 88 settings, reset and revert, a new client process and changes to the rendered terminal |
+| `settings` | All 88 reference settings and the local Undo Close limit, reset and revert, a new client process and changes to the rendered terminal |
 | `appearance` | Exercise font keys, temporary controls, full screen, gestures and themes across two windows. |
 | `appearance-restart` | Check both grids at the maximum font size, eight corner clicks, the sidebar, a saved palette and tinted bars across four launches. |
 | `effects` | Measure cursor periods, motion, selection, scrolling, Find and application mouse reports in an isolated terminal. |
@@ -213,6 +279,8 @@ Undo history and runs on its own.
 | `terminal-resize` | At `--scale 1.5`, drag a divider while the program is silent, then compare line breaks, mouse reports and typed input after it redraws. |
 | `split-input`, `split-motion` | Click the edges of a split and its divider. Track both focus outlines through a resize and compare text, images, selection and pane backgrounds. |
 | `rendering` | Check palette entries, padding, cursor shape, selection and font changes against the terminal pixels. |
+| `rendering-srgb` | Start the software desktop without Wayland color management. Request Display P3 and compare the sRGB fallback with the expected colors. |
+| `terminal-marks` | Load a test font for U+3000, check the last column and drag a selection to the bottom of a full-screen terminal. |
 | `agents` | Preview a skill, cancel, install, compare the file with the preview and undo in a disposable home. |
 | `setup` | Check all six setup pages. When run alone, follow the shared page in a server pane and resize it. |
 | `migration` | Review a conflicting size, cancel, import, then undo. Check that the input file, grants and tabs are unchanged. |
@@ -236,12 +304,19 @@ It then replaces that copy and checks that the same process still owns
 the original tabs. This test has no installation supervisor.
 
 The three `update-` cases also need `olo-preferences`, `olo-session`
-and `olo-release`. Each runs a headless session with private copies of
-the current dev build. The test gives three copies older timestamps so
-the supervisor offers to replace them. Only `update-accept` and
-`update-install` click Install & Reload after checking the source and
-the confirmation window. The installer reads a local folder. Release
-QA still checks the jump from an earlier archive separately.
+and `olo-release`. Each uses a private headless desktop. By default the
+test gives three copies of the current build older timestamps to trigger
+an offer. Only `update-accept` and `update-install` click **Install & Reload**
+after checking the source and confirmation window.
+
+To test a real change of executable, export two dev builds to separate
+directories under `/var/tmp`. Set `CARGO_TARGET_DIR` and `TSESSION_PROFILE`
+to select the later build. Pass `--desktop-dir` with its binary directory
+and `--previous-desktop-dir` with the earlier one. The earlier `otalk`,
+`olo-session` and `olo-app-server` must have older modification times.
+The driver checks the running client's executable hash, PID and start
+time across the update. The release check covers the separate upgrade
+from an earlier published archive.
 
 The `server-restart` cases start a separate local server in the private
 desktop. The public `client.server.restart` command always targets this
@@ -282,6 +357,30 @@ can follow completed ones. Quitting the caller cancels pending approval.
 Closing the window releases the automation socket even when the process
 stays alive to serve copied text.
 
+For a single action, send `{"intent":"RunRexActionIntent","action":"pane.copy_id"}`.
+The response contains one result, the pane ID. The desktop must accept
+the clipboard write first. A batch that stops after an earlier success
+reports how many steps finished and which operation stopped. When a
+local viewer executable is missing, a single file reports `failed`.
+Treat `unknown` as a possible partial launch. Check the windows before
+you retry.
+
+### Update commands
+
+`client.update.status` reads the desktop offer. `client.update.check`
+asks Olo to check the selected source. A private repository appears as
+`repository` without its name. The official source reports `stable`.
+`client.update.accept` and `client.update.install` ask Software Update
+to show the offer. `client.update.accept_when_idle` waits for hidden
+windows and completed uploads. It checks the source and offer again
+before opening Preferences. A successful request returns
+`review_requested: true` and `install_requested: false`.
+
+Only a local user can approve a desktop installation. Olo has no
+separate application update channel for Rex. The client leaves
+`client.update.set_channel` and `client.update.set_automation` out of
+its registered commands. Neither command can change a server channel.
+
 ### Desktop links
 
 Olo reserves `rex://settings`, `rex://settings/server`,
@@ -308,7 +407,7 @@ The official Linux amd64 channels were checked against their release
 manifests. Snapshot 3930 superseded the 3927 reference, so both are in the
 compatibility run. Each archive was checked before extraction.
 
-| Version | Source commit | Archive SHA-256 | Maximum API | Ranges tested |
+| Version | Source commit | Archive SHA-256 | Maximum API | Matrix selections |
 | --- | --- | --- | ---: | ---: |
 | 1.0.1 | fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0 | 5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac | 31 | 7 |
 | 1.1.0-preview.4 | 7d21151e83b8e4add3ca8c690a676058c9d47a90 | 72d7f048dcc5c49496a45f9fd1399664519442bbaf989ec31283f5bc3dd54eb6 | 69 | 14 |
@@ -331,6 +430,19 @@ with restore disabled. The old handle closed. The new instance refused
 the previous session ID and created and resized a fresh terminal on the
 requested API.
 
+The early protocol test covered API 1 through 19 on each of the same
+four builds. All 76 cases passed. Every client reconnected to its original
+program at its selected revision.
+The client asked for a separate terminal ticket before API 8, uploaded
+binary data from API 11 and downloaded it from API 13.
+
+The listener test opened one private SSH agent listener at API 29,
+checked that the server refused a duplicate and reopened it after
+closing the block. It never connected an agent. The creator catalogs
+on preview and both snapshots selected a 24 kHz speaker at API 40
+and a 48 kHz stereo speaker at API 41. The microphone stayed at
+16 kHz. These checks opened no audio streams.
+
 The mixed-host test replaced one private server running 1.0.1 at
 revision 19 with snapshot 3930 at 75. The other connection kept its
 terminal stream, shell and transfer. The retired connection rejected
@@ -344,6 +456,11 @@ its own home, server, socket and network namespace with Bubblewrap.
 jato dev test -j 3 --locked -p olo-rex-client --test live \
   --test-env OLO_REX_TEST_BUILDS="$builds" --test-env OLO_REX_TEST_DIR="$scratch" \
   -- --ignored --exact negotiated_server_matrix --nocapture
+jato dev test -j 3 --locked -p olo-rex-client --test live \
+  --test-env OLO_REX_TEST_BUILDS="$builds" --test-env OLO_REX_TEST_DIR="$scratch" \
+  -- --ignored --exact early::pinned_sessions_shortcuts_and_transfers_from_one_through_nineteen \
+  providers::private_listener_at_29_is_unique_and_closes_with_its_block \
+  providers::the_selected_revision_and_catalog_choose_the_audio_format --nocapture
 jato dev test -j 3 --locked -p olo-rex-client --test mixed_upgrade \
   --test-env OLO_REX_TEST_BUILDS="$builds" --test-env OLO_REX_TEST_DIR="$scratch" \
   -- --ignored --nocapture
@@ -360,6 +477,33 @@ The server tests do not exercise the window's automatic tab cleanup.
 A detached audio probe on snapshot 3930 saw both devices starting.
 It opened no media stream.
 
+The [Program Resume](https://www.superlogical.com/rex/docs/build/program-resume)
+test runs `crates/rex/tests/managed_idle/reporter.py` in a fresh private
+terminal for each case. Use the same four verified executables as above.
+If you run the exported test binary, start it in `crates/rex` so it can
+read the fixture.
+
+```sh
+jato dev test -j 3 --locked --offline -p olo-rex-client --test managed_idle \
+  --test-env OLO_REX_TEST_BUILDS="$builds" \
+  -- --ignored --exact program::a_program_registers_replaces_and_clears_its_own_resume_record \
+  --nocapture
+```
+
+Each build must pass all three cases with an empty state directory.
+
+* In a new shell the reporter registers its own record. An API 24
+  reader checks it. A new reader at the build's highest API matches the
+  owner by PID and name. It reads the same record, then sees the reporter
+  replace and clear it.
+* When the terminal starts the reporter directly, both readers must
+  see an empty list after the terminal displays the completion marker.
+* With `--restore=false` the reporter gets no reporting capability and
+  the list stays empty.
+
+The reporter stays untrusted. The test never relaunches it from a
+record or changes a trust rule.
+
 The personal upgrade test used the four release archives in separate
 homes. It applied snapshot 3930 over stable, preview and snapshot 3927.
 In each run the old server kept its PID while the shell read back a
@@ -372,6 +516,63 @@ release feed and simulates the system installation inventory.
 jato dev test -j 3 --locked --offline -p olo-rex-client --test managed_idle \
   --test-env OLO_REX_UPGRADE_PINS="$builds" \
   -- --ignored --exact verified_personal_upgrade_activates_after_idle --nocapture
+```
+
+### Check signed Linux packages
+
+Use a Linux KVM host as a normal user. The package check boots a new
+Fedora 44 or Ubuntu 26.04 image with no network adapter. Each guest has
+its own writable overlay. The read-only test disc contains the pinned
+repository, keys and test files. The host checks the hashes and signed
+indexes. Inside the guest, APT or DNF verifies and installs snapshot
+3927 and upgrades to 3930. After each transaction the check compares
+the package owner, binary version and commit, and both pairs of units.
+
+```sh
+work=$(mktemp -d /var/tmp/olo-rex-packages.XXXXXXXX)
+check=tools/dev/rex-packages/check
+/usr/bin/python3 -IB tools/dev/rex-packages/test_check.py
+for image in fedora44 ubuntu2604
+do
+    /usr/bin/python3 -IB "$check" "$image" --fetch \
+        --inputs "$work/inputs" --out "$work/$image"
+done
+```
+
+Reuse the private input directory without `--fetch` for offline runs.
+Choose a new output directory each time. Inspect `transactions.log` for
+the guest's results. Treat boot logs as private.
+
+Add `--service shared` to activate the shared socket and query the
+running build as the package account. Use `--service login` to open the
+login socket and check the service identity without sending credentials.
+`--service switch` runs Shared and then Login on the same boot. On
+December 28 both sockets worked in fresh guests on both distributions.
+The switch worked on Ubuntu. On Fedora, systemd reported permission
+denied while preparing `/run/rex` for the login service. The check
+leaves the package permissions in place.
+
+To exercise the updater through PackageKit, export the test program and
+give it to the Ubuntu guest. Run these commands after fetching the inputs
+above. Only the guest runs the exported test. It checks the signed
+candidate, upgrades snapshot 3927 to 3930 and reads the installed version
+again. PackageKit can return the same installed ID more than once.
+
+```sh
+jato dev test -j 3 --locked -p olo-rex --test rex_signed_packages \
+    --no-run --export-executables "$work/exports" > "$work/export.json" &&
+program=$(/usr/bin/python3 -IB - "$work/export.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as manifest:
+    tests = json.load(manifest)["executables"]
+[path] = [t["path"] for t in tests if t["kind"] == "test"
+          and t["manifest_path"] == "apps/rex/Cargo.toml"
+          and t["name"] == "rex_signed_packages"]
+print(path)
+PY
+) &&
+/usr/bin/python3 -IB "$check" ubuntu2604 --inputs "$work/inputs" \
+    --out "$work/packagekit" --packagekit "$program" --service switch
 ```
 
 ### Replay a private terminal
@@ -409,11 +610,42 @@ program’s input order and PID, rejects a partial download and verifies
 a fresh download through its final status. The runner fails if the
 selected test did not run. Use `--help` for the other reconnect cases.
 
+Direct connections and two different helper builds passed on each of
+the four servers. Both readers matched all 42 lines, including 26 in
+scrollback. On snapshot 3930, `--existing private_resize_across_data_and_control_loss`
+kept the original program through both interruptions. The app and server
+agreed on 105 × 30 cells after data loss and 119 × 30 after control loss.
+With `--existing a_transfer_with_a_lost_reply_keeps_the_running_program`,
+the committed tab move ran once and the destination kept both programs.
+
+### Delayed connections
+
+Run the slow link with matching desktop and helper executables. Each
+case runs in a new private desktop. The destination must be a new path
+under `/var/tmp`.
+
+```sh
+/usr/bin/python3 -IB tools/dev/otalk-rex-slow --workspace "$PWD" \
+  --server-bin "$builds/1.1.0-snapshot.3930/rex" --desktop-dir "$desktop" \
+  --helper "$desktop/olo-rex-link" --out "$scratch/slow"
+```
+
+Use `--case otalk-stream` to interrupt the terminal data stream while
+the host stays connected. Use `--case otalk-reconnect` to disconnect
+the relay and let the control connection come back first. Both checks
+hold the screen until the client shows it is waiting. They send a key
+while the terminal is disabled and finish the command as soon as the
+pane accepts input again.
+
+Use `--case otalk-key-retry` to reach **Try Again** with Tab and retry
+with Space. A held Space must not reach the shell when it resumes.
+`--case otalk-theme-resume` compares both panes across a reconnect.
+Add `--language de` to check the German labels and messages.
+
 ## Open verification
 
-Shared service updates and recovery exercises, device consent,
-desktop interactions and direct observations on a clean Mac profile remain
-separate obligations. Olo's release service currently has no preview and
-snapshot feeds for the desktop. The Rex server channels do not supply
-desktop releases. Update requests requiring installation must go through
-the desktop's confirmation.
+The ledger distinguishes a private test server from a paired device or
+an account with permission to change a shared service. Those cases stay
+open until someone checks them with permission. Direct Mac comparisons
+are optional. Olo offers stable desktop releases and asks before it
+installs one. Changing the Rex server channel leaves that choice alone.
