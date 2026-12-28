@@ -222,19 +222,34 @@ pub(crate) async fn check() -> Result<Plan, String> {
 }
 
 impl Plan {
+    // PackageKit changes the repository field of the ID on installation.
+    // The name, package version and architecture must still match the offer.
+    fn matches_installation(&self, after: &Installed) -> bool {
+        let Some((expected, _)) = self.package.rsplit_once(';') else { return false };
+        after.id.rsplit_once(';').is_some_and(|(id, _)| id == expected)
+            && after.method == self.before.method
+            && after.version == self.version
+            && after.channel == self.before.channel
+            && after.units == self.before.units
+            && upgrade::verified_build(&after.version).is_none_or(|(commit, _)| commit == after.commit)
+    }
+
     pub(crate) fn question(&self) -> String {
         let installed = format!("{} ({:.12})", self.before.version, self.before.commit);
         let route = format!("{} · {} · {}", self.before.method.name(), self.before.arch, self.before.channel.name());
         let target = if let Some((commit, api)) = upgrade::verified_build(&self.version) { format!("{} ({commit:.12}) · API {api}", self.version) } else { self.version.clone() };
-        let impact = if self.before.units[0].active {
-            "Updating can restart the shared server and end every program on it. Save everyone’s work first."
-        } else if self.before.units[2].active {
-            "The login service may restart. Each account keeps its running server until its clients and sessions close."
-        } else {
-            "Running servers keep their current build until they stop. Stopped services stay stopped."
-        };
+        let mut impact = Vec::new();
+        if self.before.units[0].active {
+            impact.push(olo_kit::words::tr("Updating can restart the shared server and end every program on it. Save everyone’s work first."));
+        }
+        if self.before.units[2].active {
+            impact.push(olo_kit::words::tr("The login service may restart. Each account keeps its running server until its clients and sessions close."));
+        }
+        if impact.is_empty() {
+            impact.push(olo_kit::words::tr("Running servers keep their current build until they stop. Stopped services stay stopped."));
+        }
         olo_kit::tr!("Update {} on this computer to {}?\n{}\nInstalled {} · Running {} · API {}\nOpen sessions on this connection · {}\n{}\nOTalk will save the settings in its private recovery folder. PackageKit may ask for authorization.",
-            EXE, target, route, installed, self.running, self.selected, self.sessions, olo_kit::words::tr(impact)).to_string()
+            EXE, target, route, installed, self.running, self.selected, self.sessions, impact.join("\n")).to_string()
     }
 }
 
@@ -313,12 +328,7 @@ pub(crate) async fn apply(plan: Plan, cancel: Arc<AtomicBool>, progress: impl Fn
         .map_err(|_| uncertain())?;
         progress("Checking the installed program…".into());
         let after = installed().map_err(|_| uncertain())?;
-        if after.id.rsplit_once(';').map(|v| v.0) != plan.package.rsplit_once(';').map(|v| v.0)
-            || after.version != plan.version
-            || after.channel != plan.before.channel
-            || after.units != plan.before.units
-            || upgrade::verified_build(&after.version).is_some_and(|(commit, _)| commit != after.commit)
-        {
+        if !plan.matches_installation(&after) {
             return Err(uncertain());
         }
         Ok::<_, String>((after, recovery))
@@ -401,6 +411,67 @@ mod tests {
         assert!(local(&host).is_none());
         host.endpoint = Some(RexEndpoint::Local { autostart: false });
         assert!(local(&host).is_none());
+    }
+
+    fn local_plan() -> Plan {
+        Plan {
+            before: Installed {
+                method: Installation::Dnf,
+                channel: Channel::Snapshot,
+                source: String::new(),
+                id: "rex;1.1.0~alpha.3927-1;x86_64;installed".into(),
+                arch: "x86_64".into(),
+                version: "1.1.0-snapshot.3927".into(),
+                commit: upgrade::verified_build("1.1.0-snapshot.3927").unwrap().0.into(),
+                units: vec![UnitState::default(); 4],
+            },
+            package: "rex;1.1.0~alpha.3930-1;x86_64;rex".into(),
+            version: "1.1.0-snapshot.3930".into(),
+            running: "1.1.0-snapshot.3927".into(),
+            instance: "private".into(),
+            selected: 75,
+            sessions: 3,
+        }
+    }
+
+    #[test]
+    fn a_local_package_receipt_needs_the_approved_build_and_service_states() {
+        let plan = local_plan();
+        let mut after = plan.before.clone();
+        after.id = "rex;1.1.0~alpha.3930-1;x86_64;installed".into();
+        after.version.clone_from(&plan.version);
+        after.commit = upgrade::verified_build(&after.version).unwrap().0.into();
+        assert!(plan.matches_installation(&after));
+
+        let reject = |change: fn(&mut Installed)| {
+            let mut different = after.clone();
+            change(&mut different);
+            assert!(!plan.matches_installation(&different));
+        };
+        reject(|i| i.commit = upgrade::verified_build("1.1.0-snapshot.3927").unwrap().0.into());
+        reject(|i| i.version = "1.1.0-snapshot.3927".into());
+        reject(|i| i.id = "rex;1.1.0~alpha.3930-2;x86_64;installed".into());
+        reject(|i| i.id = "rex;1.1.0~alpha.3930-1;aarch64;installed".into());
+        reject(|i| i.channel = Channel::Preview);
+        reject(|i| i.method = Installation::Apt);
+        reject(|i| i.units[0].active = true);
+        reject(|i| i.units[3].enabled = true);
+    }
+
+    #[test]
+    fn local_package_confirmation_names_every_active_service() {
+        let mut plan = local_plan();
+        let shared = olo_kit::words::tr("Updating can restart the shared server and end every program on it. Save everyone’s work first.");
+        let login = olo_kit::words::tr("The login service may restart. Each account keeps its running server until its clients and sessions close.");
+        let stopped = olo_kit::words::tr("Running servers keep their current build until they stop. Stopped services stay stopped.");
+        for (server, listener) in [(false, false), (true, false), (false, true), (true, true)] {
+            plan.before.units[0].active = server;
+            plan.before.units[2].active = listener;
+            let question = plan.question();
+            assert_eq!(question.contains(shared), server);
+            assert_eq!(question.contains(login), listener);
+            assert_eq!(question.contains(stopped), !server && !listener);
+        }
     }
 
     #[test]

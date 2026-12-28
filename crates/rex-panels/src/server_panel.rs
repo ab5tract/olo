@@ -531,17 +531,21 @@ pub fn render_stage(
     };
     Some(match &managed.stage {
         Stage::Confirm { action, choose } => {
-            if action.is_update()
-                && let Err(reason) = action.update_plan(server)
-            {
-                return Some(wrap(
-                    "warning",
-                    vec![alert_title(olo_kit::words::tr("Rex update unavailable").to_string()).into_element(), gap(m::SPACING), body(olo_kit::words::of(reason).to_string())],
-                    button_row().child(button("Back", ServerDo::Back).default(true)),
-                ));
-            }
+            let what = if action.is_update() {
+                match action.update_plan(server) {
+                    Ok(plan) => plan.impact_with(olo_kit::words::of_said),
+                    Err(reason) => {
+                        return Some(wrap(
+                            "warning",
+                            vec![alert_title(olo_kit::words::tr("Rex update unavailable").to_string()).into_element(), gap(m::SPACING), body(olo_kit::words::of(reason).to_string())],
+                            button_row().child(button("Back", ServerDo::Back).default(true)),
+                        ));
+                    }
+                }
+            } else {
+                action.what_on(server, Some(&managed.name))
+            };
             let warning = action.warning(server);
-            let what = action.what_on(server, Some(&managed.name));
             let costly = warning.is_some();
             // (An update says to what, where the repository said.)
             let title: SharedString = match (action, &server.newer) {

@@ -33,6 +33,7 @@ case "$0" in
         cmp "$source" /state/wanted-source
         if [ "$last" = update ]; then
             if [ -e /state/swap ]; then echo 9000001 >/state/rex.service.started; fi
+            if [ -e /state/swap-login ]; then echo 9000001 >/state/rex-login-server.service.started; fi
             exit 0
         fi
         case " $* " in *" install -y --only-upgrade --no-remove "*) ;; *) exit 62 ;; esac
@@ -52,6 +53,8 @@ echo "$op" >>/state/changes
 if [ -e /state/deny ]; then exit 42; fi
 cp -p /state/replacement /usr/bin/rex.new
 mv -fT /usr/bin/rex.new /usr/bin/rex
+if [ -e /state/start-login ]; then printf active >/state/rex-login-server.service; fi
+if [ -e /state/stop-socket ]; then printf inactive >/state/rex.socket; fi
 "#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,15 +351,20 @@ async fn package_replacement_and_a_separate_confirmed_return_preserve_settings_a
 #[tokio::test]
 #[ignore = "runs an interrupted transaction in a private unprivileged Bubblewrap filesystem"]
 async fn a_service_replacement_or_failure_keeps_the_original_source_and_recovery_copy() {
-    for failure in ["swap", "deny", "wrong-build"] {
-        let method = if failure == "deny" { Installation::Dnf } else { Installation::Apt };
-        let mut host = Packages::new(method, Mode::Shared);
+    for (failure, method, mode) in [
+        ("swap", Installation::Apt, Mode::Shared),
+        ("swap-login", Installation::Apt, Mode::Login),
+        ("deny", Installation::Dnf, Mode::Shared),
+        ("wrong-build", Installation::Apt, Mode::Shared),
+        ("wrong-commit", Installation::Dnf, Mode::Login),
+    ] {
+        let mut host = Packages::new(method, mode);
         let plan = host.plan(Channel::Snapshot).await;
         let state = host.dir.path().join("state");
-        if failure == "wrong-build" {
-            executable(&state.join("replacement"), &program(Channel::Stable));
-        } else {
-            write(&state.join(failure), "1");
+        match failure {
+            "wrong-build" => executable(&state.join("replacement"), &program(Channel::Stable)),
+            "wrong-commit" => executable(&state.join("replacement"), &program(Channel::Snapshot).replace(SNAPSHOT, STABLE)),
+            _ => write(&state.join(failure), "1"),
         }
         let failed = upgrade::apply(&mut host, &plan, true, &AtomicBool::new(false), &mut |_| {}).await.unwrap_err();
         assert_eq!(host.transactions, 1);
@@ -365,11 +373,38 @@ async fn a_service_replacement_or_failure_keeps_the_original_source_and_recovery
         assert!(failed.why.contains(backup.file_name().unwrap().to_str().unwrap()), "{failed}");
         host.settings_unchanged(backup);
         assert_eq!(fs::read_to_string(host.dir.path().join(host.source_path())).unwrap(), host.source(Channel::Stable));
-        assert_eq!(host.installed(), Channel::Stable);
+        if failure == "wrong-commit" {
+            // The package manager replaced the executable. Report the
+            // uncertain result without silently installing a second package.
+            assert_eq!(fs::read_to_string(host.dir.path().join("bin/rex")).unwrap(), program(Channel::Snapshot).replace(SNAPSHOT, STABLE));
+            assert_eq!(fs::read_to_string(state.join("changes")).unwrap(), "upgrade\n");
+        } else {
+            assert_eq!(host.installed(), Channel::Stable);
+        }
         match failure {
-            "swap" => assert!(!state.join("changes").exists(), "service changed after package refresh"),
+            "swap" | "swap-login" => assert!(!state.join("changes").exists(), "service changed after package refresh"),
             "deny" => assert!(failed.why.contains("exit 42"), "{failed}"),
             _ => assert!(failed.why.contains("verifying the installed program"), "{failed}"),
         }
+    }
+}
+
+#[tokio::test]
+#[ignore = "checks package service changes in a private unprivileged Bubblewrap filesystem"]
+async fn a_successful_package_that_changes_a_service_or_socket_still_needs_review() {
+    for (method, mode, change) in [(Installation::Apt, Mode::Waiting, "stop-socket"), (Installation::Dnf, Mode::Stopped, "start-login")] {
+        let mut host = Packages::new(method, mode);
+        let plan = host.plan(Channel::Snapshot).await;
+        let state = host.dir.path().join("state");
+        write(&state.join(change), "1");
+        let failed = upgrade::apply(&mut host, &plan, true, &AtomicBool::new(false), &mut |_| {}).await.unwrap_err();
+        assert_eq!(host.transactions, 1);
+        assert_eq!(fs::read_to_string(state.join("changes")).unwrap(), "upgrade\n");
+        assert_eq!(host.installed(), Channel::Snapshot);
+        let backups = host.backups();
+        assert_eq!(backups.len(), 1);
+        assert!(failed.why.contains("services and sockets") && failed.why.contains(backups[0].file_name().unwrap().to_str().unwrap()), "{failed}");
+        host.settings_unchanged(&backups[0]);
+        assert_eq!(fs::read_to_string(backups[0].join(host.source_path())).unwrap(), host.source(Channel::Stable));
     }
 }

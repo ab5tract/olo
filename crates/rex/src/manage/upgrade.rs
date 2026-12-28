@@ -510,14 +510,24 @@ impl Plan {
     }
 
     pub fn impact(&self) -> String {
+        self.impact_with(str::to_owned)
+    }
+
+    /// One package can replace both services. Translate each warning
+    /// separately so the shared session count stays in its own sentence.
+    pub fn impact_with(&self, say: impl Fn(&str) -> String) -> String {
+        let mut effects = Vec::new();
         if self.shared_running {
-            let count = self.sessions.map_or_else(|| "Session count unknown.".to_owned(), |n| format!("Open shared sessions: {n}."));
-            format!("Updating restarts the shared server and ends every program on it. {count}")
-        } else if self.login_running {
-            "The login service may restart. Each account keeps its running server until its clients and sessions close.".to_owned()
-        } else {
-            "Running servers keep their current build until they stop. Stopped services stay stopped.".to_owned()
+            let count = self.sessions.map_or_else(|| say("Session count unknown."), |n| say(&format!("Open shared sessions: {n}.")));
+            effects.push(say(&format!("Updating restarts the shared server and ends every program on it. {count}")));
         }
+        if self.login_running {
+            effects.push(say("The login service may restart. Each account keeps its running server until its clients and sessions close."));
+        }
+        if effects.is_empty() {
+            return say("Running servers keep their current build until they stop. Stopped services stay stopped.");
+        }
+        effects.join("\n")
     }
 
     fn command(&self, recovery: &str) -> String {

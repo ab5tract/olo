@@ -23,6 +23,23 @@ fn an_active_build_needs_a_consistent_server_and_negotiated_revision() {
 }
 
 #[tokio::test]
+async fn the_update_warning_covers_both_services_when_they_run_together() {
+    let mut host = Machine { shared: true, sessions: 3, ..Default::default() };
+    let mut server = look(&mut host, true).await.unwrap();
+    let action = Action::ChangeChannel(Channel::Snapshot);
+    let shared = action.what_on(&server, None);
+    server.facts.shared.active = false;
+    server.facts.login.active = true;
+    let login = action.what_on(&server, None);
+    server.facts.shared.active = true;
+    let both = action.what_on(&server, None);
+    assert!(shared.contains("every program") && shared.contains("3"));
+    assert!(login.contains("Each account"));
+    assert!(both.contains(&shared) && both.contains(&login));
+    assert!(host.receipt.is_empty());
+}
+
+#[tokio::test]
 async fn a_replaced_service_with_the_same_work_requires_fresh_confirmation() {
     struct Replaced(Machine<'static>, u64);
     impl Runner for Replaced {
