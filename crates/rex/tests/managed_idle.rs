@@ -34,6 +34,7 @@ mod test_dir;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 const NAME: &str = "verified_personal_upgrade_activates_after_idle";
+const TARBALL: &str = "verified_system_tarball_replacement_and_return";
 const HOME: &str = "/work/home";
 const BIN: &str = "/work/home/.local/bin";
 const PROGRAM: &str = "/work/home/.local/bin/rex";
@@ -62,7 +63,7 @@ fn digest(file: impl AsRef<Path>) -> Result<String> {
     Ok(hash.finalize().iter().map(|v| format!("{v:02x}")).collect())
 }
 
-fn outer(pins: &Path, previous: &str) -> Result {
+fn outer(pins: &Path, previous: &str, test: &str) -> Result {
     let scratch = test_dir::new("rex-update-");
     let dir = scratch.path();
     let uid = unsafe { libc::geteuid() };
@@ -135,6 +136,25 @@ fn outer(pins: &Path, previous: &str) -> Result {
         .arg("--ro-bind")
         .arg(pins.join("snapshot.json"))
         .arg("/snapshot.json");
+    if test == TARBALL {
+        // Only the user namespace maps the caller to root. Both writable
+        // destinations are empty directories under this test's private root.
+        fs::create_dir(dir.join("bin"))?;
+        fs::create_dir(dir.join("backup"))?;
+        fs::create_dir(dir.join("etc/rex"))?;
+        fs::write(dir.join("etc/rex/init.lua"), "-- private system settings\n")?;
+        fs::write(dir.join("etc/passwd"), "root:x:0:0:Fixture:/work/home:/bin/sh\n")?;
+        fs::write(dir.join("etc/group"), "root:x:0:\n")?;
+        run.args(["--uid", "0", "--gid", "0", "--bind"])
+            .arg(dir.join("bin"))
+            .arg("/usr/local/bin")
+            .arg("--bind")
+            .arg(dir.join("backup"))
+            .arg("/var/backups/olo-rex")
+            .arg("--ro-bind")
+            .arg(pins.join("stable.json"))
+            .arg("/stable.json");
+    }
     // No copy of Rex, package tools, terminal settings or system bus from the host.
     if Path::new("/usr/lib/systemd/system").is_dir() {
         run.arg("--ro-bind").arg(dir.join("empty")).arg("/usr/lib/systemd/system");
@@ -158,7 +178,7 @@ fn outer(pins: &Path, previous: &str) -> Result {
             "fixture",
             "--setenv",
             "PATH",
-            "/work/tools:/work/home/.local/bin:/usr/bin:/bin",
+            if test == TARBALL { "/work/tools:/usr/local/bin:/usr/bin:/bin" } else { "/work/tools:/work/home/.local/bin:/usr/bin:/bin" },
             "--setenv",
             "TMPDIR",
             "/tmp",
@@ -180,7 +200,7 @@ fn outer(pins: &Path, previous: &str) -> Result {
             "/suite",
             "--ignored",
             "--exact",
-            NAME,
+            test,
             "--nocapture",
         ])
         .stdin(Stdio::null())
@@ -381,7 +401,155 @@ fn verified_personal_upgrade_activates_after_idle() -> Result {
     }
     let pins = PathBuf::from(env::var_os("OLO_REX_UPGRADE_PINS").ok_or("point OLO_REX_UPGRADE_PINS at the four captured release folders")?).canonicalize()?;
     for (version, _, _) in PREVIOUS {
-        outer(&pins, version)?;
+        outer(&pins, version, NAME)?;
     }
     Ok(())
+}
+
+// No package database, service manager or real account exists in this guest.
+// Discovery uses the installed program. Only the owner identity, feeds and
+// download transport are fixtures.
+struct ArchiveMachine {
+    writes: usize,
+}
+
+impl Runner for ArchiveMachine {
+    fn account(&self) -> Option<&str> {
+        Some("fixture")
+    }
+    fn rex_scope(&self) -> Option<RexScope> {
+        Some(RexScope::User)
+    }
+
+    async fn run(&mut self, root: bool, command: &str, said: &mut (dyn FnMut(&str) + Send)) -> std::result::Result<Ran, Failed> {
+        let answer = |text: String| Ran { status: Some(0), stdout: text.clone(), output: text, ..Default::default() };
+        if command.starts_with("curl ") {
+            assert!(root);
+            let file = if command.ends_with("/stable") {
+                "/stable.json"
+            } else if command.ends_with("/snapshot") {
+                "/snapshot.json"
+            } else {
+                return Ok(Ran { status: Some(22), ..Default::default() });
+            };
+            return Ok(answer(fs::read_to_string(file).unwrap()));
+        }
+        if command.contains(" olo-rex-update ") {
+            assert!(root && command.contains(" olo-rex-update --tarball "));
+            self.writes += 1;
+        } else if !command.contains("uname -s") {
+            assert!(command.contains("ActiveEnterTimestampMonotonic") || command.contains("OLO_REX_MODE=") || command.contains("/etc/rex/accounts"));
+            return Ok(answer(String::new()));
+        }
+        let mut run = Command::new("/bin/sh");
+        run.args(["-c", command]).kill_on_drop(true);
+        let ran = timeout(Duration::from_secs(40), run.output()).await.unwrap().unwrap();
+        let mut stdout = String::from_utf8(ran.stdout).unwrap();
+        if !root {
+            assert!(stdout.contains("user=root\nuid=0\n"));
+            stdout = stdout.replace("user=root\nuid=0\n", "user=fixture\nuid=1000\n");
+        }
+        for line in stdout.lines() {
+            said(line);
+        }
+        Ok(Ran { status: ran.status.code().map(|n| n as u32), output: stdout.clone(), stdout, ..Default::default() })
+    }
+}
+
+async fn archive_replacement() -> Result {
+    const SYSTEM: &str = "/usr/local/bin";
+    const EXE: &str = "/usr/local/bin/rex";
+    const SETTINGS: &str = "/etc/rex/init.lua";
+    assert_eq!(digest("/before.tar.gz")?, PREVIOUS[0].2);
+    assert_eq!(digest("/after.tar.gz")?, TARGET_SHA);
+    let settings = fs::read(SETTINGS)?;
+    tar::Archive::new(flate2::read::GzDecoder::new(fs::File::open("/before.tar.gz")?)).unpack(SYSTEM)?;
+    let expected = Path::new("/work/expected");
+    tar::Archive::new(flate2::read::GzDecoder::new(fs::File::open("/after.tar.gz")?)).unpack(expected)?;
+    let original = digest(EXE)?;
+    let installed = Path::new(SYSTEM);
+    fs::write(installed.join("rex-net-custom"), b"keep")?;
+    fs::write(
+        "/work/tools/curl",
+        r#"#!/bin/sh
+set -eu
+while [ "$1" != -o ]; do shift; done
+case "$3" in
+  https://blob.superlogical.com/download/rex/stable/fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0/rex-linux-amd64.tar.gz) cp /before.tar.gz "$2" ;;
+  https://blob.superlogical.com/download/rex/snapshot/bd39af3f1a26671e1a3581c77360bbeca6900d0e/rex-linux-amd64.tar.gz) cp /after.tar.gz "$2" ;;
+  *) exit 11 ;;
+esac
+if [ -f /work/damaged ]; then printf damaged >"$2"; fi
+"#,
+    )?;
+    fs::set_permissions("/work/tools/curl", fs::Permissions::from_mode(0o700))?;
+    let mut machine = ArchiveMachine { writes: 0 };
+    let cancel = AtomicBool::new(false);
+    let state = manage::look(&mut machine, true).await.map_err(|e| e.why)?;
+    let update = state.update_plan(Some(Channel::Snapshot))?;
+    assert_eq!(update.method, Installation::Tarball);
+    assert_eq!(update.path, EXE);
+    assert_eq!(update.candidate.sha256, TARGET_SHA);
+    assert!(upgrade::apply(&mut machine, &update, true, &AtomicBool::new(true), &mut |_| {}).await.is_err());
+    assert_eq!(machine.writes, 0);
+    fs::write("/work/damaged", b"1")?;
+    let failure = upgrade::apply(&mut machine, &update, true, &cancel, &mut |_| {}).await.unwrap_err();
+    assert!(failure.why.contains("verifying the download"));
+    assert_eq!(machine.writes, 1);
+    assert_eq!(digest(EXE)?, original);
+    assert_eq!(fs::read(SETTINGS)?, settings);
+    assert!(!installed.join("rex-net-pair").exists());
+    fs::remove_file("/work/damaged")?;
+
+    let plan = manage::look(&mut machine, true).await.map_err(|e| e.why)?.update_plan(Some(Channel::Snapshot))?;
+    let updated = upgrade::apply(&mut machine, &plan, true, &cancel, &mut |_| {}).await.map_err(|e| e.why)?;
+    assert_eq!(machine.writes, 2);
+    assert_eq!(updated.upgrade.commit, COMMIT);
+    assert_eq!(updated.upgrade.activation(), Activation::Unverified);
+    let backup = Path::new(updated.upgrade.recovery.as_deref().ok_or("Missing system recovery path")?);
+    assert_eq!(digest(backup.join("rex"))?, original);
+    assert_eq!(fs::read(backup.join("etc/rex/init.lua"))?, settings);
+    for name in ["rex", "rex-net-pair", "rex-net-tailscale"] {
+        assert_eq!(digest(installed.join(name))?, digest(expected.join(name))?);
+    }
+    assert_eq!(fs::read_link(installed.join("rex-open"))?, Path::new("rex"));
+
+    let revert = manage::look(&mut machine, true).await.map_err(|e| e.why)?.update_plan(Some(Channel::Stable))?;
+    assert!(revert.downgrade);
+    assert_eq!(revert.candidate.sha256, PREVIOUS[0].2);
+    assert!(upgrade::apply(&mut machine, &revert, false, &cancel, &mut |_| {}).await.is_err());
+    assert_eq!(machine.writes, 2);
+    let restored = upgrade::apply(&mut machine, &revert, true, &cancel, &mut |_| {}).await.map_err(|e| e.why)?;
+    assert_eq!(machine.writes, 3);
+    assert_eq!(restored.upgrade.version, PREVIOUS[0].0);
+    assert_eq!(digest(EXE)?, original);
+    let next = Path::new(restored.upgrade.recovery.as_deref().ok_or("Missing second recovery path")?);
+    assert_ne!(backup, next);
+    assert_eq!(digest(next.join("rex"))?, digest(expected.join("rex"))?);
+    assert_eq!(fs::read(SETTINGS)?, settings);
+    assert_eq!(fs::read(installed.join("rex-net-custom"))?, b"keep");
+    eprintln!("PASS system archive damage refusal, helper replacement and separately approved return");
+    fs::write("/work/passed", b"ok")?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the verified stable and snapshot archives in OLO_REX_UPGRADE_PINS and unprivileged Bubblewrap"]
+fn verified_system_tarball_replacement_and_return() -> Result {
+    if env::current_exe()? == Path::new("/suite") {
+        assert_eq!(env::var("REX_UPGRADE_FIXTURE")?, PREVIOUS[0].0);
+        assert_eq!(env::var("HOME")?, HOME);
+        assert_eq!(unsafe { libc::geteuid() }, 0);
+        // Refuse the inner branch unless the installation, settings and
+        // backups are the scratch directories mounted by this fixture.
+        use std::os::unix::fs::MetadataExt as _;
+        for (guest, scratch) in [("/usr/local/bin", "/work/bin"), ("/etc", "/work/etc"), ("/var/backups/olo-rex", "/work/backup")] {
+            let (a, b) = (fs::metadata(guest)?, fs::metadata(scratch)?);
+            assert!(a.is_dir() && (a.dev(), a.ino()) == (b.dev(), b.ino()));
+        }
+        assert!(fs::read_dir("/work/bin")?.next().is_none());
+        return tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(archive_replacement());
+    }
+    let pins = PathBuf::from(env::var_os("OLO_REX_UPGRADE_PINS").ok_or("Set OLO_REX_UPGRADE_PINS")?).canonicalize()?;
+    outer(&pins, PREVIOUS[0].0, TARBALL)
 }
