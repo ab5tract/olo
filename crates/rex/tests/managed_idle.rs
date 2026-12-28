@@ -32,6 +32,9 @@ use tokio::{
 #[path = "managed_idle/accounts.rs"]
 mod accounts;
 
+#[path = "managed_idle/startup.rs"]
+mod startup;
+
 #[path = "../../../tools/dev/test_dir.rs"]
 mod test_dir;
 

@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod bytes;
+mod local;
 mod proxy;
 pub use bytes::{Relay, RelayRoute};
 
@@ -425,46 +426,7 @@ pub async fn discover_or_start_local_socket(autostart: bool) -> Result<PathBuf, 
         return Err(RexError::ServerUnavailable("no listener at REX_SERVER_SOCKET".to_owned()));
     }
 
-    // Ask `rex server status --json` if `rex` is installed on PATH (it knows its exact default path).
-    if let Some(p) = probe_rex_cli_socket().await {
-        if is_live_unix_socket(&p).await {
-            return Ok(p);
-        }
-    }
-
-    if !autostart {
-        return Err(RexError::ServerUnavailable("local Rex server is not running (no listening Unix socket found)".to_owned()));
-    }
-
-    // Start local server via `rex server start` (daemonized by rex itself).
-    let status = tokio::process::Command::new(find_rex_binary())
-        .args(["server", "start"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .await
-        .map_err(|e| RexError::ServerUnavailable(format!("failed to launch `rex server start`: {e}")))?;
-    if !status.status.success() {
-        let err = String::from_utf8_lossy(&status.stderr);
-        return Err(RexError::ServerUnavailable(format!("`rex server start` failed: {}", err.trim())));
-    }
-
-    for _ in 0..30 {
-        for path in local_socket_candidates() {
-            if is_live_unix_socket(&path).await {
-                return Ok(path);
-            }
-        }
-        if let Some(p) = probe_rex_cli_socket().await
-            && is_live_unix_socket(&p).await
-        {
-            return Ok(p);
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-
-    Err(RexError::ServerUnavailable("started local Rex server, but its Unix socket did not appear in time".to_owned()))
+    local::discover(autostart).await
 }
 
 async fn is_live_unix_socket(path: &Path) -> bool {
@@ -479,32 +441,6 @@ pub fn find_rex_binary() -> PathBuf {
         }
     }
     PathBuf::from("rex")
-}
-
-async fn probe_rex_cli_socket() -> Option<PathBuf> {
-    let out = tokio::process::Command::new(find_rex_binary())
-        .args(["--autostart=false", "server", "status", "--json"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let listeners = val.get("listeners")?.as_array()?;
-    for l in listeners {
-        if l.get("transport").and_then(|v| v.as_str()) == Some("unix") {
-            if let Some(addr) = l.get("addresses").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str()) {
-                return Some(PathBuf::from(addr.strip_prefix("unix://").unwrap_or(addr)));
-            }
-            if let Some(ep) = l.get("endpoint").and_then(|v| v.as_str()) {
-                return Some(PathBuf::from(ep.strip_prefix("unix://").unwrap_or(ep)));
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
