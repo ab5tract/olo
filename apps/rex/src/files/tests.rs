@@ -165,7 +165,7 @@ fn cancelling_while_checking_the_program_does_not_reserve_an_upload() {
 
 type Requests = tokio::sync::mpsc::UnboundedReceiver<(Value, oneshot::Sender<Value>)>;
 
-async fn browser(hub: &RexHub, host: &str) -> (Pane, Requests) {
+pub(super) async fn browser(hub: &RexHub, host: &str) -> (Pane, Requests) {
     let (ctrl, mut requests) = hub.test_requests_at(Some(75)).await;
     let catalog = async {
         let (call, reply) = requests.recv().await.unwrap();

@@ -93,6 +93,8 @@ view workspaceMenus() for line rex.menus {
         CommandItem("Type in All Panes", command: "pane.broadcast_toggle")
         Line()
         CommandList("files")
+        CommandItem("Upload Folder…", command: "files.upload_folder")
+        CommandItem("Download Selection…", command: "files.download")
         CommandItem("Quick Look", command: "files.quick_look")
         CommandItem("Open in Tracker", command: "files.open_in_tracker")
         Line()

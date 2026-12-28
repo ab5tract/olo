@@ -2,6 +2,10 @@ use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 
+#[path = "promised.rs"]
+mod promised;
+pub(crate) use promised::DragFolder;
+
 type Cell = (u16, u16);
 pub(crate) struct DragItems(Vec<Item>);
 

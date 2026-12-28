@@ -30,6 +30,9 @@ fn an_ordered_upload_and_a_cancelled_download_on_a_private_peer() -> scratch::Re
         cmd.env("REX_SERVER_SOCKET", home.path().join("unused.sock")).env("OLO_REX_TRANSFER_PAUSE_MS", "5");
     }) {
         assert!(log.contains("Checked the private file transfers"));
+        if log.contains("Verified browser drag bytes") {
+            println!("Verified browser drag bytes with the private server");
+        }
         return Ok(());
     }
     let root = PathBuf::from(std::env::var_os("OLO_REX_TEST_DIR").unwrap());
@@ -139,7 +142,94 @@ async fn transfers(hub: &RexHub, root: &Path, binary: PathBuf) -> scratch::Resul
     if ctrl.api_revision() >= 23 {
         folder_round_trip(&pane, &folder, root).await?;
     }
+    if ctrl.api_revision() >= 51 && ctrl.supports("com.superlogical.fs.drag") {
+        browser_copy(hub, &pane, &folder, root).await?;
+    }
     ctrl.session_destroy(&sid).await?;
+    Ok(())
+}
+
+async fn browser_copy(hub: &RexHub, terminal: &Pane, folder: &str, root: &Path) -> scratch::Result {
+    use olo_kit_base::promise;
+    let source = Path::new(folder).join("Browser");
+    fs::create_dir(&source)?;
+    let bytes = vec![0x5a; 131_073];
+    let name = "May notes.txt";
+    fs::write(source.join(name), &bytes)?;
+    let ctrl = &terminal.ctrl;
+    let sid = &terminal.key.session_id;
+    let layout = json!({"block":{"flavor":"com.superlogical.fs.browser","options":{"working_dir":source}}});
+    let created = ctrl.call_raw("session.new_window", Some(json!({"session_id":sid,"layout":layout,"focus":true}))).await?;
+    let bid = created.payload["block_ids"][0].as_str().ok_or("No browser in the window")?;
+    ctrl.session_own_block(sid, bid).await?;
+    let view = ctrl.session_view(sid).await?.payload;
+    let key = BlockKey { block_id: bid.into(), ..terminal.key.clone() };
+    {
+        let mut st = hub.state.lock().unwrap();
+        let mut block = BlockRuntime::new(80, 24, &st.active_theme());
+        block.creator_name = "com.superlogical.fs".into();
+        st.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
+        st.hosts.get_mut(&key.host_key).unwrap().sessions.insert(sid.clone(), view);
+    }
+    let pane = hub.file_pane(&key)?;
+    assert!(!pane.local && pane.offers_files());
+    // A browser has a terminal presentation but its creator does not own
+    // terminal.resize or terminal.format. Read the live grid as the app does.
+    let ticket = terminal_ticket(ctrl, &key).await?;
+    let mut stream = open_terminal_stream(&pane.endpoint).await?.hello(&ticket).await?;
+    let mut attachment = Some(crate::attach::Attachment::snapshot());
+    let mut apc = InlineApcDemuxer::new(stream.welcome.channel_nonce);
+    let at = timeout(Duration::from_secs(4), async {
+        loop {
+            let TerminalStreamFrame::Bytes(chunk) = stream.next_frame().await? else { return Err("The browser closed".into()) };
+            let mut block = pane.block.lock().unwrap();
+            let live = if let Some(attach) = &mut attachment {
+                let Some(screen) = attach.push(&chunk)? else { continue };
+                block.restore_terminal(screen.terminal.ok_or("The browser sent no grid")?)?;
+                attachment = None;
+                screen.live
+            } else {
+                std::borrow::Cow::Borrowed(chunk.as_slice())
+            };
+            for event in apc.try_push(&live)? {
+                match event {
+                    DemuxItem::Vt(bytes) => block.live_output(&bytes),
+                    DemuxItem::Apc(control) => {
+                        let _ = block.inline(control, ctrl.client_id())?;
+                    }
+                }
+            }
+            for row in 0..block.terminal.size().1 {
+                let text = block.terminal.viewport_row_text(u32::from(row));
+                if let Some((margin, _)) = text.split_once(name) {
+                    return Ok::<_, Box<dyn std::error::Error>>(((margin.chars().count() + 3) as u16, row));
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| "The browser did not show May notes.txt")??;
+    let drag = pane.begin_drag(at).await?;
+    let (send, receive) = oneshot::channel();
+    assert!(send.send(Ok(drag)).is_ok());
+
+    let (accepted, mut claims) = tokio::sync::mpsc::unbounded_channel();
+    let promised = pane.promise_drag(move |to| accepted.send(to).unwrap()).ok_or("Missing file promise")?.offer;
+    let offer = promise::Offer::read(&serde_json::to_vec(&promised)?).unwrap();
+    assert!(offer.items.is_empty() && offer.socket.starts_with(root));
+    let destination = root.join("Dropped");
+    fs::create_dir(&destination)?;
+    let dir = destination.clone();
+    tokio::task::spawn_blocking(move || promise::claim(&offer, &dir)).await?.map_err(|e| format!("Tracker claim failed: {e:?}"))?;
+    let folder = claims.recv().await.ok_or("No destination arrived")?;
+    assert_eq!(folder.path, destination);
+    assert!(destination.read_dir()?.next().is_none());
+    pane.keep_drag(receive, folder, Instant::now() + Duration::from_secs(600)).await?;
+    assert_eq!(fs::read(destination.join(name))?, bytes);
+    assert_eq!(fs::read(source.join(name))?, bytes);
+    assert!(pane.job_id().is_none() && pane.block.lock().unwrap().upload_progress.is_none());
+    stream.close_clean().await;
+    println!("Verified browser drag bytes");
     Ok(())
 }
 

@@ -1,7 +1,11 @@
 //! OTalk chooses the menu structure. The workspace supplies the available
 //! commands and resolves each choice when the kit asks for the menus.
 
-use super::{BarBehavior, BlockKey, Menu, RexWindow, SidebarMode, app, far_host, files::FileMenu, managed_host, selected_block, the_hub};
+use super::{
+    BarBehavior, BlockKey, Menu, RexWindow, SidebarMode, app, far_host,
+    files::{DOWNLOAD, FileMenu, UPLOAD_FOLDER},
+    managed_host, selected_block, the_hub,
+};
 use crate::settings::{TEXT_SIZE, TEXT_SIZES};
 use olo_kit::{MenuItem, words};
 
@@ -205,6 +209,8 @@ impl Catalog {
             "pane.zoom_toggle" => Command::enabled(self.zoomed || self.panes > 1).checked(self.zoomed),
             "pane.broadcast_toggle" => Command::enabled(self.pane && (self.panes > 1 || self.broadcast)).checked(self.broadcast).named("Type in All Panes"),
             "pane.close" => pane.named("Close Pane"),
+            UPLOAD_FOLDER => Command::enabled(self.files).named("Upload Folder…"),
+            DOWNLOAD => Command::enabled(self.files).named("Download Selection…"),
             "files.quick_look" => Command::enabled(self.files).named("Quick Look"),
             "files.open_in_tracker" => Command::enabled(self.tracker).named(olo_kit_base::tracker::LABEL),
             "rex.routes" => always.named("Routes and Forwards…"),
@@ -241,6 +247,11 @@ impl Catalog {
             "back" => menu.item(caption, "back").key("["),
             "forward" => menu.item(caption, "forward").key("]"),
             // Only the live file picker can issue a route tied to the current selection.
+            UPLOAD_FOLDER | DOWNLOAD => {
+                let key = if id == UPLOAD_FOLDER { UPLOAD_FOLDER } else { DOWNLOAD };
+                let Some(route) = files.transfer(key).filter(|_| state.enabled) else { return menu };
+                menu.item(caption, route).keyed_as(key)
+            }
             "files.quick_look" => return menu.item(caption, files.quick_look()).english(label.to_owned()).keyed_as("files.quick_look").enabled(state.enabled && files.can_preview()),
             _ => menu.item(caption, id.to_owned()),
         };
@@ -357,6 +368,8 @@ mod tests {
                 MenuEntry::Separator,
                 item("Locate text", "terminal.find"),
                 item("Read a file", "files.menu.0:pane.insert_file"),
+                item("Upload Folder…", UPLOAD_FOLDER),
+                item("Download Selection…", DOWNLOAD),
                 item("Visit a tab", "window.select_1"),
                 item("Start", "audio.mic.choose"),
                 MenuEntry::Separator,

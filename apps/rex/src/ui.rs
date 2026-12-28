@@ -9008,7 +9008,7 @@ fn render_single_pane(
     .on_drag_move(move |e: &MouseMoveEvent, cx| {
         if e.pressed_button == Some(MouseButton::Left) && !e.modifiers.shift {
             let cell = metrics_drag.cell_at(vis_drag.bounds.get(), pad, e.position, vis_drag.shift.get());
-            if files::start_drag(&bk_drag, cell, cx) {
+            if files::start_drag(&bk_drag, cell, win_id, cx) {
                 vis_drag.drag_anchor.set(None);
                 return;
             }

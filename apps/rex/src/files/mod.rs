@@ -14,7 +14,7 @@ mod urls;
 
 pub(crate) use paths::{Directory, PathAction};
 pub(crate) use preview::CacheEntry;
-pub(crate) use provider::DragItems;
+pub(crate) use provider::{DragFolder, DragItems};
 
 const CHANGED: &str = "That pane or its connection changed.";
 const TERMINAL: &str = "com.superlogical.terminal";

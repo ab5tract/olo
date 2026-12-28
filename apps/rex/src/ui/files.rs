@@ -542,11 +542,34 @@ struct Source {
     id: uuid::Uuid,
     pane: Pane,
     items: oneshot::Receiver<Result<crate::hub::files::DragItems, String>>,
+    confirmed: oneshot::Receiver<()>,
+    until: Instant,
+    _offered: oneshot::Sender<()>,
 }
 
-// Only an opaque, single-use ID crosses the compositor. Capture the source
-// cell on press and ask for its items as the drag starts, before it can move.
+// An internal drop and a desktop claim share one source. Neither can use
+// the other one's offer, and only one can take the items.
 static SOURCE: std::sync::Mutex<Option<Source>> = std::sync::Mutex::new(None);
+
+fn take_source(id: &[u8]) -> Option<Source> {
+    SOURCE.lock().unwrap_or_else(|e| e.into_inner()).take_if(|s| s.id.as_bytes().as_slice() == id)
+}
+
+fn to_desktop(id: uuid::Uuid, window: WinId, folder: crate::hub::files::DragFolder) {
+    let Some(source) = take_source(id.as_bytes()) else { return };
+    the_hub().rt.spawn(async move {
+        // If the compositor cancelled the drag, a claim alone cannot write.
+        if source.confirmed.await.is_err() {
+            return;
+        }
+        let feedback = Feedback::start(window);
+        if let Err(e) = source.pane.keep_drag(source.items, folder, source.until).await
+            && e != "Transfer cancelled."
+        {
+            feedback.problem("Couldn’t copy the dragged files.", e);
+        }
+    });
+}
 
 #[derive(Default)]
 struct DragPress(Option<(Pane, Cell)>);
@@ -555,7 +578,7 @@ pub(super) fn remember_press(key: &BlockKey, cell: Cell, shift: bool, cx: &mut W
     cx.window_state::<DragPress>().0 = if shift { None } else { the_hub().file_pane(key).ok().filter(Pane::can_drag).map(|p| (p, cell)) };
 }
 
-pub(super) fn start_drag(key: &BlockKey, cell: Cell, cx: &mut WindowCx) -> bool {
+pub(super) fn start_drag(key: &BlockKey, cell: Cell, window: WinId, cx: &mut WindowCx) -> bool {
     let press = &mut cx.window_state::<DragPress>().0;
     if !press.as_ref().is_some_and(|(p, at)| &p.key == key && *at != cell) {
         return false;
@@ -565,6 +588,16 @@ pub(super) fn start_drag(key: &BlockKey, cell: Cell, cx: &mut WindowCx) -> bool 
         return false;
     }
     let id = uuid::Uuid::new_v4();
+    let until = Instant::now() + Duration::from_secs(600);
+    let mut types = vec![(PANE_ITEM.into(), Arc::<[u8]>::from(id.as_bytes().as_slice()))];
+    let mut token = None;
+    if crate::alternate::profile().is_some()
+        && let Some(promise) = pane.promise_drag(move |folder| to_desktop(id, window, folder))
+        && let Ok(data) = serde_json::to_vec(&promise.offer)
+    {
+        types.push((olo_kit_base::promise::MIME.into(), data.into()));
+        token = Some(promise.offer.token);
+    }
     let (mut send, items) = oneshot::channel();
     let read = pane.clone();
     the_hub().rt.spawn(async move {
@@ -573,14 +606,29 @@ pub(super) fn start_drag(key: &BlockKey, cell: Cell, cx: &mut WindowCx) -> bool 
             rows = read.begin_drag(at) => { let _ = send.send(rows); }
         }
     });
-    *SOURCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Source { id, pane, items });
-    let done = cx.start_drag(olo_kit::OutgoingDrag { types: vec![(PANE_ITEM.into(), Arc::from(id.as_bytes().as_slice()))], copy: true, move_: false, ask: false, icon: None });
+    let (copied, confirmed) = oneshot::channel();
+    let (offered, taken) = oneshot::channel();
+    *SOURCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Source { id, pane, items, confirmed, until, _offered: offered });
+    let done = cx.start_drag(olo_kit::OutgoingDrag { types, copy: true, move_: false, ask: false, icon: None });
     the_hub().rt.spawn(async move {
-        if done.await.ok().flatten().is_some() {
-            // A destination on another window looper may still be reading the offer.
-            tokio::time::sleep(Duration::from_secs(5)).await;
+        let finish = async {
+            if matches!(done.await, Ok(Some(DragAction::Copy))) {
+                let _ = copied.send(());
+                // The destination can still be reading the offer after release.
+                if token.is_some() {
+                    let _ = taken.await;
+                } else {
+                    let _ = tokio::time::timeout(Duration::from_secs(5), taken).await;
+                }
+            }
+        };
+        let _ = tokio::time::timeout_at(until.into(), finish).await;
+        drop(take_source(id.as_bytes()));
+        if let Some(token) = token
+            && let Some(held) = olo_kit_base::promise::hold(&token)
+        {
+            held.use_up();
         }
-        SOURCE.lock().unwrap_or_else(|e| e.into_inner()).take_if(|s| s.id == id);
     });
     true
 }
@@ -658,7 +706,7 @@ impl RexWindow {
         let pane = dest.pane;
         match drop.mime.as_str() {
             PANE_ITEM if drop.from_us => {
-                let source = SOURCE.lock().unwrap_or_else(|e| e.into_inner()).take_if(|s| s.id.as_bytes().as_slice() == drop.data.as_slice());
+                let source = take_source(&drop.data);
                 let Some(source) = source else { return };
                 let feedback = Feedback::start(self.id);
                 the_hub().rt.spawn(async move {
@@ -713,8 +761,8 @@ impl RexWindow {
     }
 }
 
-const UPLOAD_FOLDER: &str = "files.upload_folder";
-const DOWNLOAD: &str = "files.download";
+pub(super) const UPLOAD_FOLDER: &str = "files.upload_folder";
+pub(super) const DOWNLOAD: &str = "files.download";
 const OPEN: &str = "files.open_selection";
 
 pub(super) fn extend_menu(mut menu: Menu, pane: &Pane) -> Menu {
@@ -902,6 +950,8 @@ impl FileMenu {
             "pane.go_to_directory" => p.is_terminal() && p.can_insert() && p.supports("list_dir") && p.supports("input_mode") && p.supports("process") && p.supports("write"),
             "pane.insert_path" => p.is_terminal() && p.can_insert() && p.supports("list_dir") && p.supports("write"),
             "pane.insert_file" | "pane.insert_photo" => p.can_send_files(),
+            UPLOAD_FOLDER => p.upload_folder().is_some(),
+            DOWNLOAD => p.can_copy_tree(false) && (p.supports("selected") || p.is_terminal() && self.selected),
             "files.quick_look" => p.can_preview(self.selected),
             "pane.copy_id" => true,
             _ => false,
@@ -933,6 +983,10 @@ impl FileMenu {
         self.item(menu.separator(), "Copy Pane ID", "pane.copy_id")
     }
 
+    pub(super) fn transfer(&self, command: &'static str) -> Option<String> {
+        self.enabled(command).then(|| format!("files.menu.{}:{command}", self.serial))
+    }
+
     pub(super) fn quick_look(&self) -> String {
         format!("files.menu.{}:files.quick_look", self.serial)
     }
@@ -958,6 +1012,11 @@ impl RexWindow {
             && self.terminals_shown.get()
             && self.overlay.is_none()
         {
+            if let Some(pane) = self.file_menu.pane.as_ref()
+                && file_menu_command(pane, action, self.id)
+            {
+                return;
+            }
             self.execute_action(action, None, cx);
         } else {
             Feedback::start(self.id).problem("Couldn’t use the Files menu.", "The pane or selection changed. Open the menu again.");
@@ -1032,6 +1091,38 @@ mod tests {
         assert_eq!(picks[0].path, "/work/File");
         assert_eq!(recent_rows(&dir, PathAction::Insert, "", false).len(), 2);
         assert_eq!(recent_rows(&dir, PathAction::Insert, "", true).len(), 3);
+    }
+
+    #[test]
+    fn folder_transfer_commands_require_a_remote_pane_and_the_selected_file() {
+        let hub = RexHub::test_offline(|_| {});
+        let (ctrl, mut peer) = hub.rt.block_on(hub.test_requests_at(Some(75)));
+        hub.rt.block_on(async {
+            let offer = async {
+                let (call, reply) = peer.recv().await.unwrap();
+                assert_eq!(call["method"], "block_creator.list");
+                reply
+                    .send(json!({"creators":[{
+                        "name":"com.superlogical.fs","flavors":[{"flavor":"com.superlogical.fs.fs"}],
+                        "api":{"methods":{"download_begin":{},"upload_begin":{}}}
+                    }]}))
+                    .unwrap();
+            };
+            let (catalog, _) = tokio::join!(ctrl.block_creator_list(), offer);
+            catalog.unwrap();
+        });
+        let key = crate::hub::files::install_test_pane(&hub, ctrl);
+        let mut files = FileMenu { serial: 8, pane: Some(hub.file_pane(&key).unwrap()), selected: false };
+        hub.state.lock().unwrap().blocks[&key].lock().unwrap().pwd = "/plans".into();
+        assert_eq!(files.transfer(UPLOAD_FOLDER).as_deref(), Some("files.menu.8:files.upload_folder"));
+        assert_eq!(files.command("8:files.upload_folder", Some(&key)), Some(UPLOAD_FOLDER));
+        assert!(files.transfer(DOWNLOAD).is_none());
+        files.selected = true;
+        assert_eq!(files.transfer(DOWNLOAD).as_deref(), Some("files.menu.8:files.download"));
+        assert!(files.command("8:files.download", Some(&key)).is_none(), "selection disappeared");
+        hub.state.lock().unwrap().hosts.get_mut(&key.host_key).unwrap().is_local = true;
+        files.pane = Some(hub.file_pane(&key).unwrap());
+        assert!(files.transfer(UPLOAD_FOLDER).is_none() && files.transfer(DOWNLOAD).is_none());
     }
 
     #[test]
