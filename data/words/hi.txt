@@ -39745,3 +39745,186 @@ ctrl+b>s या resize/left
 
 {} · {} connections
 {} · {} कनेक्शन
+
+Arrange Panes
+पैनल व्यवस्थित करें
+
+Arrange Panes…
+पैनल व्यवस्थित करें…
+
+Ask this server’s administrator to restart it.
+इस सर्वर के व्यवस्थापक से इसे रीस्टार्ट करने को कहें।
+
+Bring your settings
+अपनी सेटिंग आयात करें
+
+Check the HTTP server address.
+HTTP सर्वर का पता जाँचें।
+
+Check the key for {}:{} before connecting.\n{} · {}
+जुड़ने से पहले {}:{} की कुंजी जाँचें।\n{} · {}
+
+Choose New Session to start a shell. Use the Hosts menu to connect to a remote computer.
+शेल शुरू करने के लिए “नया सत्र” चुनें। दूरस्थ कंप्यूटर से जुड़ने के लिए “होस्ट” मेनू का इस्तेमाल करें।
+
+Choose a Host
+होस्ट चुनें
+
+Choose a terminal configuration file and review its settings before importing them.
+टर्मिनल की कॉन्फ़िगरेशन फ़ाइल चुनें और सेटिंग आयात करने से पहले उनकी समीक्षा करें।
+
+Choose a theme and font. You can change them later in Olo Rex Client Preferences.
+थीम और फ़ॉन्ट चुनें। आप इन्हें बाद में Olo Rex Client की वरीयताओं में बदल सकते हैं।
+
+Choose an HTTP proxy address without a password.
+बिना पासवर्ड वाला HTTP प्रॉक्सी पता चुनें।
+
+Choose an available host by name or ID.
+नाम या आईडी से उपलब्ध होस्ट चुनें।
+
+Choose an unpinned workspace first.
+पहले ऐसा कार्यक्षेत्र चुनें जो पिन न किया गया हो।
+
+Choose the Rex workspace first.
+पहले Rex का कार्यक्षेत्र चुनें।
+
+Choose your coding agents
+अपने कोडिंग एजेंट चुनें
+
+Connect a device
+डिवाइस जोड़ें
+
+Connected host
+जुड़ा हुआ होस्ट
+
+Couldn’t reach the desktop settings service.
+डेस्कटॉप की सेटिंग सेवा से संपर्क नहीं हो सका।
+
+Couldn’t restore the forward
+पोर्ट फ़ॉरवर्ड बहाल नहीं हो सका
+
+Create an invitation, then compare the codes on both devices before you accept.
+निमंत्रण बनाएँ। स्वीकार करने से पहले दोनों डिवाइस के कोड मिलाएँ।
+
+Display P3 when available
+उपलब्ध होने पर Display P3
+
+Forward selection cancelled.
+पोर्ट फ़ॉरवर्ड का चयन रद्द किया गया।
+
+Host selection cancelled.
+होस्ट का चयन रद्द किया गया।
+
+Hosts ({}/{})
+होस्ट ({}/{})
+
+Keep related terminals together in a session. You can leave setup at any time and return from the Olo Rex Client menu.
+संबंधित टर्मिनल एक ही सत्र में रखें। आप सेटअप कभी भी छोड़ सकते हैं और Olo Rex Client मेनू से फिर शुरू कर सकते हैं।
+
+Listed host
+सूची में शामिल होस्ट
+
+Make the terminal easy to read
+टर्मिनल का टेक्स्ट पढ़ना आसान बनाएँ
+
+Manage this custom socket on the server.
+इस कस्टम सॉकेट को सर्वर पर प्रबंधित करें।
+
+More than one host has this name. Use its ID.
+इस नाम के एक से ज़्यादा होस्ट हैं। होस्ट की आईडी इस्तेमाल करें।
+
+Olo Rex Client (otalk)
+Olo Rex Client (otalk)
+
+Olo Rex Client Commands and Shortcuts
+Olo Rex Client की कमांड और शॉर्टकट
+
+Olo Rex Client Diagnostics
+Olo Rex Client का निदान
+
+Olo Rex Client Preferences
+Olo Rex Client की वरीयताएँ
+
+Open a session on this host first.
+पहले इस होस्ट पर सत्र खोलें।
+
+Pane {} · {}
+पैनल {} · {}
+
+Restart Rex on {}? Open sessions on this server · {}\n{}
+{} पर Rex रीस्टार्ट करें? इस सर्वर पर खुले सत्र · {}\n{}
+
+Restarting the server ends every program in its open sessions.
+सर्वर रीस्टार्ट करने पर उसके खुले सत्रों के सभी प्रोग्राम बंद हो जाएँगे।
+
+Restarting the shared server needs administrator access and ends everyone’s programs.
+साझा सर्वर रीस्टार्ट करने के लिए व्यवस्थापक की अनुमति चाहिए। रीस्टार्ट करने पर सभी के प्रोग्राम बंद हो जाएँगे।
+
+Review the instructions Rex can add to each agent. Setup won’t start an agent.
+हर एजेंट के लिए Rex जो निर्देश जोड़ सकता है, उनकी समीक्षा करें। सेटअप किसी एजेंट को शुरू नहीं करेगा।
+
+Rex hasn’t confirmed that the forward stopped.
+Rex ने पोर्ट फ़ॉरवर्ड बंद होने की पुष्टि नहीं की है।
+
+Rex hasn’t confirmed the connection. Check the host’s status.
+Rex ने कनेक्शन की पुष्टि नहीं की है। होस्ट की स्थिति जाँचें।
+
+Session relay
+सत्र का रिले
+
+Session server
+सत्र का सर्वर
+
+Show All Hosts
+सभी होस्ट दिखाएँ
+
+Show Keys
+कुंजियाँ दिखाएँ
+
+That forward is no longer open.
+यह पोर्ट फ़ॉरवर्ड अब चालू नहीं है।
+
+The desktop didn’t confirm the removal.
+डेस्कटॉप ने हटाने की पुष्टि नहीं की।
+
+The host or its connection changed. Choose the host again.
+होस्ट या उसका कनेक्शन बदल गया है। होस्ट फिर चुनें।
+
+The host was disconnected.
+होस्ट का कनेक्शन टूट गया।
+
+The managed service didn’t confirm the restart. Check its Server window.
+प्रबंधित सेवा ने रीस्टार्ट की पुष्टि नहीं की। उसकी “सर्वर” विंडो जाँचें।
+
+The proxy returned an incomplete HTTP response.
+प्रॉक्सी ने अधूरा HTTP जवाब दिया।
+
+The request was cancelled.
+अनुरोध रद्द किया गया।
+
+The selected host is unavailable.
+चुना गया होस्ट उपलब्ध नहीं है।
+
+The sign-in message was too long.
+साइन इन करने का संदेश बहुत लंबा था।
+
+The workspace closed.
+कार्यक्षेत्र बंद हो गया।
+
+There’s no available host for this action.
+इस कार्रवाई के लिए कोई होस्ट उपलब्ध नहीं है।
+
+This host has no open forwards.
+इस होस्ट पर कोई पोर्ट फ़ॉरवर्ड चालू नहीं है।
+
+Unknown SSH Host Key
+अज्ञात SSH होस्ट कुंजी
+
+Your workspace is ready
+आपका कार्यक्षेत्र तैयार है
+
+{} more streams
+{} और स्ट्रीम
+
+“{}” and “{}” connect to the same Rex server.
+“{}” और “{}” एक ही Rex सर्वर से जुड़ते हैं।

@@ -39378,3 +39378,186 @@ ctrl+b>s または resize/left
 
 {} · {} connections
 {} · 接続数 {}
+
+Arrange Panes
+ペインを配置
+
+Arrange Panes…
+ペインを配置…
+
+Ask this server’s administrator to restart it.
+このサーバーの管理者に再起動を依頼してください。
+
+Bring your settings
+設定を引き継ぐ
+
+Check the HTTP server address.
+HTTP サーバーのアドレスを確認してください。
+
+Check the key for {}:{} before connecting.\n{} · {}
+接続する前に {}:{} の鍵を確認してください。\n{} · {}
+
+Choose New Session to start a shell. Use the Hosts menu to connect to a remote computer.
+「新しいセッション」を選ぶとシェルが起動します。リモートコンピューターに接続するには「ホスト」メニューを使います。
+
+Choose a Host
+ホストを選択
+
+Choose a terminal configuration file and review its settings before importing them.
+ターミナルの設定ファイルを選び、読み込む前に設定内容を確認してください。
+
+Choose a theme and font. You can change them later in Olo Rex Client Preferences.
+テーマとフォントを選んでください。後から Olo Rex Client の環境設定で変更できます。
+
+Choose an HTTP proxy address without a password.
+パスワードを含まない HTTP プロキシのアドレスを指定してください。
+
+Choose an available host by name or ID.
+利用できるホストを名前または ID で選んでください。
+
+Choose an unpinned workspace first.
+先にピン留めされていないワークスペースを選んでください。
+
+Choose the Rex workspace first.
+先に Rex のワークスペースを選んでください。
+
+Choose your coding agents
+コーディングエージェントを選択
+
+Connect a device
+デバイスを接続
+
+Connected host
+接続中のホスト
+
+Couldn’t reach the desktop settings service.
+デスクトップの設定サービスに接続できませんでした。
+
+Couldn’t restore the forward
+転送を復元できませんでした
+
+Create an invitation, then compare the codes on both devices before you accept.
+招待を作成し、承認する前に両方のデバイスのコードを照合してください。
+
+Display P3 when available
+利用できる場合は Display P3 を使用
+
+Forward selection cancelled.
+転送の選択をキャンセルしました。
+
+Host selection cancelled.
+ホストの選択をキャンセルしました。
+
+Hosts ({}/{})
+ホスト（{}/{}）
+
+Keep related terminals together in a session. You can leave setup at any time and return from the Olo Rex Client menu.
+関連するターミナルを 1 つのセッションにまとめられます。設定はいつでも中断でき、Olo Rex Client メニューから再開できます。
+
+Listed host
+一覧のホスト
+
+Make the terminal easy to read
+ターミナルを読みやすくする
+
+Manage this custom socket on the server.
+このカスタムソケットはサーバー側で管理してください。
+
+More than one host has this name. Use its ID.
+同じ名前のホストが複数あります。ID を使ってください。
+
+Olo Rex Client (otalk)
+Olo Rex Client (otalk)
+
+Olo Rex Client Commands and Shortcuts
+Olo Rex Client のコマンドとショートカット
+
+Olo Rex Client Diagnostics
+Olo Rex Client の診断情報
+
+Olo Rex Client Preferences
+Olo Rex Client の環境設定
+
+Open a session on this host first.
+先にこのホストでセッションを開いてください。
+
+Pane {} · {}
+ペイン {} · {}
+
+Restart Rex on {}? Open sessions on this server · {}\n{}
+{} の Rex を再起動しますか？ このサーバーで開いているセッション · {}\n{}
+
+Restarting the server ends every program in its open sessions.
+サーバーを再起動すると、開いているセッション内のすべてのプログラムが終了します。
+
+Restarting the shared server needs administrator access and ends everyone’s programs.
+共有サーバーの再起動には管理者権限が必要です。再起動すると、全ユーザーのプログラムが終了します。
+
+Review the instructions Rex can add to each agent. Setup won’t start an agent.
+Rex が各エージェントに追加できる指示を確認してください。設定中にエージェントが起動することはありません。
+
+Rex hasn’t confirmed that the forward stopped.
+Rex は転送の停止をまだ確認できていません。
+
+Rex hasn’t confirmed the connection. Check the host’s status.
+Rex は接続をまだ確認できていません。ホストの状態を確認してください。
+
+Session relay
+セッションの中継
+
+Session server
+セッションサーバー
+
+Show All Hosts
+すべてのホストを表示
+
+Show Keys
+キーを表示
+
+That forward is no longer open.
+この転送はすでに終了しています。
+
+The desktop didn’t confirm the removal.
+デスクトップから削除の確認が届きませんでした。
+
+The host or its connection changed. Choose the host again.
+ホストまたは接続が変わりました。ホストを選び直してください。
+
+The host was disconnected.
+ホストとの接続が切れました。
+
+The managed service didn’t confirm the restart. Check its Server window.
+管理対象のサービスから再起動の確認が届きませんでした。「サーバー」ウィンドウを確認してください。
+
+The proxy returned an incomplete HTTP response.
+プロキシからの HTTP 応答が不完全です。
+
+The request was cancelled.
+リクエストをキャンセルしました。
+
+The selected host is unavailable.
+選択したホストは利用できません。
+
+The sign-in message was too long.
+サインインメッセージが長すぎます。
+
+The workspace closed.
+ワークスペースが閉じました。
+
+There’s no available host for this action.
+この操作に使えるホストがありません。
+
+This host has no open forwards.
+このホストで有効な転送はありません。
+
+Unknown SSH Host Key
+未知の SSH ホスト鍵
+
+Your workspace is ready
+ワークスペースの準備ができました
+
+{} more streams
+ほか {} 本のストリーム
+
+“{}” and “{}” connect to the same Rex server.
+「{}」と「{}」は同じ Rex サーバーに接続します。

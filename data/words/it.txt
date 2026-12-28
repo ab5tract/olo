@@ -39749,3 +39749,186 @@ ctrl+b>s o resize/left
 
 {} · {} connections
 {} · {} connessioni
+
+Arrange Panes
+Disponi riquadri
+
+Arrange Panes…
+Disponi riquadri…
+
+Ask this server’s administrator to restart it.
+Chiedi all’amministratore del server di riavviarlo.
+
+Bring your settings
+Importa le tue impostazioni
+
+Check the HTTP server address.
+Controlla l’indirizzo del server HTTP.
+
+Check the key for {}:{} before connecting.\n{} · {}
+Controlla la chiave di {}:{} prima di connetterti.\n{} · {}
+
+Choose New Session to start a shell. Use the Hosts menu to connect to a remote computer.
+Scegli Nuova sessione per avviare una shell. Usa il menu Host per connetterti a un computer remoto.
+
+Choose a Host
+Scegli un host
+
+Choose a terminal configuration file and review its settings before importing them.
+Scegli un file di configurazione del terminale e controlla le impostazioni prima di importarle.
+
+Choose a theme and font. You can change them later in Olo Rex Client Preferences.
+Scegli un tema e un carattere. Puoi cambiarli in seguito in Preferenze di Olo Rex Client.
+
+Choose an HTTP proxy address without a password.
+Scegli un indirizzo del proxy HTTP senza password.
+
+Choose an available host by name or ID.
+Scegli un host disponibile per nome o ID.
+
+Choose an unpinned workspace first.
+Prima scegli un’area di lavoro non fissata.
+
+Choose the Rex workspace first.
+Prima scegli l’area di lavoro di Rex.
+
+Choose your coding agents
+Scegli gli agenti di programmazione
+
+Connect a device
+Connetti un dispositivo
+
+Connected host
+Host connesso
+
+Couldn’t reach the desktop settings service.
+Impossibile contattare il servizio delle impostazioni del desktop.
+
+Couldn’t restore the forward
+Impossibile ripristinare l’inoltro
+
+Create an invitation, then compare the codes on both devices before you accept.
+Crea un invito e confronta i codici sui due dispositivi prima di accettare.
+
+Display P3 when available
+Display P3 quando disponibile
+
+Forward selection cancelled.
+Selezione dell’inoltro annullata.
+
+Host selection cancelled.
+Selezione dell’host annullata.
+
+Hosts ({}/{})
+Host ({}/{})
+
+Keep related terminals together in a session. You can leave setup at any time and return from the Olo Rex Client menu.
+Raggruppa i terminali correlati in una sessione. Puoi uscire dalla configurazione in qualsiasi momento e riprenderla dal menu Olo Rex Client.
+
+Listed host
+Host nell’elenco
+
+Make the terminal easy to read
+Migliora la leggibilità del terminale
+
+Manage this custom socket on the server.
+Gestisci questo socket personalizzato sul server.
+
+More than one host has this name. Use its ID.
+Più host hanno questo nome. Usa l’ID dell’host.
+
+Olo Rex Client (otalk)
+Olo Rex Client (otalk)
+
+Olo Rex Client Commands and Shortcuts
+Comandi e abbreviazioni di Olo Rex Client
+
+Olo Rex Client Diagnostics
+Diagnostica di Olo Rex Client
+
+Olo Rex Client Preferences
+Preferenze di Olo Rex Client
+
+Open a session on this host first.
+Prima apri una sessione su questo host.
+
+Pane {} · {}
+Riquadro {} · {}
+
+Restart Rex on {}? Open sessions on this server · {}\n{}
+Riavviare Rex su {}? Sessioni aperte su questo server · {}\n{}
+
+Restarting the server ends every program in its open sessions.
+Il riavvio del server chiude tutti i programmi nelle sessioni aperte.
+
+Restarting the shared server needs administrator access and ends everyone’s programs.
+Per riavviare il server condiviso servono i privilegi di amministratore. Il riavvio chiude i programmi di tutti gli utenti.
+
+Review the instructions Rex can add to each agent. Setup won’t start an agent.
+Controlla le istruzioni che Rex può aggiungere a ciascun agente. La configurazione non avvierà alcun agente.
+
+Rex hasn’t confirmed that the forward stopped.
+Rex non ha confermato l’arresto dell’inoltro.
+
+Rex hasn’t confirmed the connection. Check the host’s status.
+Rex non ha confermato la connessione. Controlla lo stato dell’host.
+
+Session relay
+Inoltro tramite il server della sessione
+
+Session server
+Server della sessione
+
+Show All Hosts
+Mostra tutti gli host
+
+Show Keys
+Mostra tasti
+
+That forward is no longer open.
+Questo inoltro non è più aperto.
+
+The desktop didn’t confirm the removal.
+Il desktop non ha confermato la rimozione.
+
+The host or its connection changed. Choose the host again.
+L’host o la connessione sono cambiati. Scegli di nuovo l’host.
+
+The host was disconnected.
+L’host è stato disconnesso.
+
+The managed service didn’t confirm the restart. Check its Server window.
+Il servizio gestito non ha confermato il riavvio. Controlla la finestra Server.
+
+The proxy returned an incomplete HTTP response.
+Il proxy ha inviato una risposta HTTP incompleta.
+
+The request was cancelled.
+La richiesta è stata annullata.
+
+The selected host is unavailable.
+L’host selezionato non è disponibile.
+
+The sign-in message was too long.
+Il messaggio di accesso era troppo lungo.
+
+The workspace closed.
+L’area di lavoro è stata chiusa.
+
+There’s no available host for this action.
+Nessun host disponibile per questa azione.
+
+This host has no open forwards.
+Questo host non ha inoltri aperti.
+
+Unknown SSH Host Key
+Chiave dell’host SSH sconosciuta
+
+Your workspace is ready
+La tua area di lavoro è pronta
+
+{} more streams
+Altri {} flussi
+
+“{}” and “{}” connect to the same Rex server.
+“{}” e “{}” si connettono allo stesso server Rex.

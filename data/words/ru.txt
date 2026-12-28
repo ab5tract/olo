@@ -40479,3 +40479,186 @@ ctrl+b>s или resize/left
 
 {} · {} connections
 {} · Соединений: {}
+
+Arrange Panes
+Упорядочить панели
+
+Arrange Panes…
+Упорядочить панели…
+
+Ask this server’s administrator to restart it.
+Попросите администратора этого сервера перезапустить его.
+
+Bring your settings
+Перенесите свои настройки
+
+Check the HTTP server address.
+Проверьте адрес HTTP-сервера.
+
+Check the key for {}:{} before connecting.\n{} · {}
+Перед подключением проверьте ключ узла {}:{}.\n{} · {}
+
+Choose New Session to start a shell. Use the Hosts menu to connect to a remote computer.
+Чтобы запустить оболочку, выберите «Новый сеанс». Для подключения к удалённому компьютеру откройте меню «Узлы».
+
+Choose a Host
+Выберите узел
+
+Choose a terminal configuration file and review its settings before importing them.
+Выберите файл конфигурации терминала и проверьте настройки перед импортом.
+
+Choose a theme and font. You can change them later in Olo Rex Client Preferences.
+Выберите тему и шрифт. Позже их можно изменить в настройках Olo Rex Client.
+
+Choose an HTTP proxy address without a password.
+Укажите адрес HTTP-прокси без пароля.
+
+Choose an available host by name or ID.
+Выберите доступный узел по имени или идентификатору.
+
+Choose an unpinned workspace first.
+Сначала выберите незакреплённое рабочее пространство.
+
+Choose the Rex workspace first.
+Сначала выберите рабочее пространство Rex.
+
+Choose your coding agents
+Выберите агентов для работы с кодом
+
+Connect a device
+Подключите устройство
+
+Connected host
+Подключённый узел
+
+Couldn’t reach the desktop settings service.
+Не удалось связаться со службой настроек рабочего стола.
+
+Couldn’t restore the forward
+Не удалось восстановить перенаправление порта
+
+Create an invitation, then compare the codes on both devices before you accept.
+Создайте приглашение и сравните коды на обоих устройствах, прежде чем принять его.
+
+Display P3 when available
+Использовать Display P3 при наличии
+
+Forward selection cancelled.
+Выбор перенаправления отменён.
+
+Host selection cancelled.
+Выбор узла отменён.
+
+Hosts ({}/{})
+Узлы ({} из {})
+
+Keep related terminals together in a session. You can leave setup at any time and return from the Olo Rex Client menu.
+Объединяйте связанные терминалы в один сеанс. Настройку можно прервать в любой момент и продолжить из меню Olo Rex Client.
+
+Listed host
+Узел из списка
+
+Make the terminal easy to read
+Настройте терминал для удобного чтения
+
+Manage this custom socket on the server.
+Управляйте этим нестандартным сокетом на сервере.
+
+More than one host has this name. Use its ID.
+Это имя есть у нескольких узлов. Укажите идентификатор нужного узла.
+
+Olo Rex Client (otalk)
+Olo Rex Client (otalk)
+
+Olo Rex Client Commands and Shortcuts
+Команды и сочетания клавиш Olo Rex Client
+
+Olo Rex Client Diagnostics
+Диагностика Olo Rex Client
+
+Olo Rex Client Preferences
+Настройки Olo Rex Client
+
+Open a session on this host first.
+Сначала откройте сеанс на этом узле.
+
+Pane {} · {}
+Панель {} · {}
+
+Restart Rex on {}? Open sessions on this server · {}\n{}
+Перезапустить Rex на узле {}? Открытых сеансов на сервере · {}\n{}
+
+Restarting the server ends every program in its open sessions.
+При перезапуске сервера завершатся все программы в его открытых сеансах.
+
+Restarting the shared server needs administrator access and ends everyone’s programs.
+Чтобы перезапустить общий сервер, нужны права администратора. При этом завершатся программы всех пользователей.
+
+Review the instructions Rex can add to each agent. Setup won’t start an agent.
+Проверьте инструкции, которые Rex может добавить для каждого агента. Во время настройки агенты не запускаются.
+
+Rex hasn’t confirmed that the forward stopped.
+Rex не подтвердил остановку перенаправления порта.
+
+Rex hasn’t confirmed the connection. Check the host’s status.
+Rex не подтвердил подключение. Проверьте состояние узла.
+
+Session relay
+Ретранслятор сеанса
+
+Session server
+Сервер сеанса
+
+Show All Hosts
+Показать все узлы
+
+Show Keys
+Показать клавиши
+
+That forward is no longer open.
+Это перенаправление уже закрыто.
+
+The desktop didn’t confirm the removal.
+Рабочий стол не подтвердил удаление.
+
+The host or its connection changed. Choose the host again.
+Узел или подключение к нему изменились. Выберите узел заново.
+
+The host was disconnected.
+Узел отключён.
+
+The managed service didn’t confirm the restart. Check its Server window.
+Управляемая служба не подтвердила перезапуск. Проверьте её состояние в окне «Сервер».
+
+The proxy returned an incomplete HTTP response.
+Прокси-сервер вернул неполный ответ HTTP.
+
+The request was cancelled.
+Запрос отменён.
+
+The selected host is unavailable.
+Выбранный узел недоступен.
+
+The sign-in message was too long.
+Сообщение для входа слишком длинное.
+
+The workspace closed.
+Рабочее пространство закрыто.
+
+There’s no available host for this action.
+Для этого действия нет доступных узлов.
+
+This host has no open forwards.
+На этом узле нет активных перенаправлений портов.
+
+Unknown SSH Host Key
+Неизвестный ключ узла SSH
+
+Your workspace is ready
+Рабочее пространство готово
+
+{} more streams
+Другие потоки · {}
+
+“{}” and “{}” connect to the same Rex server.
+«{}» и «{}» подключаются к одному серверу Rex.

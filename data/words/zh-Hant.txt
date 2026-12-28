@@ -39378,3 +39378,186 @@ ctrl+b>s 或 resize/left
 
 {} · {} connections
 {} · {} 個連線
+
+Arrange Panes
+排列窗格
+
+Arrange Panes…
+排列窗格…
+
+Ask this server’s administrator to restart it.
+請聯絡伺服器管理員協助重新啟動。
+
+Bring your settings
+匯入您的設定
+
+Check the HTTP server address.
+請檢查 HTTP 伺服器位址。
+
+Check the key for {}:{} before connecting.\n{} · {}
+連線前，請核對 {}:{} 的金鑰。\n{} · {}
+
+Choose New Session to start a shell. Use the Hosts menu to connect to a remote computer.
+選擇「新增工作階段」啟動 Shell。如要連線至遠端電腦，請使用「主機」選單。
+
+Choose a Host
+選擇主機
+
+Choose a terminal configuration file and review its settings before importing them.
+請選擇終端機設定檔，匯入前先檢查其中的設定。
+
+Choose a theme and font. You can change them later in Olo Rex Client Preferences.
+選擇佈景主題和字型。您可以稍後在「Olo Rex Client 偏好設定」中變更。
+
+Choose an HTTP proxy address without a password.
+請選擇不含密碼的 HTTP 代理伺服器位址。
+
+Choose an available host by name or ID.
+請依名稱或 ID 選擇可用的主機。
+
+Choose an unpinned workspace first.
+請先選擇未固定的工作區。
+
+Choose the Rex workspace first.
+請先選擇 Rex 工作區。
+
+Choose your coding agents
+選擇程式設計代理
+
+Connect a device
+連接裝置
+
+Connected host
+已連線的主機
+
+Couldn’t reach the desktop settings service.
+無法連線至桌面設定服務。
+
+Couldn’t restore the forward
+無法恢復連接埠轉送
+
+Create an invitation, then compare the codes on both devices before you accept.
+建立邀請，核對兩台裝置上的驗證碼，確認相符後再接受。
+
+Display P3 when available
+可用時使用 Display P3
+
+Forward selection cancelled.
+已取消選擇連接埠轉送。
+
+Host selection cancelled.
+已取消選擇主機。
+
+Hosts ({}/{})
+主機（{}/{}）
+
+Keep related terminals together in a session. You can leave setup at any time and return from the Olo Rex Client menu.
+將相關終端機放在同一個工作階段。您可以隨時離開設定精靈，之後再從「Olo Rex Client」選單返回。
+
+Listed host
+清單中的主機
+
+Make the terminal easy to read
+讓終端機內容更清晰易讀
+
+Manage this custom socket on the server.
+請在伺服器上管理這個自訂通訊端。
+
+More than one host has this name. Use its ID.
+多台主機使用此名稱。請改用主機 ID。
+
+Olo Rex Client (otalk)
+Olo Rex Client (otalk)
+
+Olo Rex Client Commands and Shortcuts
+Olo Rex Client 指令與快速鍵
+
+Olo Rex Client Diagnostics
+Olo Rex Client 診斷
+
+Olo Rex Client Preferences
+Olo Rex Client 偏好設定
+
+Open a session on this host first.
+請先在這台主機上開啟工作階段。
+
+Pane {} · {}
+窗格 {} · {}
+
+Restart Rex on {}? Open sessions on this server · {}\n{}
+要重新啟動 {} 上的 Rex 嗎？這台伺服器上開啟的工作階段數 · {}\n{}
+
+Restarting the server ends every program in its open sessions.
+重新啟動伺服器會結束所有工作階段中的程式。
+
+Restarting the shared server needs administrator access and ends everyone’s programs.
+重新啟動共用伺服器需要管理員權限，並會結束所有使用者正在執行的程式。
+
+Review the instructions Rex can add to each agent. Setup won’t start an agent.
+請檢查 Rex 可為各個代理程式新增的指令。設定精靈不會啟動代理程式。
+
+Rex hasn’t confirmed that the forward stopped.
+Rex 尚未確認連接埠轉送已停止。
+
+Rex hasn’t confirmed the connection. Check the host’s status.
+Rex 尚未確認連線。請檢查主機狀態。
+
+Session relay
+工作階段中繼
+
+Session server
+工作階段伺服器
+
+Show All Hosts
+顯示所有主機
+
+Show Keys
+顯示按鍵
+
+That forward is no longer open.
+這個連接埠轉送已關閉。
+
+The desktop didn’t confirm the removal.
+桌面尚未確認移除操作。
+
+The host or its connection changed. Choose the host again.
+主機或其連線已變更。請重新選擇主機。
+
+The host was disconnected.
+主機已中斷連線。
+
+The managed service didn’t confirm the restart. Check its Server window.
+受管理的服務尚未確認重新啟動。請查看其「伺服器」視窗。
+
+The proxy returned an incomplete HTTP response.
+代理伺服器傳回的 HTTP 回應不完整。
+
+The request was cancelled.
+已取消要求。
+
+The selected host is unavailable.
+所選主機無法使用。
+
+The sign-in message was too long.
+登入訊息過長。
+
+The workspace closed.
+工作區已關閉。
+
+There’s no available host for this action.
+沒有可用於此操作的主機。
+
+This host has no open forwards.
+這台主機沒有已啟用的連接埠轉送。
+
+Unknown SSH Host Key
+未知的 SSH 主機金鑰
+
+Your workspace is ready
+工作區已就緒
+
+{} more streams
+另有 {} 個資料流
+
+“{}” and “{}” connect to the same Rex server.
+「{}」和「{}」連線至同一台 Rex 伺服器。

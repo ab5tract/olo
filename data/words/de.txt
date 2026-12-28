@@ -39744,3 +39744,186 @@ ctrl+b>s oder resize/left
 
 {} · {} connections
 {} · {} Verbindungen
+
+Arrange Panes
+Bereiche anordnen
+
+Arrange Panes…
+Bereiche anordnen …
+
+Ask this server’s administrator to restart it.
+Bitten Sie den Administrator dieses Servers, ihn neu zu starten.
+
+Bring your settings
+Einstellungen übernehmen
+
+Check the HTTP server address.
+Prüfen Sie die Adresse des HTTP-Servers.
+
+Check the key for {}:{} before connecting.\n{} · {}
+Prüfen Sie vor dem Verbinden den Schlüssel für {}:{}.\n{} · {}
+
+Choose New Session to start a shell. Use the Hosts menu to connect to a remote computer.
+Wählen Sie „Neue Sitzung“, um eine Shell zu starten. Über das Menü „Hosts“ verbinden Sie sich mit einem entfernten Computer.
+
+Choose a Host
+Host wählen
+
+Choose a terminal configuration file and review its settings before importing them.
+Wählen Sie eine Konfigurationsdatei für das Terminal und prüfen Sie die Einstellungen vor dem Import.
+
+Choose a theme and font. You can change them later in Olo Rex Client Preferences.
+Wählen Sie ein Thema und eine Schriftart. Beides können Sie später in den Olo Rex Client-Einstellungen ändern.
+
+Choose an HTTP proxy address without a password.
+Wählen Sie eine HTTP-Proxy-Adresse ohne Passwort.
+
+Choose an available host by name or ID.
+Wählen Sie einen verfügbaren Host anhand seines Namens oder seiner ID.
+
+Choose an unpinned workspace first.
+Wählen Sie zuerst eine Arbeitsfläche, die nicht angeheftet ist.
+
+Choose the Rex workspace first.
+Wählen Sie zuerst die Rex-Arbeitsfläche.
+
+Choose your coding agents
+Coding-Agenten auswählen
+
+Connect a device
+Gerät verbinden
+
+Connected host
+Verbundener Host
+
+Couldn’t reach the desktop settings service.
+Der Dienst für die Desktop-Einstellungen ist nicht erreichbar.
+
+Couldn’t restore the forward
+Weiterleitung konnte nicht wiederhergestellt werden
+
+Create an invitation, then compare the codes on both devices before you accept.
+Erstellen Sie eine Einladung und vergleichen Sie die Codes auf beiden Geräten, bevor Sie die Einladung annehmen.
+
+Display P3 when available
+Display P3 verwenden, wenn verfügbar
+
+Forward selection cancelled.
+Auswahl der Weiterleitung abgebrochen.
+
+Host selection cancelled.
+Hostauswahl abgebrochen.
+
+Hosts ({}/{})
+Hosts ({}/{})
+
+Keep related terminals together in a session. You can leave setup at any time and return from the Olo Rex Client menu.
+Gruppieren Sie zusammengehörige Terminals in einer Sitzung. Sie können die Einrichtung jederzeit verlassen und über das Menü „Olo Rex Client“ fortsetzen.
+
+Listed host
+Host in der Liste
+
+Make the terminal easy to read
+Lesbarkeit im Terminal verbessern
+
+Manage this custom socket on the server.
+Verwalten Sie diesen benutzerdefinierten Socket auf dem Server.
+
+More than one host has this name. Use its ID.
+Mehrere Hosts haben diesen Namen. Verwenden Sie die ID des Hosts.
+
+Olo Rex Client (otalk)
+Olo Rex Client (otalk)
+
+Olo Rex Client Commands and Shortcuts
+Befehle und Tastenkürzel für Olo Rex Client
+
+Olo Rex Client Diagnostics
+Olo Rex Client-Diagnose
+
+Olo Rex Client Preferences
+Olo Rex Client-Einstellungen
+
+Open a session on this host first.
+Öffnen Sie zuerst eine Sitzung auf diesem Host.
+
+Pane {} · {}
+Bereich {} · {}
+
+Restart Rex on {}? Open sessions on this server · {}\n{}
+Rex auf {} neu starten? Offene Sitzungen auf diesem Server · {}\n{}
+
+Restarting the server ends every program in its open sessions.
+Ein Neustart des Servers beendet alle Programme in seinen offenen Sitzungen.
+
+Restarting the shared server needs administrator access and ends everyone’s programs.
+Ein Neustart des gemeinsam genutzten Servers erfordert Administratorrechte und beendet die Programme aller Benutzer.
+
+Review the instructions Rex can add to each agent. Setup won’t start an agent.
+Prüfen Sie die Anweisungen, die Rex jedem Agenten hinzufügen kann. Bei der Einrichtung wird kein Agent gestartet.
+
+Rex hasn’t confirmed that the forward stopped.
+Rex hat noch nicht bestätigt, dass die Weiterleitung beendet wurde.
+
+Rex hasn’t confirmed the connection. Check the host’s status.
+Rex hat die Verbindung noch nicht bestätigt. Prüfen Sie den Status des Hosts.
+
+Session relay
+Sitzungsrelais
+
+Session server
+Sitzungsserver
+
+Show All Hosts
+Alle Hosts zeigen
+
+Show Keys
+Tasten zeigen
+
+That forward is no longer open.
+Diese Weiterleitung ist nicht mehr offen.
+
+The desktop didn’t confirm the removal.
+Der Desktop hat das Entfernen nicht bestätigt.
+
+The host or its connection changed. Choose the host again.
+Der Host oder seine Verbindung hat sich geändert. Wählen Sie den Host erneut aus.
+
+The host was disconnected.
+Die Verbindung zum Host wurde getrennt.
+
+The managed service didn’t confirm the restart. Check its Server window.
+Der verwaltete Dienst hat den Neustart nicht bestätigt. Prüfen Sie das Serverfenster.
+
+The proxy returned an incomplete HTTP response.
+Der Proxy hat eine unvollständige HTTP-Antwort gesendet.
+
+The request was cancelled.
+Die Anfrage wurde abgebrochen.
+
+The selected host is unavailable.
+Der gewählte Host ist nicht verfügbar.
+
+The sign-in message was too long.
+Die Anmeldenachricht war zu lang.
+
+The workspace closed.
+Die Arbeitsfläche wurde geschlossen.
+
+There’s no available host for this action.
+Für diese Aktion ist kein Host verfügbar.
+
+This host has no open forwards.
+Dieser Host hat keine offenen Weiterleitungen.
+
+Unknown SSH Host Key
+Unbekannter SSH-Hostschlüssel
+
+Your workspace is ready
+Ihre Arbeitsfläche ist bereit
+
+{} more streams
+Weitere Datenströme · {}
+
+“{}” and “{}” connect to the same Rex server.
+„{}“ und „{}“ verbinden sich mit demselben Rex-Server.
