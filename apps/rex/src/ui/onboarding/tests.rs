@@ -60,6 +60,19 @@ fn a_later_client_step_wins_over_delayed_reads_and_writes() {
 }
 
 #[test]
+fn a_new_step_during_a_read_retires_the_older_queued_choice() {
+    let mut state = Steps::default();
+    assert!(state.accept(step(2, "integrations")));
+    assert_eq!(state.edit("migrate", true), None);
+    let newer = step(3, "devices");
+    assert!(state.accept(newer));
+    assert_eq!(state.finish(Some(newer)), None);
+    assert_eq!(state.latest, Some(newer));
+    assert_eq!(state.edit("finish", true), None);
+    assert_eq!(state.finish(Some(newer)), Some("finish"));
+}
+
+#[test]
 fn applying_the_latest_remote_page_never_echoes_back_as_an_edit() {
     let mut vm = Mirror::default();
     assert_eq!(vm.frame(""), (true, None));
@@ -151,3 +164,6 @@ fn setup_rpcs_follow_the_focused_block_and_never_cross_a_reconnect() {
         .unwrap();
     });
 }
+
+#[path = "pending.rs"]
+mod pending;

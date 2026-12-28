@@ -129,7 +129,7 @@ impl Mirror {
 struct Steps {
     latest: Option<Step>,
     writing: Option<Page>,
-    queued: Option<Page>,
+    queued: Option<(Page, u64)>,
 }
 
 impl Steps {
@@ -144,17 +144,17 @@ impl Steps {
     fn edit(&mut self, page: Page, waiting: bool) -> Option<Page> {
         let shown = self.latest?;
         if waiting {
-            self.queued = Some(page);
+            self.queued = Some((page, shown.generation));
             return None;
         }
         (shown.page != page).then_some(page)
     }
 
     fn finish(&mut self, result: Option<Step>) -> Option<Page> {
-        let closing = self.writing.take() == Some("");
+        let writing = self.writing.take();
         let queued = self.queued.take();
         let mut reply = result?;
-        if closing && reply.generation == 0 && self.latest.is_none_or(|s| s.generation == 0) {
+        if writing == Some("") && reply.generation == 0 && self.latest.is_none_or(|s| s.generation == 0) {
             // On a fresh block, setting an empty step is a no-op. Keep
             // Close local until the next generation or a fresh visit.
             reply.page = "";
@@ -166,7 +166,10 @@ impl Steps {
         if self.latest != Some(reply) {
             return None;
         }
-        queued.filter(|page| *page != reply.page)
+        // A newer generation on a read belongs to another edit. Only
+        // our own write can advance the generation under a queued step.
+        let (page, generation) = queued?;
+        (page != reply.page && (writing.is_some() || generation == reply.generation)).then_some(page)
     }
 }
 
@@ -382,7 +385,14 @@ impl Guide {
                 visit.request = None;
                 let writing = visit.steps.writing.is_some();
                 if let Some(next) = visit.steps.finish(step) {
-                    visit.start(Some(next), cx);
+                    if std::mem::take(&mut visit.refresh) {
+                        // A missing event may hide a later edit on another client.
+                        // Check the server before sending the queued step.
+                        let _ = visit.steps.edit(next, true);
+                        visit.start(None, cx);
+                    } else {
+                        visit.start(Some(next), cx);
+                    }
                     return;
                 }
                 if step.is_none() {
