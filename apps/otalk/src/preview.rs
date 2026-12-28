@@ -189,7 +189,7 @@ pub fn selected(profile: &Profile, id: &str, draft_id: &str, selection: &Path) -
     let clock = fixture.clock;
     let size = otalk_kit::opening_size(&program);
     let key = format!("olo.otalk.preview.{}", profile.key);
-    otalk_kit::Desktop::new(&key, &title, move || {
+    let preview = otalk_kit::Desktop::new(&key, &title, move || {
         let (runtime, _) = otalk_check::interactive(program.clone(), &fixture, &dependencies)?;
         Ok(runtime)
     })
@@ -197,8 +197,10 @@ pub fn selected(profile: &Profile, id: &str, draft_id: &str, selection: &Path) -
     .preview()
     .private(true)
     .clock(clock)
-    .size(size.0, size.1)
-    .run();
+    .size(size.0, size.1);
+    // The approval and its record checks can outlast the compositor.
+    crate::reserve_launch()?;
+    preview.run();
     Ok(())
 }
 

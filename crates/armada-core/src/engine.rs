@@ -10333,6 +10333,9 @@ impl ArmadaEngine {
     }
 
     pub fn provider_configs(&self) -> Vec<ProviderConfigInfo> {
+        // Codex, Antigravity and Pi share one skills folder.
+        let skills = self.account_skills();
+        let mut stands = BTreeMap::new();
         let rows = [CliKind::Claude, CliKind::Codex, CliKind::Antigravity, CliKind::Pi]
             .into_iter()
             .map(|cli| {
@@ -10350,7 +10353,7 @@ impl ArmadaEngine {
                     direct_detail: st.detail,
                     quota_issue: None,
                     program,
-                    skills: self.account_skills(cli).map(|(folder, skills)| crate::skills::stand(&folder, &skills)),
+                    skills: crate::skills::folder(cli, &self.home_dir, None).map(|folder| *stands.entry(folder).or_insert_with_key(|path| crate::skills::stand(path, &skills))),
                 }
             })
             .collect();
@@ -10362,37 +10365,35 @@ impl ArmadaEngine {
     /// the providers told again.
     fn provider_skills_install(&self, caller: &CallerContext, cli: CliKind) -> Result<ResponseData, (String, String)> {
         self.require_lead_or_operator(None, caller, "provider_skills_install")?;
-        let (folder, skills) = self.account_skills(cli).ok_or_else(|| ("invalid_request".to_owned(), "a command reads no skills".to_owned()))?;
+        let folder = crate::skills::folder(cli, &self.home_dir, None).ok_or_else(|| ("invalid_request".to_owned(), "a command reads no skills".to_owned()))?;
         if !self.skills_written {
             return Err((
                 "not_the_accounts".into(),
                 "this daemon keeps a state folder of its own (a test’s, a live case’s or a developer’s), so it writes no skills into the home it runs in: the account’s own daemon does".into(),
             ));
         }
-        let written = crate::skills::install(&folder, &skills).map_err(|e| ("skills_error".to_owned(), e))?;
+        let (written, _) = crate::skills::install_selected(&folder, &self.account_skills()).map_err(|e| ("skills_error".to_owned(), e))?;
         let _ = self.db.record_audit(caller.user.as_ref(), "provider_skills_install", cli.as_str(), serde_json::json!({ "folder": folder, "written": written }));
         let list = self.provider_configs();
         self.broadcast(ServerPush::ProvidersUpdated(list.clone()));
         Ok(ResponseData::Providers(list))
     }
 
-    /// Where `cli` reads Olo's skills in the account's home, and the ones this host carries
-    /// (Agent Screens' where they are set up here): none for a command.
-    fn account_skills(&self, cli: CliKind) -> Option<(PathBuf, Vec<crate::skills::Skill>)> {
-        Some((crate::skills::folder(cli, &self.home_dir, None)?, crate::skills::carried(self.screens.bin_dir().is_some())))
+    pub(crate) fn account_skills(&self) -> Vec<crate::skills::Skill> {
+        crate::skills::selected(&self.home_dir, self.screens.bin_dir().is_some())
     }
 
     /// Olo's skills put where the agent about to start reads them, where missing or older: by
     /// the account's own daemon alone. Its home is the daemon's (the start gives every agent
     /// that `HOME`, whatever its manifest says); its `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are
-    /// its manifest's (`env`), which reach it as given. When they are current, two small reads
-    /// a folder. Nothing stops the start: what couldn't be done is said in one notice.
+    /// its manifest's (`env`), which reach it as given. A failure produces a notice
+    /// and the agent still starts.
     fn skills_for_start(&self, stored: &StoredAgent, env: &BTreeMap<String, String>) {
         if !self.skills_written {
             return;
         }
         let given = |k: &str| env.get(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let skills = crate::skills::carried(self.screens.bin_dir().is_some());
+        let skills = self.account_skills();
         let handle = &stored.manifest.handle;
         let (folders, skipped) = crate::skills::folders(stored.manifest.cli, &self.home_dir, given);
         let mut unsaid: Vec<String> = skipped
@@ -10400,11 +10401,9 @@ impl ArmadaEngine {
             .map(|var| format!("its {var} “{}” isn’t a whole path, so it is read under its own working folder, and nothing was put there", env.get(*var).map_or("", String::as_str)))
             .collect();
         for folder in folders {
-            if !crate::skills::due(&folder, &skills) {
-                continue;
-            }
-            match crate::skills::install(&folder, &skills) {
-                Ok(written) => tracing::info!("skills {written:?} put in {} for {handle}'s start", folder.display()),
+            match crate::skills::install_selected(&folder, &skills) {
+                Ok((written, _)) if written.is_empty() => {}
+                Ok((written, _)) => tracing::info!("skills {written:?} put in {} for {handle}'s start", folder.display()),
                 Err(why) => unsaid.push(why),
             }
         }

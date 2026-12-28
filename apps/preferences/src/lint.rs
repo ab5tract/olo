@@ -408,6 +408,44 @@ fn click_button(window: &olo_kit::WindowHandle<PanelView>, label: &'static str) 
 }
 
 #[test]
+fn experimental_checkbox_can_be_reverted_reset_and_undone() {
+    let _lint = Lint::new();
+    fresh();
+    let panel = Panel::Experimental;
+    let (w, h) = panel.design();
+    let window = olo_kit::open_window(WindowOptions::new(panel.title(), w, h).fits_content(), move |cx| PanelView::new(panel, Settings::default(), cx));
+    let enabled = || crate::prefs().settings.as_ref().unwrap().otalk_enabled();
+    assert!(!enabled());
+    for button in ["Revert", "Defaults"] {
+        click(&window, "CheckBox", "Enable OTalk");
+        assert!(enabled());
+        click(&window, "Button", button);
+        assert!(!enabled());
+    }
+    crate::prefs().undo_redo(false);
+    assert!(enabled());
+    crate::prefs().undo_redo(true);
+    assert!(!enabled());
+    window.close();
+}
+
+#[test]
+fn experimental_is_searchable_before_otalk_is_enabled() {
+    let panel = "experimental";
+    for enabled in [false, true] {
+        let results = crate::destinations("Experimental", enabled);
+        assert!(results.iter().any(|item| item.panel == panel && item.setting.is_none()));
+        let otalk = crate::destinations("otalk", enabled);
+        assert_eq!(otalk.len(), usize::from(enabled));
+        if enabled {
+            assert_eq!(otalk[0].panel, panel);
+            let setting = otalk[0].setting.unwrap();
+            assert_eq!((setting.name, setting.tab, setting.group, setting.role), ("Enable OTalk", "", "", "CheckBox"));
+        }
+    }
+}
+
+#[test]
 fn preferences_home_lists_every_panel_and_finds_settings_in_both_tabs() {
     let mut lint = Lint::new();
     fresh();

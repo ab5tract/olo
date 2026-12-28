@@ -478,6 +478,7 @@ pub struct FolderWin {
     /// Its folder's order (`sorts`: the one chosen for it, else Olo's).
     pub sort: Order,
     language: &'static str,
+    launcher_generation: u64,
     /// Changed on disk while being listed: list again when it lands.
     pub dirty: bool,
     pub error: Option<String>,
@@ -639,6 +640,7 @@ impl FolderWin {
             list: ListState { multiple: true, ..Default::default() },
             sort,
             language: olo_kit::words::current().code,
+            launcher_generation: olo_xdg::experimental::generation(),
             dirty: false,
             error: None,
             editing: None,
@@ -1293,7 +1295,7 @@ impl FolderWin {
             std::thread::spawn(move || crate::visited(&places));
         }
         self.sort = crate::sorts::of(&dir);
-        if v.sorted_order != self.sort {
+        if fs::refresh_launchers(&mut v.entries) || v.sorted_order != self.sort {
             crate::model::sort_entries(&mut v.entries, self.sort);
         }
         self.path = dir;
@@ -1349,7 +1351,7 @@ impl FolderWin {
     /// left as it was.
     pub fn end_rename(&mut self, commit: bool, cx: &mut Cx<Self>) {
         let Some(r) = self.editing.take() else { return };
-        if commit {
+        if commit && !r.target_changed() {
             let name = r.text(cx);
             ask(FolderAsk::Rename { win: Some(self.id), path: r.path, name });
         }
@@ -3309,7 +3311,9 @@ impl FolderWin {
         }
         // One of a launcher's actions (a web app's page), from its menu.
         if let Some(action) = cmd.strip_prefix(crate::launchers::ACTION) {
-            if let [one] = entries.as_slice() {
+            if let [one] = entries.as_slice()
+                && one.active_launcher().is_some()
+            {
                 crate::launchers::run_action(&one.path, action);
             }
             return;
@@ -3988,12 +3992,22 @@ impl View for FolderWin {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        let generation = olo_xdg::experimental::generation();
+        if self.launcher_generation != generation {
+            self.launcher_generation = generation;
+            if self.editing.as_ref().is_some_and(|r| r.target_changed()) {
+                self.end_rename(false, cx);
+            }
+            if fs::refresh_launchers(self.entries.iter_mut().chain(self.panes.iter_mut().flat_map(|pane| &mut pane.entries))) {
+                self.resort();
+            }
+        }
         let language = olo_kit::words::current().code;
         if self.language != language {
             self.language = language;
             // The cached sizes and kinds belong to the previous language.
             for entry in self.entries.iter_mut().chain(self.panes.iter_mut().flat_map(|pane| &mut pane.entries)) {
-                entry.shown = Default::default();
+                entry.shown.clear();
             }
             if matches!(self.sort, Some((SortKey::Kind, _))) {
                 self.resort();

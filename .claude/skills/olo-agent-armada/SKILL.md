@@ -1159,12 +1159,12 @@ oa provider pool <claude|codex|pi> on|off                  # Toggles Token Manag
 oa provider login <claude|codex|agy>                       # Direct OAuth/device-auth sign-in (auto-restarts & resumes live agents)
 oa provider skills <claude|codex|agy|pi>                   # A person's Install Skills, as the Providers tab's
 
-# At agent startup the daemon installs olo-agent-armada and otalk, plus olo-screens
-# where Agent Screens are available. It preserves personal copies without Olo's marker.
-# These commands work without a daemon. The otalk executable ships separately.
+# When an agent starts, the daemon installs olo-agent-armada and the skills
+# enabled on this host. It leaves personal copies without Olo's marker alone.
+# These commands work without a daemon.
 oa skill list [--json]                                     # where each harness reads them, and how they stand
 oa skill install [CLI...]                                  # none named: each harness on the host
-oa skill show [olo-agent-armada|otalk|olo-screens]
+oa skill show [NAME]                                       # defaults to olo-agent-armada
 
 # At the user's request, the project's named lead can manage its servers
 # and skills confined to that project. Other agents and forks cannot.

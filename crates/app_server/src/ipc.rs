@@ -439,6 +439,9 @@ pub struct IpcState {
     _file: Option<crate::sockfile::Owned>,
     subscribers: Vec<Subscriber>,
     pub(crate) saving_pagers: bool,
+    /// A combined preference write can wait on the Deskbar widget file.
+    pub(crate) disabling_otalk: bool,
+    otalk_launches: Vec<std::rc::Weak<Conn>>,
     pub(crate) maps: Vec<crate::desktop::pager::Map>,
     pub(crate) map_revision: u64,
     /// Keys other programs took (`GrabKeys`, grabs.rs): who, the id they
@@ -508,6 +511,23 @@ impl Subscriber {
 }
 
 impl IpcState {
+    pub(crate) fn otalk_in_use(&mut self) -> bool {
+        self.otalk_launches.retain(|launch| launch.upgrade().is_some_and(|c| !c.is_dead() && !c.peer_closed()));
+        !self.otalk_launches.is_empty()
+    }
+
+    fn begin_otalk(&mut self, conn: &Rc<Conn>, enabled: bool) -> Reply {
+        if !enabled || self.disabling_otalk {
+            return Reply::Error { message: "OTalk is off.".into() };
+        }
+        self.otalk_in_use();
+        let launch = Rc::downgrade(conn);
+        if !self.otalk_launches.iter().any(|owner| owner.ptr_eq(&launch)) {
+            self.otalk_launches.push(launch);
+        }
+        Reply::Ok
+    }
+
     pub fn subscribe(&mut self, conn: &Rc<Conn>, kinds: Option<Vec<EventKind>>) {
         self.subscribers.retain(|s| !Rc::ptr_eq(&s.conn, conn));
         let pid = conn.peer_pid();
@@ -649,6 +669,8 @@ pub fn init<B: Backend + 'static>(handle: &LoopHandle<'static, AnvilState<B>>, w
         _file: file,
         subscribers: Vec::new(),
         saving_pagers: false,
+        disabling_otalk: false,
+        otalk_launches: Vec::new(),
         maps: Vec::new(),
         map_revision: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros() as u64,
         key_grabs: Vec::new(),
@@ -781,6 +803,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             Request::Ping
                 | Request::OwnInput
                 | Request::ListWindows
+                | Request::BeginOtalkLaunch
                 | Request::Announce { .. }
                 | Request::ListApps
                 | Request::QuitApp { .. }
@@ -856,6 +879,10 @@ impl<B: Backend + 'static> AnvilState<B> {
                 return None;
             }
             Request::ListWindows => Reply::Windows { windows: self.window_infos_with_frames() },
+            Request::BeginOtalkLaunch => {
+                let enabled = self.rescue.as_ref().map_or(&self.settings, |r| &r.real).otalk_enabled();
+                self.ipc.begin_otalk(conn, enabled)
+            }
             Request::Announce { app_id } => self.announce_app(conn, app_id),
             Request::ListApps => Reply::Apps { apps: self.ipc.roster.list() },
             Request::QuitApp { pid } => self.quit_app(pid),

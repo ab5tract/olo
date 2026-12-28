@@ -3,6 +3,7 @@
 
 import argparse
 from datetime import datetime
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ PROGRAM = TARGET / PROFILE / "otalk"
 
 def options():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=["hours", "billing", "notebook"], nargs="?", default="hours")
+    parser.add_argument("app", choices=["hours", "billing", "notebook", "experimental"], nargs="?", default="hours")
     parser.add_argument("--sample", choices=["atlas", "rae", "blank"])
     parser.add_argument("--out", type=Path, help="new directory for pictures, trees and reports")
     parser.add_argument("--build", action="store_true", help="build otalk and the headless session first")
@@ -44,7 +45,7 @@ def options():
     return args
 
 
-def build():
+def build(experimental=False):
     jato = shutil.which("jato")
     command = ["jato", "dev", "build"] if jato else ["cargo", "build"]
     if PROFILE == "release":
@@ -53,6 +54,8 @@ def build():
         command.append("--cargo-profile")
     command += ["--message-format=json-render-diagnostics", "-p", "olo-otalk", "-p", "app_server",
                 "-p", "olo-session", "-p", "olo-bus", "-p", "olo-fakesound", "-p", "olo-preview"]
+    if experimental:
+        command += ["-p", "olo-preferences", "-p", "olo-deskbar", "-p", "olo-palette"]
     result = subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True)
     # Jato can put the desktop in a different target directory from Cargo's.
     for line in result.stdout.splitlines():
@@ -76,7 +79,8 @@ class Session:
         self.profile = scratch / "profile"
         self.env = {k: v for k, v in os.environ.items()
                     if k not in {"WAYLAND_DISPLAY", "WAYLAND_SOCKET", "OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID", "OLO_REAL_SESSION",
-                                 "OLO_RESTORE", "OLO_RESTARTED", "OLO_MOVED", "OLO_UPGRADE_FD", "OLO_HOME"}}
+                                 "OLO_RESTORE", "OLO_RESTARTED", "OLO_MOVED", "OLO_UPGRADE_FD", "OLO_HOME",
+                                 "OLO_APP_SERVER_SETTINGS", "TSESSION_SETTINGS"}}
         for key, child in (("HOME", "home"), ("XDG_DATA_HOME", "data"), ("XDG_CONFIG_HOME", "config"),
                            ("XDG_CACHE_HOME", "cache"), ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "run")):
             (scratch / child).mkdir(mode=0o700)
@@ -86,18 +90,29 @@ class Session:
                         OLO_POOL_PORT="0", OLO_POOL_PROXY_PORT="0",
                         OLO_REX_AGENTS_DIR=str(scratch / "agents"), REX_SERVER_SOCKET="unix://" + str(scratch / "no-rex"))
 
-    def run(self, *args, data=None):
+    def run(self, *args, data=None, env=None):
         # tsession can wait 75 seconds each for the bus and the desktop.
         timeout = 240 if args[:3] == (PYTHON, TSESSION, "start") else 120
-        process = subprocess.run(args, cwd=ROOT, env=self.env, capture_output=True, text=True, input=data, timeout=timeout)
+        process = subprocess.run(args, cwd=ROOT, env=self.env if env is None else env, capture_output=True, text=True, input=data, timeout=timeout)
         if process.returncode:
             raise RuntimeError(f"{args[0]} failed. {process.stdout[-1000:]} {process.stderr[-1000:]}")
         return process.stdout
 
-    def kit(self, command, *args):
-        return self.run(PYTHON, TSESSION, command, self.name, *map(str, args))
+    def kit(self, command, *args, opt_in=True):
+        result = self.run(PYTHON, TSESSION, command, self.name, *map(str, args))
+        if command == "start" and opt_in:
+            # Only this disposable desktop should see the experimental apps.
+            settings = self.ipc("get_settings")["settings"]
+            self.ipc("set_settings", settings=dict(settings, otalk_enabled=True))
+            if self.ipc("get_settings")["settings"].get("otalk_enabled") is not True:
+                raise RuntimeError("This test needs an app_server with the Experimental preference.")
+        return result
 
     def cli(self, *args, data=None):
+        if args and args[0] == "compare":
+            # Compare checks the parent desktop before starting a preview.
+            return json.loads(self.run(self.program, "--profile", self.profile, *args, data=data,
+                                       env=dict(self.env, OLO_SOCKET=str(self.private_socket()))))
         return json.loads(self.run(self.program, "--profile", self.profile, *args, data=data))
 
     def desktop(self):
@@ -115,10 +130,14 @@ class Session:
                 continue
         return None
 
-    def ipc(self, op, **args):
+    def private_socket(self):
         path = Path(self.desktop()["OLO_SOCKET"])
         if path.parent.resolve() != (self.scratch / "run").resolve():
             raise RuntimeError("Expected the private desktop socket.")
+        return path
+
+    def ipc(self, op, **args):
+        path = self.private_socket()
         with socket.socket(socket.AF_UNIX) as connection:
             connection.settimeout(5)
             connection.connect(str(path))
@@ -425,10 +444,248 @@ class Session:
             raise RuntimeError("The second suite changed the live records.")
         return final
 
+    def palette_hours(self, launcher):
+        if launcher.parent.resolve() != (self.scratch / "home/.local/share/applications").resolve():
+            raise RuntimeError("Expected the Hours launcher in the test desktop's home.")
+        # The second result proves that the app list has loaded even when Hours is hidden.
+        reference = launcher.with_name("palette-reference.desktop")
+        with reference.open("x") as file:
+            file.write("[Desktop Entry]\nType=Application\nName=Hours Reference\nExec=/usr/bin/true\n")
+
+        def layer():
+            return next((pid for pid, name in self.ipc("layer_clients")["clients"] if name == "palette"), None)
+
+        identity = None
+
+        def wait(stage, hint, query="Hours", enabled=None, selected=None):
+            nonlocal identity
+            deadline = time.monotonic() + 20
+            last = []
+            while time.monotonic() < deadline:
+                time.sleep(.05)
+                pid = layer()
+                if not pid:
+                    continue
+                self.pid = pid
+                try:
+                    trees = self.menu(tree=True)
+                except (FileNotFoundError, ConnectionError, TimeoutError, json.JSONDecodeError):
+                    continue
+                for tree in trees:
+                    nodes = [n for n in tree["nodes"] if not n.get("offscreen")]
+                    last = nodes
+                    if not any(n["role"] == "TextInput" and n.get("name") == "Search" and (n.get("value") or "") == query for n in nodes):
+                        continue
+                    current = (pid, tree["surface"])
+                    if identity is None:
+                        identity = current
+                    if identity != current:
+                        raise RuntimeError("The Palette reopened while the setting changed.")
+                    # The key hint names the next scope. Ctrl: Olo means Other Apps is showing.
+                    if not any(n.get("name") == "Ctrl: " + hint for n in nodes):
+                        continue
+                    if enabled is not None:
+                        rows = [n for n in nodes if n["role"] == "Row"]
+                        apps = [r["name"] for r in rows if (r.get("value") or "").endswith("Application") and r["enabled"] and r.get("clickable")]
+                        if "Hours Reference" not in apps or apps.count("Hours") != int(enabled):
+                            continue
+                        if not enabled and any(r.get("name") == "Hours" for r in rows):
+                            continue
+                        if selected is not None and [r["name"] for r in rows if r.get("selected")] != selected:
+                            continue
+                        (self.out / f"palette-{stage}.json").write_text(json.dumps(tree, indent=2))
+                        self.wait_for_picture(tree["surface"], deadline, stage)
+                        self.kit("shot", self.out / f"palette-{stage}.png")
+                        return rows
+                    return
+            (self.out / "palette-last.json").write_text(json.dumps(last, indent=2))
+            raise TimeoutError(f"Palette did not reach {stage}. See palette-last.json.")
+
+        def switch(enabled):
+            settings = self.ipc("get_settings")["settings"]
+            if settings.get("otalk_enabled") != (not enabled):
+                raise RuntimeError("Unexpected starting value for Enable OTalk.")
+            self.ipc("set_settings", settings=dict(settings, otalk_enabled=enabled))
+            if self.ipc("get_settings")["settings"].get("otalk_enabled") is not enabled:
+                raise RuntimeError("The private desktop did not change Enable OTalk.")
+
+        self.kit("run", "olo-palette", "--toggle")
+        wait("search", "Files", "")
+        self.kit("type", "Hours")  # The initial Shift release also arms Palette's Ctrl tap.
+        wait("query", "Files")
+        self.kit("key", 29)
+        wait("files", "Other Apps")
+        self.kit("key", 29)
+        wait("initial", "Olo", enabled=False)
+        switch(True)
+        rows = wait("enabled", "Olo", enabled=True)
+        hours = next(r for r in rows if r["name"] == "Hours")
+        self.kit("move", *(round(hours[k] + hours[d] / 2) for k, d in (("x", "width"), ("y", "height"))))
+        wait("selected", "Olo", enabled=True, selected=["Hours"])
+        self.kit("move", 5, 5)
+        switch(False)
+        wait("disabled", "Olo", enabled=False, selected=[])
+        self.kit("key", 1)
+        deadline = time.monotonic() + 10
+        while layer():
+            if time.monotonic() > deadline:
+                raise TimeoutError("Palette did not close.")
+            time.sleep(.05)
+        reference.unlink()
+        print("The same Palette showed Hours only while enabled and cleared its selection when disabled.")
+
+    def experimental(self, args):
+        """Start from defaults and click the real checkbox on a private desktop."""
+        home = self.scratch / "home"
+        self.env.update(XDG_DATA_HOME=str(home / ".local/share"), OLO_LANGUAGE="en")
+        registration = self.cli("register", "hours")
+        launcher = Path(registration["path"])
+        original = launcher.read_bytes()
+        self.kit("start", args.screen, "--session", "--home", home, "--owner", os.getpid(), opt_in=False)
+
+        def settings():
+            return self.ipc("get_settings")["settings"]
+
+        initial = settings()
+        if initial.get("otalk_enabled") is not False:
+            raise RuntimeError("The desktop must start with OTalk off.")
+        initial["deskbar"]["place"] = "top"
+        self.ipc("set_settings", settings=initial)
+        self.palette_hours(launcher)
+        bar = int(self.kit("run", "olo-deskbar").split()[-1])
+        prefs = int(self.kit("run", "olo-preferences", "experimental").split()[-1])
+
+        def checkbox(nodes, enabled):
+            return next((n for n in nodes if n["role"] == "CheckBox" and n.get("name") == "Enable OTalk"
+                         and not n.get("offscreen") and n["enabled"]
+                         and bool(n.get("checked") or n.get("selected")) == enabled), None)
+
+        def pane(enabled):
+            self.pid = prefs
+            return self.wait(lambda nodes: checkbox(nodes, enabled) and settings()["otalk_enabled"] == enabled)
+
+        def press(enabled):
+            window, nodes = pane(not enabled)
+            self.ipc("activate", id=window["id"])
+            button = checkbox(nodes, not enabled)
+            self.kit("click", *(round(window["content"][axis] + button[axis] + button[span] / 2)
+                                for axis, span in (("x", "width"), ("y", "height"))))
+
+        def toggle(enabled):
+            press(enabled)
+            pane(enabled)
+
+        def menu(enabled):
+            self.pid = bar
+            deadline = time.monotonic() + 20
+            opened = False
+            labels = []
+            while time.monotonic() < deadline:
+                try:
+                    trees = self.menu(tree=True)
+                except (FileNotFoundError, ConnectionError):
+                    time.sleep(.05)
+                    continue
+                nodes = [n for tree in trees for n in tree["nodes"] if not n.get("offscreen")]
+                labels = [n["name"] for n in nodes if n["role"] == "MenuItem" and n.get("name")]
+                if "Preferences" in labels:
+                    if labels.count("New App…") == int(enabled) and (not enabled or labels[-1] == "New App…"):
+                        self.kit("shot", self.out / ("menu-enabled.png" if enabled else "menu-disabled.png"))
+                        self.kit("key", 1)
+                        return
+                    self.kit("key", 1)
+                    opened = False
+                elif not opened:
+                    button = next((n for n in nodes if n["role"] == "Button" and n.get("name") == "Olo"), None)
+                    if button:
+                        self.kit("click", *(round(button[k] + button[d] / 2) for k, d in (("x", "width"), ("y", "height"))))
+                        opened = True
+                time.sleep(.08)
+            raise RuntimeError(f"Deskbar did not follow the switch ({enabled}): {labels}")
+
+        def refused():
+            result = subprocess.run([self.program, "--profile", self.profile, "open", "hours"], cwd=ROOT,
+                                    env=dict(self.env, OLO_SOCKET=str(self.private_socket())),
+                                    capture_output=True, text=True, timeout=10)
+            if result.returncode == 0 or "Preferences ▸ Experimental" not in result.stderr:
+                raise RuntimeError("A direct launch should require the desktop opt-in.")
+
+        for enabled in (False, True):
+            if enabled:
+                toggle(True)
+            else:
+                refused()
+            pane(enabled)
+            menu(enabled)
+            for mode in ("light", "dark", "night"):
+                self.appearance(mode)
+                for scale in (1, 1.25, 1.5, 1.75, 2):
+                    self.kit("scale", scale)
+                    window, nodes = pane(enabled)
+                    self.capture(f"{'enabled' if enabled else 'disabled'}-{mode}-{scale}", window, nodes, scale, mode != "light")
+
+        # Hold the same lock a live source change holds. Hours has asked
+        # to start but has no window for the compositor to count yet.
+        launch = self.profile / ".run/launch-hours"
+        with launch.open("a+b") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.pid = int(self.kit("run", "otalk", "--profile", self.profile, "open", "hours").split()[-1])
+            until = time.monotonic() + 20
+            fds = Path(f"/proc/{self.pid}/fd")
+            while not any(p.resolve() == launch for p in fds.iterdir()):
+                if time.monotonic() > until:
+                    raise TimeoutError("Hours did not reach the launch lock.")
+                time.sleep(.05)
+            if self.windows():
+                raise RuntimeError("Hours opened before the source change finished.")
+            try:
+                self.ipc("set_settings", settings=dict(settings(), otalk_enabled=False))
+            except RuntimeError as e:
+                if "Close all OTalk windows" not in str(e):
+                    raise
+            else:
+                raise RuntimeError("OTalk turned off while a window was opening.")
+
+        def opened(nodes):
+            return any(n.get("name") == "Note" for n in nodes)
+
+        window, _ = self.wait(opened)
+        if args.reload:
+            window, _ = self.reload(opened)
+        hours = self.pid
+        press(False)
+        alert, nodes = self.wait(lambda nodes: any("Close all OTalk windows" in (n.get("name") or n.get("value") or "") for n in nodes))
+        self.capture("in-use", alert, nodes, scale=2, dark=True)
+        button = next(n for n in nodes if n["role"] == "Button" and n["name"] == "OK" and n["enabled"])
+        self.kit("click", *(round(alert["content"][axis] + button[axis] + button[span] / 2)
+                            for axis, span in (("x", "width"), ("y", "height"))))
+        pane(True)
+        self.pid = hours
+        self.ipc("close", id=window["id"])
+        deadline = time.monotonic() + 20
+        while self.windows():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Hours did not close.")
+            time.sleep(.05)
+        toggle(False)
+        menu(False)
+        refused()
+        if args.reload:
+            pane(False)
+            self.reload(lambda nodes: checkbox(nodes, False))
+            refused()
+        if launcher.read_bytes() != original or self.cli("register", "hours") != registration:
+            raise RuntimeError("The desktop switch changed the registered launcher.")
+        if self.failures:
+            raise RuntimeError(f"Review the Experimental pane in {self.failures}")
+        print("Checked the default, both switch directions, Deskbar, launches and the open-window safeguard.")
+
     def exercise(self, args):
         self.failures = []
         self.cli("init", args.sample)
         try:
+            if args.app == "experimental":
+                return self.experimental(args)
             self.kit("start", args.screen, "--session", "--owner", os.getpid())
             start = self.kit("run", "otalk", "--profile", self.profile, "open", args.app)
             self.pid = int(start.split()[-1])
@@ -463,7 +720,7 @@ class Session:
 
 def main():
     args = options()
-    program = build() if args.build else PROGRAM
+    program = build(args.app == "experimental") if args.build else PROGRAM
     if not program.is_file():
         if args.build:
             raise SystemExit(f"The build reported {program}, but the file is missing.")

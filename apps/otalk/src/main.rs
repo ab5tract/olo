@@ -111,6 +111,55 @@ fn output<T: Serialize>(value: &T) -> Result<()> {
     Ok(())
 }
 
+fn opens_window(args: &[&str]) -> bool {
+    match args {
+        ["demo", _, "--no-open"] => false,
+        ["open" | "_requested" | "demo" | "provider-demo" | "new-app" | "open-package" | "inspector", ..] => true,
+        ["compare" | "preview-selected" | "review" | "review-mapping" | "_permission", ..] => true,
+        _ => false,
+    }
+}
+
+fn reserve_launch() -> Result<()> {
+    use olo_protocol::{Client, ClientError, Reply, Request};
+    use std::time::{Duration, Instant};
+
+    // A slow launch can span a desktop reload. Reuse the reservation
+    // unless the previous compositor has left. Keep one connection per
+    // process and release it before lingering for the clipboard.
+    static RESERVATION: std::sync::Mutex<Option<Client>> = std::sync::Mutex::new(None);
+    let mut previous = RESERVATION.lock().unwrap().take();
+    let acquired = previous.is_some();
+    let restoring = restarting() || acquired;
+    let deadline = Instant::now() + Duration::from_secs(if restoring { 30 } else { 3 });
+    loop {
+        let client = if let Some(mut client) = previous.take() {
+            client.set_deadline(deadline);
+            Ok(client)
+        } else {
+            Client::connect_until(deadline)
+        };
+        let admission = client.and_then(|mut client| {
+            let reply = client.request(&Request::BeginOtalkLaunch)?;
+            Ok((client, reply))
+        });
+        match admission {
+            Ok((client, Reply::Ok)) => {
+                *RESERVATION.lock().unwrap() = Some(client);
+                if !acquired {
+                    olo_kit::on_looper_exit(|| drop(RESERVATION.lock().unwrap().take()));
+                }
+                return Ok(());
+            }
+            Err(ClientError::Closed | ClientError::Io(_)) if restoring && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(err @ (ClientError::Closed | ClientError::Io(_))) => return Err(err).context("Could not check Preferences ▸ Experimental with the desktop."),
+            _ => bail!("Enable OTalk in Preferences ▸ Experimental first."),
+        }
+    }
+}
+
 fn run(args: Vec<String>) -> Result<()> {
     let (path, args) = match args.as_slice() {
         [flag, path, args @ ..] if flag == "--profile" => (Some(Path::new(path)), args),
@@ -118,6 +167,11 @@ fn run(args: Vec<String>) -> Result<()> {
     };
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let args = args.as_slice();
+    // Check before creating a profile, forwarding a launch or letting the kit
+    // consume an older window's saved state, even on a restart.
+    if opens_window(args) {
+        reserve_launch()?;
+    }
     match args {
         [] | ["help" | "-h" | "--help"] => {
             println!("{HELP}\nStandalone demos");
@@ -141,6 +195,8 @@ fn run(args: Vec<String>) -> Result<()> {
                 "sharing": otalk_share::FORMAT
             }));
         }
+        // The comparison runs on its own display. Each child verifies the
+        // screen and launch identity that the enabled parent recorded.
         ["_preview", folder, side] => return preview::window(Path::new(folder), side),
         ["provider-demo", id] => return desktop::planner(id),
         ["_permission"] => return permission::window(),

@@ -257,6 +257,10 @@ impl Prefs {
         let Some(s) = self.settings.as_mut() else { return };
         let before = s.clone();
         f(s);
+        // Backup omits OTalk. Keep the live choice out of this Undo step
+        // and leave it to app_server when sending the restored settings.
+        let otalk_enabled = s.otalk_enabled;
+        s.otalk_enabled = otalk_enabled.or(before.otalk_enabled);
         keep_server_support(s, &before);
         if *s != before {
             // (Undo has it with the keys it puts back.)
@@ -274,7 +278,7 @@ impl Prefs {
                     self.history.done_merging(run, name, change, undo::merge);
                 }
             }
-            self.server.set_settings(s.clone());
+            self.server.set_settings(Settings { otalk_enabled, ..s.clone() });
             self.redraw();
         }
     }
@@ -294,6 +298,7 @@ impl Prefs {
     pub fn undo_redo(&mut self, redo: bool) {
         let step = if redo { self.history.take_redo() } else { self.history.take_undo() };
         let Some(step) = step else { return };
+        let purpose = if redo { olo_kit::undo::Purpose::Redo } else { olo_kit::undo::Purpose::Undo };
         if let Some(s) = self.settings.as_mut()
             && let Some(mut new) = undo::apply(s, &step.change, redo)
         {
@@ -301,10 +306,14 @@ impl Prefs {
             if s.language != new.language {
                 language::tell_others(&new.language);
             }
+            let disabling_otalk = s.otalk_enabled() && !new.otalk_enabled();
             *s = new;
-            self.server.set_settings(s.clone());
+            if disabling_otalk {
+                self.server.set_settings_for(s.clone(), purpose);
+            } else {
+                self.server.set_settings(s.clone());
+            }
         }
-        let purpose = if redo { olo_kit::undo::Purpose::Redo } else { olo_kit::undo::Purpose::Undo };
         self.history.record(purpose, step.name, step.change);
         self.redraw();
     }
@@ -436,6 +445,10 @@ impl Prefs {
     fn message(&mut self, msg: Msg) {
         match msg {
             Msg::Refused(refusal) => {
+                if refusal.reason == server::OTALK_IN_USE {
+                    undo::refused_otalk_disable(&mut self.history, refusal.purpose);
+                    self.redraw();
+                }
                 olo_kit::widgets::open_app_alert("Preferences", "warning", &refusal.text(), &["OK"], |_| {});
                 return;
             }
@@ -444,6 +457,7 @@ impl Prefs {
                 // field, or the server keeps the key the user just chose.
                 s.keyboard.drag_windows.get_or_insert(olo_protocol::DragKey::Off);
                 s.keyboard.asus_display_key.get_or_insert(false);
+                s.otalk_enabled.get_or_insert(false);
                 // And accents, as they were in effect (the profile's).
                 s.keyboard.accents = Some(s.keyboard.accents());
                 // And mice's natural scrolling, as it was in effect (the
@@ -926,7 +940,7 @@ const SYSTEM: &[Group] = &[
     ("Devices", &[Panel::Bluetooth, Panel::Display, Panel::Keyboard, Panel::Phone, Panel::Sound, Panel::Touchpad]),
     ("Connections", &[Panel::AirPlay, Panel::Integrations, Panel::Network, Panel::RemoteDesktop]),
     ("Personal", &[Panel::Ai, Panel::DateTime, Panel::DefaultApps, Panel::Language, Panel::Notifications, Panel::ScreenSaver]),
-    ("Maintenance & security", &[Panel::About, Panel::Backup, Panel::Performance, Panel::Power, Panel::Security, Panel::Services]),
+    ("Maintenance & security", &[Panel::About, Panel::Backup, Panel::Experimental, Panel::Performance, Panel::Power, Panel::Security, Panel::Services]),
 ];
 const APPLICATIONS: &[Group] = &[
     ("Communication", &[Panel::Calendar, Panel::Mail, Panel::Telegram]),
@@ -961,7 +975,7 @@ impl Destination {
 
 /// Search the same controls that the command palette can open. Only
 /// the visible words are translated. The arguments remain stable.
-fn destinations(query: &str) -> Vec<Destination> {
+fn destinations(query: &str, otalk_enabled: bool) -> Vec<Destination> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return Vec::new();
@@ -982,6 +996,9 @@ fn destinations(query: &str) -> Vec<Destination> {
     }
     for s in olo_xdg::settings::PREFERENCE_SETTINGS {
         let Some(panel) = Panel::from_arg(s.panel) else { continue };
+        if !otalk_enabled && panel == Panel::Experimental && s.name == "Enable OTalk" {
+            continue;
+        }
         let name = setting_label(s.name);
         let mut path = vec![words::tr(panel.title())];
         for level in [s.tab, s.group].into_iter().filter(|l| !l.is_empty()) {
@@ -1017,6 +1034,7 @@ struct Launcher {
     hovered: Option<Panel>,
     search: olo_kit::Child<SearchField>,
     results: Vec<Destination>,
+    otalk_enabled: bool,
     selection: ListModel,
 }
 
@@ -1025,12 +1043,7 @@ impl Launcher {
         let search = search_field(cx, "Find a setting…");
         cx.subscribe(&search, |v: &mut Self, event: &SearchEvent, cx| match event {
             SearchEvent::Changed => {
-                v.results = destinations(v.search.read(cx).text(cx));
-                v.selection.scroll().set_offset(cx, point(px(0.), px(0.)));
-                v.selection.state_mut().selected.clear();
-                if !v.results.is_empty() {
-                    v.selection.select_row(0);
-                }
+                v.update_search(olo_xdg::experimental::otalk_enabled(), cx);
                 v.hovered = None;
                 cx.notify();
             }
@@ -1040,7 +1053,17 @@ impl Launcher {
                 }
             }
         });
-        Self { tab: 0, hovered: None, search, results: Vec::new(), selection: ListModel::new(false) }
+        Self { tab: 0, hovered: None, search, results: Vec::new(), otalk_enabled: false, selection: ListModel::new(false) }
+    }
+
+    fn update_search(&mut self, otalk_enabled: bool, cx: &mut Cx<Self>) {
+        self.otalk_enabled = otalk_enabled;
+        self.results = destinations(self.search.read(cx).text(cx), otalk_enabled);
+        self.selection.scroll().set_offset(cx, point(px(0.), px(0.)));
+        self.selection.state_mut().selected.clear();
+        if !self.results.is_empty() {
+            self.selection.select_row(0);
+        }
     }
 
     fn tile(&self, panel: Panel, cx: &mut Cx<Self>) -> Element {
@@ -1156,6 +1179,10 @@ impl View for Launcher {
         olo_kit::menu::offer_asked(cx, vec![edit], |_| Some(vec![PREFS.get()?.try_lock().ok()?.history.edit_items(olo_kit::Menu::new("Edit"))]));
         let width = f32::from(cx.viewport_size().width) - 4. * m::WINDOW_INSET;
         let query = self.search.read(cx).text(cx).trim().to_owned();
+        let otalk_enabled = olo_xdg::experimental::otalk_enabled();
+        if !query.is_empty() && self.otalk_enabled != otalk_enabled {
+            self.update_search(otalk_enabled, cx);
+        }
         let content = if query.is_empty() { self.groups(width, cx) } else { self.matches(&query, width, cx) };
         let tabs = TabView::new("preferences", vec!["System".into(), "Applications".into()], self.tab)
             .grows()
@@ -1417,6 +1444,25 @@ fn main() {
 #[cfg(test)]
 mod kept_tests {
     use super::*;
+
+    #[test]
+    fn an_import_keeps_otalk_out_of_undo_and_the_live_request() {
+        let _lint = olo_kit::lint::Lint::new();
+        let mut p = crate::lint::fresh_prefs();
+        let (tx, rx) = std::sync::mpsc::channel();
+        p.server = server::Server::told_to(tx);
+        p.settings.as_mut().unwrap().otalk_enabled = Some(true);
+        p.edit_as("", "Restore from Backup", |s| {
+            s.workspace_count += 1;
+            s.otalk_enabled = None;
+        });
+        let sent = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(sent.otalk_enabled, None);
+        assert!(p.settings.as_ref().unwrap().otalk_enabled());
+        let changes = &p.history.next_undo().unwrap().change;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, ["workspace_count"]);
+    }
 
     /// What Preferences kept across an upgrade in place is read as this
     /// build writes it and as each build before it did (the one running

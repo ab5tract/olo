@@ -92,7 +92,7 @@ TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
 
 # Preferences' panels (Bluetooth stays out of test runs; AirPods needs
 # its fake device).
-PANELS = ["ai", "appearance", "backgrounds", "backup", "datetime", "default-apps", "deskbar", "display", "gpus", "hot-corners", "integrations", "keyboard", "notifications",
+PANELS = ["ai", "appearance", "backgrounds", "backup", "datetime", "default-apps", "deskbar", "display", "experimental", "gpus", "hot-corners", "integrations", "keyboard", "notifications",
           "performance", "power", "screensaver", "security", "services", "sound", "themes", "touchid", "touchpad", "windows", "workspaces", "about"]
 
 # The apps' panes, and each one's sections as its sidebar names them
@@ -2003,6 +2003,9 @@ def lint_one(spec, slot, master, screen, scales, show_review, work, all_themes=F
         first = "2" if 2 in scales else f"{scales[0]:g}"
         go_on()
         sh("start", name, screen, "--light", "--scale", first, "--home", home, "--owner", str(os.getpid()), check=True)
+        if argv[0] == "otalk":
+            st = ipc(name, {"type": "get_settings"})["settings"]
+            ipc(name, {"type": "set_settings", "settings": dict(st, otalk_enabled=True)})
         if env.pop("@screen-passwords", None):
             screen_passwords, screen_env = screen_passwords_fixture(home)
             env.update(screen_env)

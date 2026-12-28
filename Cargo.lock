@@ -10353,6 +10353,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "olo-crash",
+ "olo-kit-base",
  "olo-protocol",
  "olo-system",
  "olo-xdg",

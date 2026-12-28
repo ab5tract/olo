@@ -50,6 +50,9 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
     let safe = flags.contains(&"--safe");
     let private = flags.contains(&"--private");
     let launching = crate::activation::launch_lock(&profile, id)?;
+    // The previous app_server may have exited while a source change
+    // held this lock. Check before forwarding files or recording a start.
+    crate::reserve_launch()?;
     let instance = crate::launcher::instance(&profile, id, safe, private);
     let lease = lease(&profile, id, safe)?;
     let args: Vec<_> = files.iter().filter_map(|p| p.to_str().map(str::to_owned)).collect();
@@ -65,6 +68,7 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
     olo_kit::on_looper_exit(olo_kit::instance::close);
     let participant = (!safe).then(|| register(&profile, id, private)).transpose()?;
     let attempt = (participant.is_some() && !private).then(|| crate::startup::Attempt::start(&profile, id, false)).transpose()?;
+    let pending = attempt.clone();
     if let Some(on_quit) = attempt.clone() {
         let app = id.to_owned();
         let root = profile.clone();
@@ -152,6 +156,13 @@ pub fn open(profile: Profile, id: &str, flags: &[&str]) -> Result<()> {
                 desktop = desktop.offers(rx);
             }
         }
+    }
+    // Compilation and starting the data service can also span a reload.
+    if let Err(error) = crate::reserve_launch() {
+        if let Some(attempt) = &pending {
+            attempt.cancel_idle(&profile, id)?;
+        }
+        return Err(error);
     }
     drop(launching);
     acknowledge(flags)?;

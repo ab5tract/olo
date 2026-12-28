@@ -41,6 +41,7 @@ pub struct Group {
 pub struct Learned {
     pub profile: String,
     pub groups: Vec<Group>,
+    without_otalk: Option<Vec<Group>>,
     column: f32,
 }
 
@@ -57,26 +58,29 @@ pub fn learn(proxy: Proxy) {
             Some(Reply::Windows { windows }) => windows.into_iter().find(|w| w.focused),
             _ => None,
         };
-        let app_id = front.as_ref().map(|w| w.app_id.clone());
-        let menus = front.and_then(|w| w.pid).and_then(|p| u32::try_from(p).ok()).and_then(commands::menus);
+        let app_id = front.as_ref().map(|w| w.app_id.as_str());
+        let mut menus = front.as_ref().and_then(crate::sources::app_menus).map(|(_, _, m)| m);
         let active = match ask(&Request::CommandKeys) {
             Some(Reply::CommandKeys { keys }) => keys,
             _ => Vec::new(),
         };
-        let groups = groups(&profile, menus.as_ref(), app_id.as_deref(), &active);
+        let cards = groups(&profile, menus.as_ref(), app_id, &active);
+        // Keep the search and the desktop's cards if the switch changes
+        // while this sheet is open.
+        let without_otalk = menus.as_mut().is_some_and(crate::sources::remove_otalk_commands).then(|| groups(&profile, menus.as_ref(), app_id, &active));
         // Measure once on this worker. Reserve the whole chord beside
         // each translated title, even on a card narrowed by a search.
         let font = style::ui_font(FontWeight::NORMAL);
         let bold = style::ui_font(FontWeight::BOLD);
         let mut column = COLUMN;
-        for group in &groups {
+        for group in &cards {
             column = column.max(f32::from(style::text_width(group.title.clone(), style::PLAIN_SIZE, bold.clone())));
             for (title, keys) in &group.rows {
                 let label = style::text_width(title.clone(), style::PLAIN_SIZE, font.clone());
                 column = column.max(f32::from(label) + m::SPACING + style::key_combo_column_width(keys));
             }
         }
-        proxy.send(Learned { profile: profile.name.clone(), groups, column: column.ceil() });
+        proxy.send(Learned { profile: profile.name.clone(), groups: cards, without_otalk, column: column.ceil() });
     });
 }
 
@@ -218,6 +222,7 @@ pub struct Sheet {
     column: f32,
     profile: String,
     groups: Vec<Group>,
+    without_otalk: Option<Vec<Group>>,
     /// The search field above the cards, with the keyboard.
     search: Child<SearchField>,
     /// None shows the original cards, including when the field contains only spaces.
@@ -250,6 +255,7 @@ pub fn open(learned: Learned) -> WindowHandle<Sheet> {
             column: learned.column,
             profile: learned.profile,
             groups: learned.groups,
+            without_otalk: learned.without_otalk,
             search,
             shown: None,
             has_text: false,
@@ -327,6 +333,12 @@ impl View for Sheet {
     type Message = ();
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        if !olo_xdg::experimental::otalk_enabled()
+            && let Some(groups) = self.without_otalk.take()
+        {
+            self.groups = groups;
+            self.shown = found(&self.groups, self.search.read(cx).text(cx));
+        }
         let screen = cx.viewport_size();
         let room = (f32::from(screen.width) - 4.0 * GAP, f32::from(screen.height) - 4.0 * GAP);
         let (cols, col_w) = masonry::columns(room.0.min(self.column * 4.0 + GAP * 5.0), self.column, GAP);
@@ -429,6 +441,19 @@ mod tests {
         assert!(w.iter().any(|g| g.rows.contains(&("History".into(), "Ctrl+H".into()))));
         // Not for another browser.
         assert!(groups(&mac, None, Some("firefox"), &[]).iter().all(|g| !g.title.starts_with("Chrome")));
+    }
+
+    #[test]
+    fn otalk_shortcuts_disappear_from_an_open_sheet_including_panel_keys() {
+        let profile = KeyboardProfile::default();
+        let entry = |command: &str| commands::Entry { path: vec!["File".into()], label: "New App…".into(), command: command.into(), keys: Some("⌘N".into()), enabled: true, checked: false };
+        for (app, command) in [("olo.otalk.0123456789abcdef01234567", "otalk:new"), ("olo.otalk.new-app", "new"), ("olo.deskbar", "otalk-new-app")] {
+            let mut menus = commands::Menus { app_id: app.into(), entries: vec![entry(command)] };
+            let cards = |menus: &commands::Menus| groups(&profile, Some(menus), Some(app), &[]);
+            assert_eq!(cards(&menus)[0].rows[0].0, "New App");
+            assert!(crate::sources::remove_otalk_commands(&mut menus));
+            assert_eq!(cards(&menus), groups(&profile, None, None, &[]));
+        }
     }
 
     #[test]

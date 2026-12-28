@@ -2338,6 +2338,8 @@ pub fn settings_here() -> Option<olo_protocol::Settings> {
 pub fn for_here(settings: &mut olo_protocol::Settings, now: Option<&olo_protocol::Settings>) {
     // (Older ones have their shortcuts elsewhere.)
     settings.migrate();
+    // The running desktop may have changed its choice since the file was restored.
+    settings.otalk_enabled = None;
     let keyboard = &mut settings.keyboard;
     keyboard.from_before_letters(crate::keyboard_layouts::letters);
     // (Said, where nothing waits: left out, app_server goes by what waits
@@ -2436,6 +2438,37 @@ fn commands_with_layout(commands: &[u8], on: &(String, String)) -> Option<Zeroiz
 /// The fields of a JSON object, each as it is written: a number there may be
 /// longer than this Olo can hold.
 type Fields = std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>;
+
+/// Read this desktop's choice while holding the destination folder.
+/// A retry can land in a different folder. Keep other fields as raw JSON
+/// so a newer desktop's settings and number precision survive the import.
+fn keep_otalk(files: &dyn Files, dest: &Path, held: &Destination, bytes: &mut Zeroizing<Vec<u8>>) -> io::Result<()> {
+    const KEY: &str = "otalk_enabled";
+    let choice = match files.open(&held.path) {
+        Ok(file) => {
+            let (local, _) = read_whole(files, dest, file, |_| Ok(true))?;
+            serde_json::from_slice::<Fields>(&local).ok().and_then(|fields| fields.get(KEY)?.get().parse::<bool>().ok())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let mut fields = match serde_json::from_slice::<Fields>(bytes) {
+        Ok(fields) => fields,
+        // Pass through a non-object only if it leaves OTalk off here.
+        Err(_) if choice.is_none() && !serde_json::from_slice::<Settings>(bytes).is_ok_and(|s| s.otalk_enabled()) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(enabled) = choice {
+        if fields.get(KEY).is_some_and(|field| field.get().parse::<bool>().ok() == Some(enabled)) {
+            return Ok(());
+        }
+        fields.insert(KEY.into(), serde_json::value::to_raw_value(&enabled)?);
+    } else if fields.remove(KEY).is_none() {
+        return Ok(());
+    }
+    *bytes = Zeroizing::new(serde_json::to_vec_pretty(&fields)?);
+    Ok(())
+}
 
 /// The commands in a backup's `settings`, as a `commands.json` of their own.
 /// app_server looks for them there only as it starts, and a running one writes
@@ -2756,8 +2789,9 @@ pub fn import_only(roots: &[(&'static str, PathBuf)], src: &Path, passphrase: Op
         };
         // Paths under the old home folder, under this one's.
         let moved = old_home.as_deref().and_then(|old| rehome(std::str::from_utf8(&bytes).ok()?, old, &here.origin.home)).map(|t| Zeroizing::new(t.into_bytes()));
+        let incoming_len = bytes.len() as u64;
         let mut bytes = moved.unwrap_or(bytes);
-        let desktop = name == Path::new("config/app_server.json");
+        let desktop = name == Path::new(SETTINGS);
         if desktop {
             if elsewhere && let Some(own) = without_connectors(&bytes) {
                 bytes = Zeroizing::new(own);
@@ -2771,10 +2805,13 @@ pub fn import_only(roots: &[(&'static str, PathBuf)], src: &Path, passphrase: Op
         // Whether it was a new file here. None: nothing was written, as it was
         // there already. `Interrupted`: another folder has the name of the
         // locked one by now.
-        let once = || {
+        let mut once = || {
             // (Only this file's folder: the state folder is locked already, and
             // waiting for that would never end.)
             let held = if holds { Some(hold_config_folder(here.files, root, &dest, &guard)?) } else { None };
+            if desktop && let Some(held) = &held {
+                keep_otalk(here.files, &dest, held, &mut bytes)?;
+            }
             if here.files.same(root, &dest, held.as_ref(), &bytes, mode) {
                 let there = held.as_ref().map_or(Ok(true), |held| held.is_at(root, &dest))?;
                 return if there { Ok(None) } else { Err(io::ErrorKind::Interrupted.into()) };
@@ -2799,7 +2836,7 @@ pub fn import_only(roots: &[(&'static str, PathBuf)], src: &Path, passphrase: Op
                 settings = serde_json::from_slice(&bytes).ok();
             }
             written += 1;
-            done += bytes.len() as u64;
+            done += incoming_len;
             progress(done, total);
             continue;
         }
@@ -2829,7 +2866,7 @@ pub fn import_only(roots: &[(&'static str, PathBuf)], src: &Path, passphrase: Op
         let held = undo.as_ref().is_some_and(|u| u.captured.contains(&name));
         new_here += usize::from(matches!(put, Ok(Some(true))) && !held);
         kept += usize::from(held);
-        done += bytes.len() as u64;
+        done += incoming_len;
         progress(done, total);
     }
     let mut stored = usize::from(pool_written > 0 && has_secret(&secrets::POOL_KEY));
@@ -5246,6 +5283,65 @@ mod tests {
         file.set_modified(time).unwrap();
         marker.modified = file.metadata().unwrap().modified().unwrap();
         marker.write(&file).unwrap();
+    }
+
+    #[test]
+    fn a_settings_import_keeps_this_desktops_otalk_choice() {
+        for (local, incoming) in [(None, Some(true)), (Some(false), Some(true)), (Some(true), Some(false)), (Some(true), None), (Some(false), None)] {
+            let [(source_dir, source), (_dest_dir, dest)] = [(); 2].map(|()| dirs("otalk-import"));
+            let archive = source_dir.path().join("settings.olo-backup");
+            let cancel = AtomicBool::new(false);
+            let keys = Memory::default();
+            let me = on(&keys, &here("/home/local", "local"));
+            let theirs = on(&keys, &here("/home/other", "other"));
+            let setting = incoming.map(|v| format!(r#","otalk_enabled":{v}"#)).unwrap_or_default();
+            let payload = format!(r#"{{"workspace_count":5,"later":{{"number":12345678901234567890123}}{setting}}}"#);
+            write_atomic(&source[0].1.join("app_server.json"), payload.as_bytes(), 0o600).unwrap();
+            export(&source, &archive, &Seal::Open, &theirs, &|_, _| {}, &cancel).unwrap();
+            let path = dest[0].1.join("app_server.json");
+            if let Some(enabled) = local {
+                write_atomic(&path, format!(r#"{{"otalk_enabled":{enabled}}}"#).as_bytes(), 0o600).unwrap();
+            }
+            let result = import(&dest, &archive, None, &me, &|_, _| {}, &cancel).unwrap();
+            let bytes = std::fs::read(path).unwrap();
+            let disk: Settings = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(disk.otalk_enabled(), local.unwrap_or(false));
+            assert_eq!(disk.workspace_count, 5);
+            let fields: Fields = serde_json::from_slice(&bytes).unwrap();
+            assert!(fields["later"].get().contains("12345678901234567890123"));
+            let mut settings = result.settings.unwrap();
+            assert_eq!(settings.otalk_enabled(), disk.otalk_enabled());
+            // The user can change the live setting while the import runs.
+            let live = Settings { otalk_enabled: Some(!disk.otalk_enabled()), ..Settings::default() };
+            for_here(&mut settings, Some(&live));
+            assert_eq!(settings.workspace_count, 5);
+            assert!(serde_json::to_value(&settings).unwrap().get("otalk_enabled").is_none());
+        }
+    }
+
+    #[test]
+    fn an_import_rechecks_otalk_after_the_config_folder_changes() {
+        let [(source_dir, source), (dest_dir, dest)] = [(); 2].map(|()| dirs("otalk-retry"));
+        let archive = source_dir.path().join("settings.olo-backup");
+        let cancel = AtomicBool::new(false);
+        let keys = Memory::default();
+        let me = on(&keys, &here("/home/local", "local"));
+        write_atomic(&source[0].1.join("app_server.json"), br#"{"workspace_count":5}"#, 0o600).unwrap();
+        export(&source, &archive, &Seal::Open, &me, &|_, _| {}, &cancel).unwrap();
+        let path = dest[0].1.join("app_server.json");
+        write_atomic(&path, br#"{"otalk_enabled":false}"#, 0o600).unwrap();
+        let moved = AtomicBool::new(false);
+        let files = Steps(Mutex::new(|step: &str, _: Option<&File>| {
+            if step == "the comparison" && !moved.swap(true, Ordering::Relaxed) {
+                std::fs::rename(&dest[0].1, dest_dir.path().join("before"))?;
+                write_atomic(&path, br#"{"otalk_enabled":true}"#, 0o600)?;
+            }
+            Ok(())
+        }));
+        import(&dest, &archive, None, &Here { files: &files, ..me }, &|_, _| {}, &cancel).unwrap();
+        assert!(moved.load(Ordering::Relaxed));
+        let settings: Settings = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((settings.otalk_enabled(), settings.workspace_count), (true, 5));
     }
 
     /// A backup from before shortcuts went by the letter keeps them on the

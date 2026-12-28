@@ -98,8 +98,9 @@ impl Target {
         self.actions.append(menu, Some(&self.title))
     }
 
-    fn invoke(&self, command: &str) {
-        if !self.window.present(&windows()) {
+    fn invoke(&self, command: &str, access: &OTalk) {
+        // Listing the windows can outlast a settings change.
+        if !self.window.present(&windows()) || !access.enabled() {
             return;
         }
         if command == "new-window" && self.new_window {
@@ -118,11 +119,14 @@ struct Answers {
 }
 
 impl Answers {
-    fn read(candidates: Vec<Window>, create: bool, cancel: &AtomicBool) -> Self {
+    fn read(candidates: Vec<Window>, create: bool, cancel: &AtomicBool, access: &OTalk) -> Self {
+        if !access.enabled() {
+            return Self::default();
+        }
         let current = windows();
         let mut answers = Self::default();
         for candidate in candidates {
-            if cancel.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire) || !access.enabled() {
                 break;
             }
             let Some(w) = current.iter().find(|w| candidate.matches(w)) else { continue };
@@ -154,9 +158,10 @@ impl Answers {
         }
     }
 
-    fn team(self, team: &mut Team, current: &[WindowInfo]) -> Option<Target> {
+    fn team(self, team: &mut Team, current: &[WindowInfo], access: &OTalk) -> Option<Target> {
         // This also covers titles in Show on AirPlay. A missing reply
         // gives us no permission to show a custom name or emoji.
+        let current = if access.enabled() { current } else { &[] };
         for w in &mut team.windows {
             if self.public.iter().any(|window| window.matches(w) && window.present(current)) {
                 w.title = w.title.replace(['\n', '\r'], " ");
@@ -182,15 +187,28 @@ impl Answers {
 
 // A slow window must not hold up the ordinary Show, Hide and Close
 // commands. Give them a menu without private names if the read times out.
-type Show = Box<dyn FnOnce(Answers, &mut Cx<BarView>)>;
+type Show = Box<dyn FnOnce(Answers, OTalk, &mut Cx<BarView>)>;
 
 pub(super) struct Lookup {
+    access: OTalk,
     stop: Arc<AtomicBool>,
     timer: olo_kit::TimerId,
     open: Show,
 }
 
 impl BarView {
+    pub(super) fn check_otalk(&mut self, cx: &mut Cx<Self>) {
+        if self.lookup.as_ref().is_some_and(|query| !query.access.enabled()) {
+            self.cancel_lookup(cx);
+        }
+        if self.otalk_menu.as_ref().is_some_and(|(access, _)| !access.enabled())
+            && let Some((_, popup)) = self.otalk_menu.take()
+        {
+            self.open = None;
+            popup.update(cx, |menu, cx| menu.close(cx));
+        }
+    }
+
     pub(super) fn cancel_lookup(&mut self, cx: &mut Cx<Self>) {
         if let Some(query) = self.lookup.take() {
             query.stop.store(true, Ordering::Release);
@@ -208,23 +226,25 @@ impl BarView {
             cx.cancel(query.timer);
             self.open = None;
             cx.invalidate();
-            (query.open)(answers, cx);
+            if query.access.enabled() {
+                (query.open)(answers, query.access, cx);
+            }
         }
     }
 }
 
-fn lookup(cx: &mut WindowCx, view: &ViewRef<BarView>, key: String, candidates: Vec<Window>, create: bool, open: impl FnOnce(Answers, &mut Cx<BarView>) + 'static) {
+fn lookup(cx: &mut WindowCx, view: &ViewRef<BarView>, key: String, candidates: Vec<Window>, create: bool, access: OTalk, open: impl FnOnce(Answers, OTalk, &mut Cx<BarView>) + 'static) {
     view.update(cx, move |bar, cx| {
         bar.cancel_lookup(cx);
         let stop = Arc::<AtomicBool>::default();
         let waiting = stop.clone();
         let timer = cx.after_do(Duration::from_millis(500), move |bar, cx| bar.finish_lookup(&waiting, Answers::default(), cx));
-        bar.lookup = Some(Lookup { stop: stop.clone(), timer, open: Box::new(open) });
+        bar.lookup = Some(Lookup { access: access.clone(), stop: stop.clone(), timer, open: Box::new(open) });
         bar.open = Some(key.into());
         cx.invalidate();
         let to = cx.doer();
         pool::run(move || {
-            let answers = Answers::read(candidates, create, &stop);
+            let answers = Answers::read(candidates, create, &stop, &access);
             if !stop.load(Ordering::Acquire) {
                 to.run(move |bar, cx| bar.finish_lookup(&stop, answers, cx));
             }
@@ -237,24 +257,32 @@ pub(super) fn team_menu(cx: &mut WindowCx, view: &ViewRef<BarView>, model: &Mode
     if !Authoring::supports(team.app_id()) || team.windows.is_empty() {
         return show_team(cx, view, model, key, r, team, None);
     }
+    let access = model.read().launchers.access();
+    if !access.enabled() {
+        // Without a reply from the window, keep its private names out of
+        // the ordinary Show, Hide, Close and Quit menu.
+        let mut team = team.clone();
+        let _ = Answers::default().team(&mut team, &[], &access);
+        return show_team(cx, view, model, key, r, &team, None);
+    }
     let candidates = model.read().recent.ordered(team.windows.iter());
     let (mut team, key, model) = (team.clone(), key.to_owned(), model.clone());
-    lookup(cx, view, key.clone(), candidates, false, move |answers, cx| {
-        let target = answers.team(&mut team, &model.read().windows);
+    lookup(cx, view, key.clone(), candidates, false, access, move |answers, access, cx| {
+        let target = answers.team(&mut team, &model.read().windows, &access).map(|target| (access, target));
         let view = cx.view_ref();
         show_team(cx, &view, &model, &key, r, &team, target);
     });
 }
 
-fn show_team(cx: &mut WindowCx, view: &ViewRef<BarView>, model: &Model, key: &str, r: Bounds<Pixels>, team: &Team, target: Option<Target>) {
-    let menu = model.read().team_menu(team, target.as_ref());
+fn show_team(cx: &mut WindowCx, view: &ViewRef<BarView>, model: &Model, key: &str, r: Bounds<Pixels>, team: &Team, target: Option<(OTalk, Target)>) {
+    let menu = model.read().team_menu(team, target.as_ref().map(|(_, target)| target));
     let (model, team_key) = (model.clone(), team.key.clone());
     let drawn: Vec<u64> = team.windows.iter().map(|w| w.id).collect();
-    open_menu(cx, view, key, r, menu, move |cmd, _| {
+    open_menu_for(cx, view, key, r, menu, target.as_ref().map(|(access, _)| access.clone()), move |cmd, _| {
         if cmd.starts_with("authoring:") || (cmd == "new-window" && target.is_some()) {
-            if let Some(target) = target.clone() {
+            if let Some((access, target)) = target.clone() {
                 let cmd = cmd.to_owned();
-                pool::run(move || target.invoke(&cmd)).detach();
+                pool::run(move || target.invoke(&cmd, &access)).detach();
             }
         } else {
             model.update(|d| d.team_command(&team_key, cmd, &drawn));
@@ -272,10 +300,10 @@ enum Launch {
 }
 
 impl Launch {
-    fn start(&self) {
+    fn start(&self, access: &OTalk) {
         match self {
-            Self::Active(target) => target.invoke("authoring:otalk-new-app"),
-            Self::Pilot(path) if pilot().as_ref() == Some(path) => {
+            Self::Active(target) => target.invoke("authoring:otalk-new-app", access),
+            Self::Pilot(path) if pilot().as_ref() == Some(path) && access.enabled() => {
                 if let Err(e) = olo_xdg::open::spawn(&[path.clone().into_os_string(), "new-app".into()]) {
                     tracing::warn!("launch otalk: {e}");
                 }
@@ -285,57 +313,66 @@ impl Launch {
     }
 }
 
-fn front(model: &Model) -> (Vec<Window>, Option<PathBuf>) {
+fn front(model: &Model) -> (OTalk, Vec<Window>, Option<PathBuf>) {
     let d = model.read();
-    let app = d.focused_window().and_then(|id| d.windows.iter().find(|w| w.id == id && Authoring::supports(&w.app_id)));
-    let windows = app.map_or_else(Vec::new, |active| d.recent.ordered(d.windows.iter().filter(|w| w.app_id == active.app_id)));
-    (windows, d.installed.otalk.clone())
+    creation_source(&d.launchers, &d.recent, &d.windows, d.focused_window())
+}
+
+fn creation_source(launchers: &Launchers, recent: &Recent, windows: &[WindowInfo], focused: Option<u64>) -> (OTalk, Vec<Window>, Option<PathBuf>) {
+    let access = launchers.access();
+    if !access.enabled() {
+        return (access, Vec::new(), None);
+    }
+    let app = focused.and_then(|id| windows.iter().find(|w| w.id == id && Authoring::supports(&w.app_id)));
+    let windows = app.map_or_else(Vec::new, |active| recent.ordered(windows.iter().filter(|w| w.app_id == active.app_id)));
+    (access, windows, launchers.installed.otalk.clone())
 }
 
 pub(super) fn new_app(model: &Model) -> bool {
-    let (windows, fallback) = front(model);
+    let (access, windows, fallback) = front(model);
     if windows.is_empty() && fallback.is_none() {
         return false;
     }
     pool::run(move || {
-        let launch = if windows.is_empty() { fallback.map(Launch::Pilot) } else { Answers::read(windows, true, &AtomicBool::new(false)).launch(fallback) };
+        let launch = if windows.is_empty() { fallback.map(Launch::Pilot) } else { Answers::read(windows, true, &AtomicBool::new(false), &access).launch(fallback) };
         if let Some(launch) = launch {
-            launch.start();
+            launch.start(&access);
         }
     })
     .detach();
     true
 }
 
-pub(super) fn olo_footer(menu: Menu, create: bool) -> Menu {
-    if create { menu.separator().item("New App…", CREATE).icon("application") } else { menu }
+pub(super) fn olo_footer(menu: Menu, create: Option<&OTalk>) -> Menu {
+    if create.is_some_and(OTalk::enabled) { menu.separator().item("New App…", CREATE).icon("application") } else { menu }
 }
 
 pub(super) fn olo_menu(cx: &mut WindowCx, view: &ViewRef<BarView>, model: &Model, tile: Bounds<Pixels>, display: Option<String>, mode: WindowingMode) {
-    let (windows, fallback) = front(model);
+    let (access, windows, fallback) = front(model);
     if windows.is_empty() {
-        return show_olo(cx, view, model, tile, display, mode, fallback.map(Launch::Pilot));
+        return show_olo(cx, view, model, tile, display, mode, fallback.map(|path| (access, Launch::Pilot(path))));
     }
     let model = model.clone();
-    lookup(cx, view, "tile".into(), windows, true, move |answer, cx| {
-        let launch = answer.launch(fallback);
+    lookup(cx, view, "tile".into(), windows, true, access, move |answer, access, cx| {
+        let launch = answer.launch(fallback).map(|launch| (access, launch));
         let view = cx.view_ref();
         show_olo(cx, &view, &model, tile, display, mode, launch);
     });
 }
 
-fn show_olo(cx: &mut WindowCx, view: &ViewRef<BarView>, model: &Model, tile: Bounds<Pixels>, display: Option<String>, mode: WindowingMode, launch: Option<Launch>) {
-    let (menu, home) = model.update(|d| {
+fn show_olo(cx: &mut WindowCx, view: &ViewRef<BarView>, model: &Model, tile: Bounds<Pixels>, display: Option<String>, mode: WindowingMode, launch: Option<(OTalk, Launch)>) {
+    let (menu, home, access) = model.update(|d| {
         d.menu_output = display;
         d.menu_workspace = None;
-        (d.olo_menu(mode, launch.is_some()), d.home.clone())
+        let access = d.launchers.access();
+        (d.olo_menu(mode, launch.as_ref().map(|(a, _)| a)), d.home.clone(), access.enabled().then_some(access))
     });
     let model = model.clone();
-    let launch = launch.map(Arc::new);
-    open_menu(cx, view, "tile", tile, menu, move |cmd, cx| {
+    let launch = launch.map(|(access, launch)| (access, Arc::new(launch)));
+    open_menu_for(cx, view, "tile", tile, menu, access, move |cmd, cx| {
         if cmd == CREATE {
-            if let Some(launch) = launch.clone() {
-                pool::run(move || launch.start()).detach();
+            if let Some((access, launch)) = launch.clone() {
+                pool::run(move || launch.start(&access)).detach();
             }
         } else if let Some(selection) = cmd.strip_prefix("home:") {
             home.open(selection);
@@ -365,6 +402,12 @@ mod tests {
 
     fn team(windows: &[WindowInfo]) -> Team {
         Team { name: "Hours".into(), icon: None, key: APP.into(), windows: windows.to_vec() }
+    }
+
+    fn enabled() -> Launchers {
+        let mut apps = Launchers::default();
+        apps.set_otalk(true);
+        apps
     }
 
     #[test]
@@ -398,7 +441,7 @@ mod tests {
         let mut shown = team(&windows);
         windows[0].focused = true;
         recent.observe(&windows);
-        let target = answers.team(&mut shown, &windows).unwrap();
+        let target = answers.team(&mut shown, &windows, &enabled().access()).unwrap();
         assert_eq!((target.actions.pid(), target.actions.surface()), (32, 102));
         assert!(target.new_window && target.actions.can_create());
         assert_eq!(shown.windows[2].title, "Private window");
@@ -431,7 +474,7 @@ mod tests {
         let mut answers = Answers::default();
         answers.record(selected, &original, &[entry("otalk-source")], false);
         let mut shown = team(&[original]);
-        assert!(answers.team(&mut shown, &[]).is_none());
+        assert!(answers.team(&mut shown, &[], &enabled().access()).is_none());
         assert_eq!(shown.windows[0].title, "Window");
     }
 
@@ -442,16 +485,60 @@ mod tests {
         answers.record(Window::of(&windows[0]).unwrap(), &windows[0], &[], false);
         answers.record(Window::of(&windows[2]).unwrap(), &windows[2], &[entry("undo")], false);
         let mut shown = team(&windows);
-        assert!(answers.team(&mut shown, &windows).is_none());
+        assert!(answers.team(&mut shown, &windows, &enabled().access()).is_none());
         assert_eq!(shown.windows.iter().map(|w| w.title.as_str()).collect::<Vec<_>>(), ["Private window", "Window", "Hours · Source"]);
     }
 
     #[test]
-    fn new_app_ends_the_olo_menu_only_when_available() {
+    fn a_late_reply_cannot_put_change_app_back_in_the_window_menu() {
+        let mut apps = enabled();
+        let previous = apps.access();
+        let mut w = window(1, "Timesheet");
+        w.name = Some("Week".into());
+        let windows = [w];
+        let answer = || {
+            let mut answers = Answers::default();
+            answers.record(Window::of(&windows[0]).unwrap(), &windows[0], &[entry("new-window"), entry("otalk-source")], false);
+            answers
+        };
+        apps.set_otalk(false);
+        apps.set_otalk(true);
+        let mut shown = team(&windows);
+        assert!(answer().team(&mut shown, &windows, &previous).is_none());
+        assert_eq!(shown.windows[0].id, 1);
+        assert_eq!(shown.windows[0].title, "Window");
+        assert!(shown.windows[0].name.is_none());
+        let mut shown = team(&windows);
+        let current = answer().team(&mut shown, &windows, &apps.access()).unwrap();
+        assert!(current.new_window);
+        assert!(current.append(Menu::new("Hours")).items.iter().any(|i| matches!(i, MenuItem::Submenu(m) if m.title == "Change App")));
+    }
+
+    #[test]
+    fn new_app_needs_a_current_opt_in_even_with_a_host_and_a_focused_window() {
         let original = Menu::new("Olo").item("About Olo Desktop", "about");
-        let menu = olo_footer(original.clone(), true);
+        let mut launchers = Launchers::default();
+        let host = PathBuf::from("/test/otalk");
+        launchers.installed.otalk = Some(host.clone());
+        let windows = [window(1, "Hours")];
+        let source = |apps: &Launchers| creation_source(apps, &Recent::default(), &windows, Some(1));
+        let (off, candidates, fallback) = source(&launchers);
+        assert!(candidates.is_empty() && fallback.is_none());
+        assert_eq!(olo_footer(original.clone(), Some(&off)), original);
+
+        assert!(launchers.set_otalk(true));
+        let (active, candidates, fallback) = source(&launchers);
+        assert_eq!(candidates, [Window::of(&windows[0]).unwrap()]);
+        assert_eq!(fallback, Some(host));
+        let menu = olo_footer(original.clone(), Some(&active));
         assert!(matches!(&menu.items[..], [MenuItem::Action(first), MenuItem::Separator, MenuItem::Action(next)] if first.command == "about" && next.command == CREATE));
-        assert_eq!(olo_footer(original.clone(), false), original);
+        assert_eq!(olo_footer(original.clone(), None), original);
+
+        // A menu reply from before the switch cannot offer New App again.
+        assert!(launchers.set_otalk(false));
+        assert!(launchers.set_otalk(true));
+        assert_eq!(olo_footer(original.clone(), Some(&active)), original);
+        assert!(source(&launchers).0.enabled());
     }
 
     #[test]

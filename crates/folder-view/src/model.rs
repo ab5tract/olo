@@ -84,7 +84,8 @@ pub struct Loader {
 
 /// Keep selected items through a refresh. Only an explicit request
 /// in `extra` can select a replacement at the same path.
-pub fn replace_entries(entries: &mut Vec<Entry>, list: &mut ListState, v: Vec<Entry>, sort: Order, extra: &mut Vec<PathBuf>) {
+pub fn replace_entries(entries: &mut Vec<Entry>, list: &mut ListState, mut v: Vec<Entry>, sort: Order, extra: &mut Vec<PathBuf>) {
+    fs::refresh_launchers(&mut v);
     reorder(entries, list, Some(v), sort, extra);
 }
 
@@ -536,9 +537,7 @@ impl FolderWin {
             return;
         }
         let e = self.current().0.iter().find(|e| e.path == p);
-        let link = e.is_some_and(|e| e.is_link);
-        let shown = e.and_then(|e| e.launcher.as_ref()).and_then(|l| l.application_name());
-        let rename = crate::items::Rename::new(p.to_owned(), link, shown, cx);
+        let rename = crate::items::Rename::new(p.to_owned(), e, cx);
         // Return takes the name; typing grows the field.
         cx.subscribe(&rename.field, |f: &mut FolderWin, e: &TextFieldEvent, cx| {
             if matches!(e, TextFieldEvent::Entered) {

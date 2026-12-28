@@ -166,6 +166,10 @@ pub enum Request {
         keys: Vec<(String, String)>,
     },
     ListWindows,
+    /// Check Preferences ▸ Experimental and reserve an OTalk launch on
+    /// this connection. Hold it until the window loop exits. This covers
+    /// the gap before a slow launch has a window to show.
+    BeginOtalkLaunch,
     /// A resident app joins the roster for the life of this connection.
     /// Deskbar’s Background Applications widget can list it when it has
     /// no windows. `app_id` is its id (`olo.mail`). The connection takes
@@ -2601,6 +2605,10 @@ pub struct Settings {
     /// client omits the choice when it saves an unrelated setting.
     #[serde(default)]
     pub check_for_system_updates: Option<bool>,
+    /// Preferences ▸ Experimental. A client built before this switch
+    /// omits it when saving unrelated settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub otalk_enabled: Option<bool>,
     /// Camera's settings (Preferences ▸ Camera). An older client omits
     /// them when it saves an unrelated setting.
     #[serde(default)]
@@ -3144,6 +3152,12 @@ pub const UNREAD_DOT_FADE_SECONDS: u32 = 1;
 const UNREAD_DOT_FADE_SECONDS_AT_FIRST: u32 = 5;
 
 impl Settings {
+    /// A new desktop and a desktop upgraded from before the switch
+    /// both start with OTalk off.
+    pub fn otalk_enabled(&self) -> bool {
+        self.otalk_enabled == Some(true)
+    }
+
     /// How long a red dot takes to fade out once what it marks has been
     /// looked at: nothing where it doesn't fade.
     pub fn unread_dot_fade(&self) -> std::time::Duration {
@@ -4984,6 +4998,7 @@ impl Default for Settings {
             chrome: ChromeSettings::default(),
             browser: browser::BrowserSettings::default(),
             check_for_system_updates: Some(true),
+            otalk_enabled: Some(false),
             camera: CameraSettings::default(),
             save_folders: None,
             rex: RexSettings::default(),

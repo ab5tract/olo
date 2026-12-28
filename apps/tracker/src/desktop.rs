@@ -140,6 +140,26 @@ struct Item {
     icon: String,
 }
 
+impl Item {
+    fn file(entry: Entry) -> Self {
+        Self { label: entry.label().to_owned(), icon: items::icon_of(&entry).to_owned(), entry }
+    }
+}
+
+/// A setting can change the label and icon without changing the file.
+/// Keep the item in its cell and let the watch deliver any new metadata.
+fn refresh_launchers(launchers: &mut HashMap<PathBuf, Entry>, items: &mut [Item]) {
+    if fs::refresh_launchers(launchers.values_mut()) {
+        for item in items {
+            if let Some(entry) = launchers.get(&item.entry.path)
+                && item.entry.launcher != entry.launcher
+            {
+                *item = Item::file(entry.clone());
+            }
+        }
+    }
+}
+
 /// What the desktop is told: by the app, by itself later.
 pub enum DesktopMsg {
     /// Changes seen on disk.
@@ -201,6 +221,7 @@ pub struct Desktop {
     /// file is as it was then. The desktop's own listing, made on its
     /// thread, reads none (`fs::list_quick`).
     launchers: HashMap<PathBuf, Entry>,
+    launcher_generation: u64,
     /// Those a worker is reading now.
     reading: BTreeSet<PathBuf>,
 }
@@ -379,6 +400,7 @@ impl Desktop {
             told: None,
             me: cx.messenger(),
             launchers: HashMap::new(),
+            launcher_generation: olo_xdg::experimental::generation(),
             reading: BTreeSet::new(),
         };
         d.reload();
@@ -404,8 +426,7 @@ impl Desktop {
             self.waiting.retain(|p| present.contains(p));
             for entry in list {
                 let Some(entry) = self.as_read(entry, &mut unread) else { continue };
-                let icon = items::icon_of(&entry).to_owned();
-                items.push(Item { label: entry.label().to_owned(), entry, icon });
+                items.push(Item::file(entry));
             }
             self.read_launchers(unread);
         }
@@ -458,7 +479,8 @@ impl Desktop {
     /// Launchers a worker read: kept, and the desktop listed again when
     /// one differs from what it shows (or wasn't shown yet). Returns
     /// whether it was.
-    fn launchers_read(&mut self, read: Vec<(PathBuf, Option<Entry>)>) -> bool {
+    fn launchers_read(&mut self, mut read: Vec<(PathBuf, Option<Entry>)>) -> bool {
+        fs::refresh_launchers(read.iter_mut().filter_map(|(_, e)| e.as_mut()));
         let mut differs = false;
         let shown: std::collections::HashMap<_, _> = self.items.iter().map(|it| (&it.entry.path, &it.entry)).collect();
         for (path, entry) in read {
@@ -525,13 +547,10 @@ impl Desktop {
                         (Some(i), Some(e)) => {
                             // (An edited launcher name comes from its
                             // file, so the label is read again.)
-                            self.items[i].icon = items::icon_of(e).to_owned();
-                            self.items[i].label = e.label().to_owned();
-                            self.items[i].entry = e.clone();
+                            self.items[i] = Item::file(e.clone());
                         }
                         (None, Some(e)) if !e.name.starts_with('.') => {
-                            let icon = items::icon_of(e).to_owned();
-                            self.items.push(Item { label: e.label().to_owned(), entry: e.clone(), icon });
+                            self.items.push(Item::file(e.clone()));
                         }
                         (Some(i), None) => {
                             self.items.remove(i);
@@ -544,6 +563,7 @@ impl Desktop {
             }
         }
         if changed {
+            refresh_launchers(&mut self.launchers, &mut self.items);
             self.restore_selection(&selected);
         }
         changed
@@ -583,8 +603,7 @@ impl Desktop {
             self.waiting.clear();
             self.selected = BTreeSet::from([i]);
             let e = &self.items[i].entry;
-            let shown = e.launcher.as_ref().and_then(|l| l.application_name());
-            let rename = Rename::new(p.to_owned(), e.is_link, shown, cx);
+            let rename = Rename::new(p.to_owned(), Some(e), cx);
             cx.subscribe(&rename.field, |d: &mut Desktop, e: &TextFieldEvent, cx| {
                 if matches!(e, TextFieldEvent::Entered) {
                     d.end_rename(true, cx);
@@ -681,7 +700,7 @@ impl Desktop {
 
     fn end_rename(&mut self, commit: bool, cx: &mut Cx<Self>) {
         let Some(r) = self.editing.take() else { return };
-        if commit {
+        if commit && !r.target_changed() {
             let name = r.text(cx);
             to_hub(FolderAsk::Rename { win: None, path: r.path, name });
         }
@@ -693,7 +712,9 @@ impl Desktop {
     pub fn command(&mut self, cmd: &str, cx: &mut Cx<Self>) {
         // One of a launcher's actions (a web app's page), from its menu.
         if let Some(action) = cmd.strip_prefix(launchers::ACTION) {
-            if let [one] = self.selected_entries().as_slice() {
+            if let [one] = self.selected_entries().as_slice()
+                && one.active_launcher().is_some()
+            {
                 launchers::run_action(&one.path, action);
             }
             return;
@@ -1121,6 +1142,14 @@ impl View for Desktop {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        let generation = olo_xdg::experimental::generation();
+        if self.launcher_generation != generation {
+            self.launcher_generation = generation;
+            if self.editing.as_ref().is_some_and(Rename::target_changed) {
+                self.end_rename(false, cx);
+            }
+            refresh_launchers(&mut self.launchers, &mut self.items);
+        }
         if self.editing.is_none() && self.focus_after_edit {
             self.focus_after_edit = false;
             self.focus.focus(cx);
@@ -1237,6 +1266,40 @@ fn trash_item() -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_updates_an_otalk_launcher_without_touching_the_file() {
+        let dir = crate::test_dir::new("desktop-otalk");
+        let test = "desktop::tests::desktop_updates_an_otalk_launcher_without_touching_the_file";
+        if olo_kit::lint::own_program_with(test, |child| {
+            for var in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_DIRS"] {
+                child.env(var, dir.path());
+            }
+            let apps = dir.path().join("applications");
+            std::fs::create_dir(&apps).unwrap();
+            std::fs::write(apps.join("olo.otalk.test.desktop"), "[Desktop Entry]\nType=Application\nName=Notebook\nExec=/bin/true\n").unwrap();
+        })
+        .is_some()
+        {
+            return;
+        }
+        let path = olo_xdg::user_data_home().unwrap().join("applications/olo.otalk.test.desktop");
+        olo_xdg::experimental::set_otalk_enabled(true);
+        let entry = fs::entry_on_worker(&path).unwrap();
+        let mut cache = HashMap::from([(path.clone(), entry.clone())]);
+        let mut items = [Item::file(entry.clone())];
+        assert_eq!((items[0].label.as_str(), items[0].icon.as_str()), ("Notebook", "application"));
+        olo_xdg::experimental::set_otalk_enabled(false);
+        refresh_launchers(&mut cache, &mut items);
+        assert!(cache[&path].launcher.is_none());
+        assert_eq!((items[0].label.as_str(), items[0].icon.as_str()), ("olo.otalk.test.desktop", "text"));
+        assert_eq!(items[0].entry.path, path);
+        olo_xdg::experimental::set_otalk_enabled(true);
+        let again = fs::entry_on_worker(&path).unwrap();
+        assert_eq!(again.modified, entry.modified);
+        assert_eq!(again.ident, entry.ident);
+        assert_eq!(again.label(), "Notebook");
+    }
 
     #[test]
     fn desktop_launcher_selection_survives_a_reread() {

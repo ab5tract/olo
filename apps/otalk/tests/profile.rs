@@ -197,7 +197,12 @@ fn deskbar_registration_is_explicit_per_profile_and_never_takes_the_default() {
     assert_ne!(a["desktop"], b["desktop"]);
     let one = Path::new(a["path"].as_str().unwrap());
     let two = Path::new(b["path"].as_str().unwrap());
+    assert!(olo_xdg::desktop_entry::parse_file(two).is_none());
+    olo_xdg::experimental::set_otalk_enabled(true);
     let file = olo_xdg::desktop_entry::parse_file(two).unwrap();
+    olo_xdg::experimental::set_otalk_enabled(false);
+    assert!(olo_xdg::desktop_entry::parse_file(two).is_none());
+    assert!(one.is_file() && two.is_file());
     assert_eq!(file.exec_words()[2], root.join("two profiles").to_str().unwrap());
     assert_eq!(file.name, "Research Notebook");
     assert!(file.takes_files() && file.mime_types.contains(&"text/plain".into()));

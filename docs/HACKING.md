@@ -1786,10 +1786,25 @@ examples in `data/otalk/apps` have an app manifest, rules in `spec.md`,
 source, checks and catalogs. The Rust bridge is in `crates/otalk-kit`.
 The binary is named `otalk` so the normal Olo installer leaves it out.
 
-The desktop session and Armada both install the [otalk skill](../.claude/skills/otalk/SKILL.md).
+**Preferences ▸ Experimental ▸ Enable OTalk** starts off. The desktop
+stores the choice in `Settings.otalk_enabled`. Older clients can omit
+it when saving other preferences. The kit follows the setting and
+refreshes open windows. Olo filters registered launchers at discovery
+and checks stale menu actions again at launch. The host checks the
+desktop before opening a profile for a window. Close all OTalk windows
+before switching it off. Profiles and registrations survive the switch.
+The headless OTalk tests opt in on their own private desktop.
+
+With OTalk enabled, the desktop session and Armada both install
+the [otalk skill](../.claude/skills/otalk/SKILL.md).
 It covers creating an app, changing a running one and replying to an
 in-app request. A separately running agent uses the pilot's `client`
 command on the computer with the named profile.
+
+Run `/usr/bin/python3 tools/dev/otalk experimental --build --reload`
+to test the preference on a new desktop with a registered Hours app.
+This run checks both switch positions, the O menu and the handling
+of an open window across an app_server restart.
 
 The [layout guide](../crates/otalk-lang/src/guide/layout.md) shows how
 to describe a task with panes, fields, actions and results. The VM
@@ -54241,7 +54256,9 @@ how to use it?" Every agent a host starts has them, as the daemon
 carries them (`crates/armada-core/src/skills.rs`):
 
 - **What.** Armada bundles `olo-agent-armada` and `otalk` from
-  `.claude/skills`. Hosts with Agent Screens also install `olo-screens`
+  `.claude/skills`. Armada adds `otalk` to the account's skill list
+  when that account enables it in **Preferences ▸ Experimental**.
+  Hosts with Agent Screens also install `olo-screens`
   from `apps/screen/SKILL.md`. Each file carries Olo's marker after its
   front matter. Use `oa skill show otalk` to read the bundled instructions
   without installing them. A project that imported its own `otalk` skill
@@ -54280,13 +54297,14 @@ carries them (`crates/armada-core/src/skills.rs`):
 - **Whose.** Only a missing `SKILL.md`, or one with the marker, is
   written: under a new name (`create_new`, `O_NOFOLLOW`), renamed over
   it. One without the marker, a link, a pipe or anything but a file is
-  the person's own and is left alone (the tab says "Your own"); a folder
-  deleted comes back at the next start. There is no switch: a person who
-  wants none of it keeps their own.
-- **Shared skills.** The desktop session also installs `otalk` and
-  `olo-screens` (`crates/session/src/skills.rs`). Each installer skips
-  identical files. During an upgrade the session and daemon can carry
-  different versions until both have restarted on the same release.
+  the person's own and is left alone (the tab says "Your own"). An
+  enabled skill's folder comes back at the next start if deleted.
+- **Shared skills.** The desktop session also installs `olo-screens`
+  and follows the OTalk switch (`crates/session/src/skills.rs`).
+  Switching off withdraws Olo's copy of `otalk` from discovery.
+  Armada updates extra skill folders at the next refresh or launch.
+  Both installers leave personal copies alone. A running agent may
+  already have read an earlier version.
 - **Its tables sort by the title clicked** (request 99, 2026-12-10).
   Providers' programs and the pool's accounts, the Vault, Status's list,
   a pin's table and Import into the Vault's list each sort with the

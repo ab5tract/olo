@@ -48,6 +48,9 @@ pub fn changed(key: Option<&BlockKey>) {
 }
 
 pub fn open(hub: Arc<RexHub>, request: Otalk) -> Result<(), String> {
+    if !olo_xdg::experimental::otalk_enabled() {
+        return Err("Enable OTalk in Preferences ▸ Experimental first.".into());
+    }
     request.validate()?;
     if let Some(s) = SLOT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|s| s.window.is_open()) {
         s.window.with(|cx| cx.activate_window());
@@ -69,6 +72,9 @@ pub struct Focus {
 
 impl Focus {
     pub fn show(&self) {
+        if !olo_xdg::experimental::otalk_enabled() {
+            return;
+        }
         let review = self.review.clone();
         ui::review_otalk(&self.key, move || {
             review.send(Msg::Above);
@@ -229,7 +235,7 @@ impl Picker {
     }
 
     fn by_hand(&self, cx: &Cx<Self>) -> bool {
-        !self.busy && cx.is_window_active() && !olo_kit::agent::invoking()
+        olo_xdg::experimental::otalk_enabled() && !self.busy && cx.is_window_active() && !olo_kit::agent::invoking()
     }
 
     fn start(&mut self, harness: Harness, cx: &mut Cx<Self>) {
@@ -457,6 +463,13 @@ impl View for Picker {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        // The request still belongs to the source app. Dismiss this
+        // copy if the app has closed and the user turns OTalk off.
+        if !olo_xdg::experimental::otalk_enabled() {
+            self.cancel.store(true, Ordering::Release);
+            cx.request_close();
+            return div();
+        }
         let viewport = cx.viewport_size();
         let width = f32::from(viewport.width) - 2. * m::WINDOW_INSET;
         let compact = f32::from(viewport.height) < 412.;

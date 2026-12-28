@@ -128,6 +128,7 @@ pub const PREFERENCE_SETTINGS: &[Setting] = &[
     Setting { panel: "display", tab: "Colour", group: "", name: "Show sRGB", role: "ComboBox" },
     Setting { panel: "display", tab: "Colour", group: "", name: "High dynamic range (HDR)", role: "CheckBox" },
     Setting { panel: "display", tab: "Colour", group: "", name: "Everything else's brightness", role: "Slider" },
+    Setting { panel: "experimental", tab: "", group: "", name: "Enable OTalk", role: "CheckBox" },
     Setting { panel: "hot-corners", tab: "", group: "", name: "Top left corner", role: "ComboBox" },
     Setting { panel: "hot-corners", tab: "", group: "", name: "Bottom left corner", role: "ComboBox" },
     Setting { panel: "hot-corners", tab: "", group: "", name: "Top right corner", role: "ComboBox" },

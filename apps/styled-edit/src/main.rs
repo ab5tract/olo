@@ -1989,6 +1989,12 @@ fn doc_menus(app: &Common, d: &DocView, ink: olo_kit::Hsla) -> Vec<Menu> {
     [file, edit, font, paragraph, tables, document].map(|m| as_runs(m, d)).into()
 }
 
+// Hiding a language from the menu leaves file detection and restored
+// documents alone. A command from an older menu must pass the same check.
+fn offers_language(language: &code::Language) -> bool {
+    language.id != "otalk" || olo_xdg::experimental::otalk_enabled()
+}
+
 /// Document ▸ Language: what the text is shown as (styled, Markdown, or
 /// source code in a language). A document with styles of its own stays
 /// styled (they'd be lost), and so do a Rich Text file and an old
@@ -2004,7 +2010,7 @@ fn language_menu(d: &DocView) -> Menu {
     let first = if d.rich || (d.mode.is_styled() && !d.doc.is_plain()) { "Rich Text" } else { "Plain Text" };
     let mut menu = Menu::new("Language").item(first, "language:styled").checked(current == "styled").item("Markdown", "language:markdown").checked(current == "markdown").enabled(plain).separator();
     // (By the names they show under, not the ids the table is kept by.)
-    let mut languages: Vec<_> = code::syntax::LANGUAGES.iter().collect();
+    let mut languages: Vec<_> = code::syntax::LANGUAGES.iter().filter(|l| offers_language(l)).collect();
     languages.sort_by_key(|l| l.name.to_lowercase());
     for l in languages {
         menu = menu.item(l.name, format!("language:{}", l.id)).checked(current == l.id).enabled(plain);
@@ -5813,7 +5819,7 @@ impl DocView {
             c if c.starts_with("language:") => {
                 let plain = self.other_languages();
                 let id = &c["language:".len()..];
-                self.saving.is_none() && !self.saving() && self.editable() && (id == "styled" || plain && (id == "markdown" || code::by_name(id).is_some()))
+                self.saving.is_none() && !self.saving() && self.editable() && (id == "styled" || plain && (id == "markdown" || code::by_name(id).is_some_and(offers_language)))
             }
             "revert" => self.may_revert(),
             c if ANY_DOCUMENT.contains(&c) => true,
@@ -6291,6 +6297,34 @@ mod tests {
             assert!(Mode::for_file(path, "// Draft", true).is_styled());
         }
         assert!(Mode::for_file(Path::new("part.ply"), "ply\nformat ascii 1.0\n", false).is_styled());
+    }
+
+    #[test]
+    fn turning_off_otalk_hides_the_choice_and_refuses_stale_language_commands() {
+        use olo_xdg::experimental::{otalk_enabled, set_otalk_enabled};
+
+        let _lint = olo_kit::lint::Lint::new();
+        let window = open(None);
+        let previous = otalk_enabled();
+        set_otalk_enabled(true);
+        let selected = on(&window, |d, cx| d.command("language:otalk", cx));
+        let checked = own_language(&window);
+        set_otalk_enabled(false);
+        let (current, offered, taken, mode) = on(&window, |d, cx| {
+            let current = d.mode.id();
+            let menu = super::language_menu(d);
+            let offered = ["language:otalk", "language:ply", "language:crumpet"].map(|cmd| menu.find_action(cmd).map(|a| a.enabled));
+            let taken = ["language:ply", "language:otalk", "language: OTalk "].map(|cmd| d.command(cmd, cx));
+            (current, offered, taken, d.mode.id())
+        });
+        set_otalk_enabled(previous);
+        window.close();
+        assert!(selected);
+        assert_eq!(checked, Some((true, true)));
+        assert_eq!(current, "otalk");
+        assert_eq!(offered, [None, Some(true), Some(true)]);
+        assert_eq!(taken, [true, false, false]);
+        assert_eq!(mode, "ply");
     }
 
     #[test]

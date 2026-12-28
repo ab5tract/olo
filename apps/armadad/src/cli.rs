@@ -558,7 +558,7 @@ PROVIDERS, SKILLS, TOKEN MANAGER & DIRECT ACCOUNT SIGN-IN:
   oa skill list [--json]                         Olo's skills for each harness here: where it reads them, how they stand
   oa skill install [CLI...]                      Put them there now, as whoever runs this, no daemon (none named: each
                                                  harness on the host); an agent's own CLAUDE_CONFIG_DIR/CODEX_HOME too
-  oa skill show [NAME]                           Print olo-agent-armada (default), olo-screens or otalk.
+  oa skill show [NAME]                           Print a bundled skill. The default is olo-agent-armada.
   oa agy status | oa agy login                   Shortcuts for Antigravity direct sign-in
 ";
 
@@ -1475,16 +1475,18 @@ fn run_skill(args: &[String]) -> i32 {
         return 2;
     };
     let given = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    // Show any bundled skill, even on a host without Agent Screens.
+    // A request by name can show any bundled skill, even on a remote host.
     let carried = if args.first().is_some_and(|a| a == "show") { skills::carried(true) } else { skills::carried_for(&home) };
     let on_host = |cli: CliKind| olo_armada_core::agy_auth::find_program(&home, cli).is_some();
     match args.first().map(String::as_str) {
         None | Some("list" | "--json") => {
+            let mut stands = BTreeMap::new();
             let rows: Vec<(CliKind, PathBuf, olo_armada_proto::SkillsStand, bool)> = HARNESSES
                 .iter()
                 .filter_map(|&cli| {
                     let folder = skills::folder(cli, &home, given("CLAUDE_CONFIG_DIR").as_deref())?;
-                    Some((cli, folder.clone(), skills::stand(&folder, &carried), on_host(cli)))
+                    let stand = *stands.entry(folder.clone()).or_insert_with(|| skills::stand(&folder, &carried));
+                    Some((cli, folder, stand, on_host(cli)))
                 })
                 .collect();
             if args.iter().any(|a| a == "--json") {
@@ -1538,8 +1540,8 @@ fn run_skill(args: &[String]) -> i32 {
             }
             for (folder, who) in folders {
                 let who = who.join(", ");
-                match skills::install(&folder, &carried) {
-                    Ok(written) if !written.is_empty() => println!("{who}: {} put in {}", written.join(" and "), folder.display()),
+                match skills::install_selected(&folder, &carried) {
+                    Ok((written, _)) if !written.is_empty() => println!("{who}: {} put in {}", written.join(" and "), folder.display()),
                     Ok(_) if skills::stand(&folder, &carried) == olo_armada_proto::SkillsStand::Own => println!("{who}: your own in {}, left alone", folder.display()),
                     Ok(_) => println!("{who}: up to date in {}", folder.display()),
                     Err(why) => {
@@ -1558,7 +1560,7 @@ fn run_skill(args: &[String]) -> i32 {
                     0
                 }
                 None => {
-                    let names = carried.iter().map(|s| s.name).collect::<Vec<_>>().join(", ");
+                    let names = skills::selected(&home, true).iter().map(|s| s.name).collect::<Vec<_>>().join(", ");
                     eprintln!("oa skill show: Olo has no skill `{name}` ({names})");
                     2
                 }

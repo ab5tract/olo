@@ -41,6 +41,7 @@ pub enum Panel {
     /// Deskbar's live widgets.
     Deskbar,
     Display,
+    Experimental,
     /// What each corner of the screen does (hot_corners.rs).
     HotCorners,
     /// Each GPU's tuning.
@@ -298,6 +299,27 @@ impl Page {
     }
 }
 
+/// Defaults and Revert can only replace the app rules the user can see.
+/// Keep hidden rules in place so checking for changes preserves list order.
+fn restore_rules(to: &mut olo_protocol::TilingSettings, from: &olo_protocol::TilingSettings, otalk_enabled: bool) {
+    fn visible<T: Clone>(to: &mut Vec<T>, from: &[T], show: impl Fn(&T) -> bool) {
+        let mut saved = from.iter().filter(|rule| show(rule));
+        to.retain_mut(|rule| {
+            if !show(rule) {
+                return true;
+            }
+            let Some(next) = saved.next() else { return false };
+            rule.clone_from(next);
+            true
+        });
+        to.extend(saved.cloned());
+    }
+
+    let show = |id: &str| otalk_enabled || !olo_xdg::experimental::is_otalk_id(id);
+    visible(&mut to.floating_apps, &from.floating_apps, |id| show(id));
+    visible(&mut to.app_workspaces, &from.app_workspaces, |rule| show(&rule.app_id));
+}
+
 impl Panel {
     /// The desktop's panels, as the launcher and Deskbar's Preferences
     /// menu list them first.
@@ -312,6 +334,7 @@ impl Panel {
         Panel::DefaultApps,
         Panel::Deskbar,
         Panel::Display,
+        Panel::Experimental,
         Panel::HotCorners,
         Panel::Integrations,
         Panel::Keyboard,
@@ -585,6 +608,7 @@ impl Panel {
             Panel::DefaultApps => "default-apps",
             Panel::Deskbar => "deskbar",
             Panel::Display => "display",
+            Panel::Experimental => "experimental",
             Panel::HotCorners => "hot-corners",
             Panel::Integrations => "integrations",
             Panel::Keyboard => "keyboard",
@@ -637,6 +661,7 @@ impl Panel {
             Panel::DefaultApps => "Default Apps",
             Panel::Deskbar => "Deskbar",
             Panel::Display => "Display",
+            Panel::Experimental => "Experimental",
             Panel::HotCorners => "Hot Corners",
             Panel::Integrations => "Integrations",
             Panel::Keyboard => "Keyboard",
@@ -706,6 +731,7 @@ impl Panel {
             // which needs the image model's key.)
             Panel::Deskbar => "deskbar",
             Panel::Display => "display",
+            Panel::Experimental => "experimental",
             Panel::HotCorners => "hot-corners",
             Panel::Integrations => "integrations",
             Panel::Keyboard => "keyboard",
@@ -789,6 +815,7 @@ impl Panel {
             // and why. Leave room for both columns after their translated
             // labels, and let the height follow the display's rows.
             Panel::Display => (1000, 300),
+            Panel::Experimental => (420, 120),
             Panel::Integrations => (540, 344),
             Panel::Keyboard => (580, 556),
             Panel::Language => (446, 222),
@@ -912,12 +939,11 @@ impl Panel {
                 settings.tiling.main_count = from.tiling.main_count;
                 settings.tiling.smart_gaps = from.tiling.smart_gaps;
                 settings.tiling.snap = from.tiling.snap;
-                settings.tiling.app_workspaces.clone_from(&from.tiling.app_workspaces);
+                restore_rules(&mut settings.tiling, &from.tiling, olo_xdg::experimental::otalk_enabled());
                 settings.tiling.gap = from.tiling.gap;
                 settings.tiling.margin = from.tiling.margin;
                 settings.tiling.default_mode = from.tiling.default_mode;
                 settings.tiling.layout = from.tiling.layout;
-                settings.tiling.floating_apps = from.tiling.floating_apps.clone();
                 settings.tiling.new_window_place = Some(from.tiling.new_window_place());
                 settings.tiling.edge_snap = Some(from.tiling.edge_snap());
             }
@@ -941,6 +967,7 @@ impl Panel {
                 settings.screen_saver.never_fade = from.screen_saver.never_fade;
             }
             Panel::DateTime => settings.clock = from.clock.clone(),
+            Panel::Experimental => settings.otalk_enabled = Some(from.otalk_enabled()),
             Panel::Language => settings.language = from.language.clone(),
             Panel::Deskbar => {
                 if settings.deskbar.spot() != from.deskbar.spot() {
@@ -1191,6 +1218,10 @@ pub fn render(v: &mut PanelView, cx: &mut Cx<PanelView>) -> Element {
                 (Panel::Appearance, _) => appearance::ui(&mut ui),
                 (Panel::Backgrounds, State::Backgrounds(st)) => workspaces::backgrounds_ui(&mut ui, st),
                 (Panel::Display, State::Display(st)) => display::ui(&mut ui, &outputs, power, &server, st),
+                (Panel::Experimental, _) => {
+                    ui.check("Enable OTalk", ui.s.otalk_enabled(), |s, on| s.otalk_enabled = Some(on));
+                    ui.note("With the OTalk pilot installed, you can run its apps and choose New App… from the Deskbar menu.");
+                }
                 (Panel::Keyboard, State::Keyboard(st)) => keyboard::ui(&mut ui, &outputs, power, &server, st),
                 (Panel::Power, State::Power(st)) => power::ui(&mut ui, power, &server, st),
                 (Panel::ScreenSaver, State::ScreenSaver(st)) => screensaver::ui(&mut ui, &server, st, power.is_some_and(|p| p.policy.on_battery)),
@@ -1300,6 +1331,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn experimental_defaults_and_revert_change_only_otalk() {
+        let page = Page::Whole(Panel::Experimental);
+        assert!(page.resettable() && page.has_defaults() && page.needs_server());
+        let defaults = Settings::default();
+        assert!(!defaults.otalk_enabled());
+        let opened = Settings { otalk_enabled: Some(true), ..defaults.clone() };
+        let mut now = opened.clone();
+        now.workspace_count += 1;
+        let edited = now.clone();
+        page.reset(&mut now, &defaults, true);
+        assert_eq!(now.otalk_enabled, Some(false));
+        assert_eq!(now.workspace_count, edited.workspace_count);
+        page.reset(&mut now, &opened, false);
+        assert!(now == edited);
+    }
+
+    #[test]
     fn resetting_pool_widgets_keeps_deskbar_position_and_layout_keeps_widgets() {
         use olo_protocol::deskbar::{Measure, Spot, Widget};
         let mut edited = Settings::default();
@@ -1326,6 +1374,31 @@ mod tests {
         assert!(!now.deskbar.main_display_only);
         Page::Whole(Panel::Deskbar).reset(&mut now, &edited, false);
         assert_eq!(now.deskbar, edited.deskbar);
+    }
+
+    #[test]
+    fn windows_defaults_and_revert_keep_hidden_otalk_rules() {
+        let id = "olo.otalk.0123456789abcdef01234567";
+        let mut active = olo_protocol::TilingSettings { floating_apps: vec!["olo.mail".into(), id.into(), "olo.tracker".into()], ..Default::default() };
+        active.set_app_workspace("olo.mail", Some(0));
+        active.set_app_workspace(id, Some(1));
+        let mut opened = active.clone();
+        opened.floating_apps.remove(1);
+        opened.set_app_workspace(id, Some(2));
+        let mut probe = active.clone();
+        restore_rules(&mut probe, &opened, false);
+        assert_eq!(probe, active);
+
+        restore_rules(&mut active, &Default::default(), false);
+        assert_eq!(active.floating_apps, [id]);
+        assert_eq!(active.app_workspace(id), Some(1));
+        assert_eq!(active.app_workspace("olo.mail"), None);
+        restore_rules(&mut active, &opened, false);
+        assert!(active.floating_apps.iter().any(|app| app == id));
+        assert_eq!(active.app_workspace(id), Some(1));
+        assert_eq!(active.app_workspace("olo.mail"), Some(0));
+        restore_rules(&mut active, &opened, true);
+        assert_eq!(active, opened);
     }
 
     #[test]

@@ -1334,6 +1334,12 @@ if args.first().is_some_and(|a| a == "--glance") {
 
 ## Live changes in an experimental app
 
+Open **Preferences ▸ Experimental** and check **Enable OTalk** to
+try the pilot. The switch starts off. It controls app launchers, the
+editing commands in window menus and the **New App…** command in
+Deskbar. Close the windows before turning it off. The desktop keeps
+the app profiles and personal changes for the next time you enable it.
+
 The optional [otalk host](otalk/PILOT.md) opens new app packages on
 the same Olo kit. The [Hours example](../data/otalk/apps/hours) puts
 the week calculation in `week.otalk`. The editable description in

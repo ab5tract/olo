@@ -148,10 +148,22 @@ fn skills_of(list: &[olo_armada_proto::ProviderConfigInfo], cli: CliKind) -> Opt
 }
 
 #[test]
-fn oa_shows_and_installs_otalk_without_a_daemon_or_agent_screens() {
+fn oa_can_show_otalk_by_name_but_installs_it_only_when_enabled() {
     let home = test_dir::TestDir::new("skills");
+    let config = home.join("desktop");
+    let settings = config.join("olo/app_server.json");
     let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_oa")).env_clear().env("HOME", &*home).env("TMPDIR", &*home).env("OLO_ARMADA_SOCK", home.join("unused")).arg("skill").args(args).output().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_oa"))
+            .env_clear()
+            .env("HOME", &*home)
+            .env("TMPDIR", &*home)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("CODEX_HOME", home.join("codex"))
+            .env("OLO_ARMADA_SOCK", home.join("unused"))
+            .arg("skill")
+            .args(args)
+            .output()
+            .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         out.stdout
     };
@@ -159,10 +171,29 @@ fn oa_shows_and_installs_otalk_without_a_daemon_or_agent_screens() {
     assert_eq!(run(&["show", "otalk"]), text.as_bytes());
     run(&["install", "codex"]);
     let skills = home.join(".agents/skills");
+    assert!(!skills.join("otalk").exists());
+    let status = || {
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&run(&["list", "--json"])).unwrap();
+        rows.into_iter().find(|row| row["cli"] == "codex").unwrap()["skills"].clone()
+    };
+    assert_eq!(status(), "current");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"otalk_enabled":true}"#).unwrap();
+    assert_eq!(status(), "older");
+    run(&["install", "codex"]);
     assert_eq!(std::fs::read_to_string(skills.join("otalk/SKILL.md")).unwrap(), text);
     assert!(!skills.join("olo-screens").exists());
-    let rows: Vec<serde_json::Value> = serde_json::from_slice(&run(&["list", "--json"])).unwrap();
-    assert!(rows.iter().any(|row| row["cli"] == "codex" && row["skills"] == "current"));
+    assert_eq!(status(), "current");
+    let custom = home.join("codex/skills/otalk/SKILL.md");
+    assert_eq!(std::fs::read_to_string(&custom).unwrap(), text);
+    std::fs::write(&settings, r#"{"otalk_enabled":false}"#).unwrap();
+    run(&["install", "codex"]);
+    assert!(!custom.exists());
+    assert!(!skills.join("otalk/SKILL.md").exists());
+    assert_eq!(status(), "current");
+    std::fs::write(&custom, "My own copy").unwrap();
+    run(&["install", "codex"]);
+    assert_eq!(std::fs::read_to_string(custom).unwrap(), "My own copy");
 }
 
 #[test]
@@ -245,6 +276,12 @@ fn only_the_accounts_own_daemon_asks_its_pool_uses_its_tmp_and_writes_its_skills
     let Some(ResponseData::Providers(list)) = own.ask(Request::ProviderSkillsInstall { cli: CliKind::Pi }).and_then(|r| r.data) else { panic!("Install Skills wasn't answered with the providers") };
     assert_eq!([CliKind::Codex, CliKind::Antigravity, CliKind::Pi].map(|cli| skills_of(&list, cli)), [Some(SkillsStand::Current); 3]);
     assert_eq!(std::fs::read_to_string(home.join(".agents/skills/olo-agent-armada/SKILL.md")).ok().as_deref(), Some(armada));
+    assert!(!home.join(".agents/skills/otalk").exists());
+    let settings = home.join(".config/olo/app_server.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"otalk_enabled":true}"#).unwrap();
+    let Some(ResponseData::Providers(list)) = own.ask(Request::ProviderSkillsInstall { cli: CliKind::Pi }).and_then(|r| r.data) else { panic!("no providers after enabling OTalk") };
+    assert_eq!(skills_of(&list, CliKind::Pi), Some(SkillsStand::Current));
     assert_eq!(std::fs::read_to_string(home.join(".agents/skills/otalk/SKILL.md")).unwrap(), otalk);
 
     // Its agents' starts, in a project as every agent is: Olo's skills where each one's
@@ -260,12 +297,18 @@ fn only_the_accounts_own_daemon_asks_its_pool_uses_its_tmp_and_writes_its_skills
     assert!(!home.join(".claude/skills/olo-screens").exists(), "Agent Screens' skill where they aren't set up");
     let tmp = env.lines().find_map(|l| l.strip_prefix("TMPDIR=")).expect("a TMPDIR given");
     assert!(Path::new(tmp).starts_with(home.join("tmp")), "its TMPDIR isn't in the account's ~/tmp: {tmp}");
-    // (One given a Claude Code folder of its own: its skills there.)
+    // An agent's own configuration folder cannot opt the account into OTalk.
+    std::fs::write(&settings, r#"{"otalk_enabled":false}"#).unwrap();
+    std::fs::create_dir_all(d.join("agent-config/olo")).unwrap();
+    std::fs::write(d.join("agent-config/olo/app_server.json"), r#"{"otalk_enabled":true}"#).unwrap();
     let mut e = AgentManifest::minimal("t", "e", CliKind::Claude, d.to_str().unwrap());
     e.env.insert("CLAUDE_CONFIG_DIR".into(), d.join("e-claude").to_string_lossy().into_owned());
+    e.env.insert("XDG_CONFIG_HOME".into(), d.join("agent-config").to_string_lossy().into_owned());
     assert!(own.ask(Request::AgentUpsert { manifest: e, start_now: true }).is_some_and(|r| r.ok));
     given_at_start(&d, "claude");
     assert_eq!(std::fs::read_to_string(d.join("e-claude/skills/olo-agent-armada/SKILL.md")).ok().as_deref(), Some(armada), "an agent's own Claude Code folder");
+    assert!(!d.join("e-claude/skills/otalk").exists());
+    assert_eq!(std::fs::read_to_string(home.join(".claude/skills/otalk/SKILL.md")).unwrap(), otalk);
     // (One whose manifest names a HOME: it is started with the daemon's, so its skills are
     // put there, and nothing is made under the HOME it named.)
     std::fs::remove_dir_all(home.join(".claude/skills/olo-agent-armada")).unwrap();
@@ -276,6 +319,7 @@ fn only_the_accounts_own_daemon_asks_its_pool_uses_its_tmp_and_writes_its_skills
     assert!(env.lines().any(|l| l == format!("HOME={}", home.display())), "h isn't started with the daemon's HOME");
     assert_eq!(std::fs::read_to_string(home.join(".claude/skills/olo-agent-armada/SKILL.md")).ok().as_deref(), Some(armada), "the skill of one whose manifest names a HOME, in the home it reads");
     assert!(!d.join("h-home").exists(), "skills put under a HOME the agent is never given");
+    assert!(!home.join(".claude/skills/otalk/SKILL.md").exists());
     // (One given a Claude Code folder that isn't a whole path, read under its own working
     // folder: nothing is put for it, there or in the daemon's, and its start says so once.)
     let mut r = AgentManifest::minimal("t", "r", CliKind::Claude, d.to_str().unwrap());

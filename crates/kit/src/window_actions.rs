@@ -123,6 +123,9 @@ impl Authoring {
     /// Call from a worker after checking the compositor's window ID.
     /// Do not retry a missing answer. The app may already have acted.
     pub fn invoke(&self, command: &str) -> bool {
+        if !olo_xdg::experimental::otalk_enabled() {
+            return false;
+        }
         let Some(offer) = self.offer(command) else { return false };
         let Some(current) = Self::read(self.pid, self.surface, &self.app_id) else { return false };
         current.entries.contains(offer) && matches!(commands::invoke_window(self.pid, self.surface, &offer.command), InWindow::Done(true))

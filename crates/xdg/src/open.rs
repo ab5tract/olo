@@ -13,7 +13,7 @@ use std::{
 use crate::{
     config_home,
     desktop_entry::{self, DesktopEntry},
-    find_program, mime, reference,
+    experimental, find_program, mime, reference,
 };
 
 /// What to open.
@@ -198,6 +198,10 @@ pub enum Handler {
 }
 
 impl Handler {
+    fn is_otalk(&self) -> bool {
+        matches!(self, Handler::Entry(e) if e.is_otalk())
+    }
+
     pub fn name(&self) -> String {
         match self {
             Handler::Ours(bin) => crate::apps::our_app(bin.trim_start_matches("olo-")).map(|(n, _)| n.to_string()).unwrap_or_else(|| bin.trim_start_matches("olo-").to_owned()),
@@ -420,6 +424,7 @@ pub fn for_others(bin_dir: &Path, choices: &Path) -> (Vec<(String, String)>, io:
         Ok(text) => text.unwrap_or_default(),
         Err(e) => return (entries, Err(e)),
     };
+    let otalk = experimental::otalk_enabled();
     let mut inside = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -428,7 +433,20 @@ pub fn for_others(bin_dir: &Path, choices: &Path) -> (Vec<(String, String)>, io:
             let t = t.trim();
             // (As written: rebuilt, `;` and all, a line could make the
             // person's lines longer than their list.)
-            let written = ids.split(';').any(|id| !id.trim().is_empty()).then(|| format!("{line}\n"));
+            let written = if !otalk && ids.split(';').any(|id| experimental::is_otalk_id(id.trim())) {
+                // Filter only the copy for other apps. If no choice remains,
+                // let the usual Olo handler stand until OTalk is enabled.
+                let kept: String = ids.split_inclusive(';').filter(|id| !experimental::is_otalk_id(id.trim())).collect();
+                if kept.split(';').all(|id| id.trim().is_empty()) {
+                    if let Some(i) = at.remove(t) {
+                        chosen[i] = None;
+                    }
+                    continue;
+                }
+                Some(format!("{t}={kept}\n"))
+            } else {
+                ids.split(';').any(|id| !id.trim().is_empty()).then(|| format!("{line}\n"))
+            };
             match at.get(t) {
                 Some(&i) => chosen[i] = written,
                 None => {
@@ -737,7 +755,11 @@ fn read_list_for_edit(path: &Path) -> io::Result<Option<String>> {
 /// The ids listed for `mime` in `section` of a mimeapps-style `text`: by
 /// its last line there, as [`for_others`] gives it to other programs.
 fn listed(text: &str, section: &str, mime: &str) -> Vec<String> {
-    entry(text, section, mime).unwrap_or_default()
+    let mut ids = entry(text, section, mime).unwrap_or_default();
+    if !experimental::otalk_enabled() {
+        ids.retain(|id| !experimental::is_otalk_id(id));
+    }
+    ids
 }
 
 /// [`listed`], telling no line for `mime` (None) from one with no app
@@ -898,6 +920,9 @@ pub fn handler_id(h: &Handler) -> Option<String> {
 /// desktop entry.
 pub fn handler_of_id(id: &str) -> Option<Handler> {
     let stem = id.strip_suffix(".desktop").unwrap_or(id);
+    if !experimental::visible(stem) {
+        return None;
+    }
     if let Some(short) = stem.strip_prefix("olo.")
         && let Some(bin) = crate::apps::OUR_APPS.iter().map(|(b, _, _)| *b).find(|b| b.strip_prefix("olo-") == Some(short))
     {
@@ -921,6 +946,7 @@ pub fn is_chosen(mime: &str) -> bool {
 /// Make `handler` the app `mime` opens in (None: Olo's choice again),
 /// for Olo and, through `olo-mimeapps.list`, for other programs.
 pub fn set_default(mime: &str, handler: Option<&Handler>) -> io::Result<()> {
+    experimental::check_enabled(handler.is_some_and(Handler::is_otalk))?;
     let mut choices = Choices::read()?;
     choices.set_default(mime, handler);
     choices.save().map(drop)
@@ -933,6 +959,7 @@ pub fn set_default(mime: &str, handler: Option<&Handler>) -> io::Result<()> {
 pub struct Choices {
     choices: Edited,
     mirror: Edited,
+    uses_otalk: bool,
 }
 
 /// A list of choices as it was and as it's to be, the lines changed (each
@@ -1304,12 +1331,13 @@ fn none_a_link_to_nothing<'a>(lists: impl IntoIterator<Item = &'a Path>, writing
 
 impl Choices {
     pub fn read() -> io::Result<Choices> {
-        Ok(Choices { choices: Edited::read(choices_file())?, mirror: Edited::read(mirror_file())? })
+        Ok(Choices { choices: Edited::read(choices_file())?, mirror: Edited::read(mirror_file())?, uses_otalk: false })
     }
 
     /// Makes `handler` the app `mime` opens in (None: Olo's choice again),
     /// for Olo and for other programs.
     pub fn set_default(&mut self, mime: &str, handler: Option<&Handler>) {
+        self.uses_otalk |= handler.is_some_and(Handler::is_otalk);
         let ids: Vec<String> = handler.and_then(handler_id).into_iter().collect();
         // Others: the choice, or Olo's own app again.
         let theirs: Vec<String> = if ids.is_empty() { ours(mime).and_then(|b| handler_id(&Handler::Ours(b))).into_iter().collect() } else { ids.clone() };
@@ -1320,6 +1348,7 @@ impl Choices {
     /// Sets the apps Open With offers for `mime`, in order (none: Olo's
     /// own choice).
     pub fn set_offered(&mut self, mime: &str, handlers: &[Handler]) {
+        self.uses_otalk |= handlers.iter().any(Handler::is_otalk);
         let ids: Vec<String> = handlers.iter().filter_map(handler_id).collect();
         self.choices.list(OFFERED, mime, &ids);
     }
@@ -1364,6 +1393,7 @@ impl Choices {
         }
         let (choices, mirror) = (self.choices.changed(), self.mirror.changed());
         both_as_read(&self.choices, &self.mirror, (choices, mirror))?;
+        experimental::check_enabled(self.uses_otalk)?;
         if choices {
             self.choices.place = self.choices.write(&self.choices.after)?;
         }
@@ -1495,6 +1525,7 @@ impl Saved {
 /// The apps Open With offers for `mime`, in order, as the person set
 /// them (none: Olo's own choice, [`handlers_for`]).
 pub fn set_offered(mime: &str, handlers: &[Handler]) -> io::Result<()> {
+    experimental::check_enabled(handlers.iter().any(Handler::is_otalk))?;
     let ids: Vec<String> = handlers.iter().filter_map(handler_id).collect();
     // (Checked before its folder is made or held, and again once read.)
     lists_apart(&[&choices_file()])?;
@@ -1517,6 +1548,12 @@ pub fn is_offered_set(mime: &str) -> bool {
 
 /// How many apps Open With offers at most.
 const OFFER: usize = 8;
+
+// Olo's built-in openers were added above. Installed OTalk apps have
+// their own file handlers and appear only as desktop entries.
+fn offer_entry(entry: &DesktopEntry) -> bool {
+    !entry.no_display && (!entry.id.starts_with("olo.") || entry.is_otalk())
+}
 
 /// The apps Open With offers for `mime`: as the person set them, else a
 /// curated few: the one it opens in, Olo's own that open it, then those
@@ -1550,7 +1587,7 @@ pub fn handlers_for(mime: &str) -> Vec<Handler> {
     types.extend(ancestors(mime));
     let all = desktop_entry::all_cached();
     let mut claimed: Vec<(usize, &DesktopEntry)> =
-        all.iter().filter(|e| !e.no_display && e.exec.is_some() && !e.id.starts_with("olo.")).filter_map(|e| types.iter().position(|t| e.mime_types.contains(t)).map(|k| (k, e))).collect();
+        all.iter().filter(|e| offer_entry(e) && e.exec.is_some()).filter_map(|e| types.iter().position(|t| e.mime_types.contains(t)).map(|k| (k, e))).collect();
     claimed.sort_by_key(|(k, e)| (*k, e.name.to_lowercase()));
     for (_, e) in claimed {
         add(Handler::Entry(Box::new(e.clone())), &mut out);
@@ -1574,7 +1611,7 @@ pub struct Offer {
 pub fn every_app() -> Vec<Handler> {
     let mut out: Vec<Handler> = OPENERS.iter().map(|(bin, _)| *bin).filter(|b| find_program(b).is_some()).map(Handler::Ours).collect();
     let all = desktop_entry::all_cached();
-    let mut entries: Vec<&DesktopEntry> = all.iter().filter(|e| !e.no_display && e.takes_files() && !e.id.starts_with("olo.")).collect();
+    let mut entries: Vec<&DesktopEntry> = all.iter().filter(|e| offer_entry(e) && e.takes_files()).collect();
     entries.sort_by_key(|e| e.name.to_lowercase());
     out.extend(entries.into_iter().map(|e| Handler::Entry(Box::new(e.clone()))));
     out
@@ -1638,7 +1675,7 @@ fn forget_handlers() {
     }
 }
 
-type Handlers = Mutex<std::collections::HashMap<String, (std::time::Instant, Option<crate::FileStamp>, Option<Handler>)>>;
+type Handlers = Mutex<std::collections::HashMap<String, (std::time::Instant, (Option<crate::FileStamp>, u64), Option<Handler>)>>;
 static HANDLERS: std::sync::OnceLock<Handlers> = std::sync::OnceLock::new();
 
 /// [`handler`], remembered per type for a while (it reads many files),
@@ -1646,7 +1683,7 @@ static HANDLERS: std::sync::OnceLock<Handlers> = std::sync::OnceLock::new();
 /// any change to the file: [`crate::FileStamp`]).
 pub fn handler_cached(mime: &str) -> Option<Handler> {
     const FRESH: std::time::Duration = std::time::Duration::from_secs(30);
-    let stamp = crate::file_stamp(&choices_file());
+    let stamp = (crate::file_stamp(&choices_file()), experimental::generation());
     let cache = HANDLERS.get_or_init(Default::default);
     if let Some((at, s, h)) = cache.lock().unwrap().get(mime)
         && at.elapsed() < FRESH
@@ -1679,6 +1716,9 @@ pub(crate) fn launcher_line(entry: &DesktopEntry, exec: &str) -> Option<Vec<OsSt
 }
 
 fn command_line_for(entry: &DesktopEntry, exec: &str, target: Option<&Target>, launcher: bool) -> Option<Vec<OsString>> {
+    if !entry.visible() {
+        return None;
+    }
     let (as_file, as_url): (Option<OsString>, Option<OsString>) = match target {
         Some(Target::Path(p)) => (Some(p.clone().into_os_string()), Some(path_to_file_url(p))),
         Some(Target::Url(u)) => (Some(u.into()), Some(u.into())),
@@ -1922,6 +1962,7 @@ pub fn open_with_activated(handler: &Handler, paths: &[PathBuf], activate: Activ
             spawn(&argv)
         }
         Handler::Entry(e) => {
+            experimental::check_enabled(e.is_otalk())?;
             if let Some(argv) = command_line_for_many(e, paths) {
                 check_ours_utf8_argv(&argv)?;
                 spawn_entry(&argv, e, activate, false)
@@ -1945,19 +1986,23 @@ pub fn spawn(argv: &[OsString]) -> io::Result<()> {
 /// Run `argv` for desktop entry `app_id`, detached, in a scope of its own
 /// (`scope`; not Olo's own programs).
 pub fn spawn_app(argv: &[OsString], app_id: &str) -> io::Result<()> {
-    spawn_scoped(argv, app_id, None, false)
+    spawn_scoped(argv, app_id, None, false, experimental::is_otalk_id(app_id))
 }
 
 /// Launch the expanded desktop command directly. A terminal entry
 /// starts a shell or a command in Terminal with no launch token.
 pub fn spawn_entry(argv: &[OsString], entry: &DesktopEntry, activate: Activation, new_instance: bool) -> io::Result<()> {
+    let otalk = entry.is_otalk();
+    experimental::check_enabled(otalk)?;
     if entry.terminal {
         return spawn(argv);
     }
-    spawn_scoped(argv, &entry.id, activate(entry), new_instance)
+    spawn_scoped(argv, &entry.id, activate(entry), new_instance, otalk)
 }
 
-fn spawn_scoped(argv: &[OsString], app_id: &str, launch: Option<LaunchToken>, new_instance: bool) -> io::Result<()> {
+fn spawn_scoped(argv: &[OsString], app_id: &str, launch: Option<LaunchToken>, new_instance: bool, otalk: bool) -> io::Result<()> {
+    // Asking for an activation token can take long enough for a setting to change.
+    experimental::check_enabled(otalk)?;
     let pid = spawn_pid(argv, launch, new_instance)?;
     if argv.first().is_some_and(|p| !crate::scope::ours(p)) {
         crate::scope::place(pid, app_id);

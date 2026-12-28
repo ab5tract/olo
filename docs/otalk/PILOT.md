@@ -13,6 +13,22 @@ the source of each example under `share/olo/otalk/apps` and sample layers
 under `share/olo/otalk/layers`. The host embeds the same source.
 It does not start at login or change your default apps.
 
+## Enable OTalk
+
+Open **O ▸ Preferences ▸ Experimental** and check **Enable OTalk**.
+This desktop setting starts off, including after an upgrade. It applies
+to all your OTalk profiles. The pilot host and the desktop both need
+versions that support this preference.
+
+Deskbar shows your registered apps and adds **New App…** at the bottom
+of the **O** menu when it can find the pilot. Right-click an app’s title
+tab or its Deskbar button for **Change App** or **Change Game**.
+
+To turn OTalk off, close its windows and clear the checkbox. You can
+turn it back on without reinstalling your apps. The desktop keeps
+your launchers, data, layers, file associations and saved drafts.
+Offline commands such as `check`, `export` and `backup` still work.
+
 ## Try Hours with sample entries
 
 Choose a new directory. The following commands assume the pilot’s `bin`

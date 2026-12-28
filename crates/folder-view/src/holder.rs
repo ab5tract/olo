@@ -234,7 +234,7 @@ pub fn ask(ask: FolderAsk) {
 }
 
 /// What views ask of the app in tests, by path: each job's destination,
-/// each remote save's folder and each thing made.
+/// each remote save's folder, each thing made and each file to reread.
 #[cfg(test)]
 pub(crate) mod asked {
     use std::{
@@ -255,6 +255,7 @@ pub(crate) mod asked {
                 FolderAsk::Job { dest: Some(dest), .. } => asked.push(("job", dest)),
                 FolderAsk::RemoteSave { dir, .. } => asked.push(("remote save", dir)),
                 FolderAsk::Made(_, paths) => asked.extend(paths.into_iter().map(|p| ("made", p))),
+                FolderAsk::Reread(paths) => asked.extend(paths.into_iter().map(|p| ("reread", p))),
                 _ => {}
             }
         }

@@ -27,6 +27,7 @@ use olo_kit::{
     widgets::{Button, CheckBox, Column, ColumnListView, ListModel, MenuField, StringView, TabView, TextButton},
 };
 use olo_protocol::{MAX_MAINS, NewWindowPlace, NewWindows, OutputInfo, Settings, Tile, TilingLayout, WindowingMode};
+use olo_xdg::experimental;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use crate::{PanelView, form::Ui};
@@ -111,6 +112,7 @@ struct Windows {
     tab: usize,
     adding: bool,
     apps: Option<Applications>,
+    generation: u64,
 }
 
 pub fn ui(ui: &mut Ui, outputs: &[OutputInfo]) {
@@ -330,8 +332,12 @@ impl AppList {
 
 /// Read desktop entries away from the window thread. The same app ID is
 /// used by the window menu, even if two applications share a name.
-fn applications(ui: &mut Ui) -> Applications {
-    let st = ui.cx.window_state::<Windows>();
+fn applications(st: &mut Windows, generation: u64) -> Applications {
+    // A worker finishing after the switch can only fill its old cell.
+    if st.generation != generation {
+        st.apps = None;
+        st.generation = generation;
+    }
     st.apps
         .get_or_insert_with(|| {
             let result = Arc::new(std::sync::OnceLock::new());
@@ -351,37 +357,56 @@ fn applications(ui: &mut Ui) -> Applications {
                         apps.insert(id, name.to_owned());
                     }
                 }
-                let _ = ready.set(apps.into_iter().collect());
-                proxy.send(crate::Msg::Redraw);
+                if generation == experimental::generation() {
+                    let _ = ready.set(apps.into_iter().collect());
+                    proxy.send(crate::Msg::Redraw);
+                }
             });
             result
         })
         .clone()
 }
 
+fn visible(id: &str, enabled: bool) -> bool {
+    enabled || !experimental::is_otalk_id(id)
+}
+
+fn rule_rows(tiling: &olo_protocol::TilingSettings, apps: Option<&[(String, String)]>, adding: bool, enabled: bool) -> Option<Vec<(String, String)>> {
+    if adding {
+        return Some(apps?.iter().filter(|(id, _)| visible(id, enabled)).cloned().collect());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = Vec::new();
+    for id in tiling.floating_apps.iter().chain(tiling.app_workspaces.iter().map(|a| &a.app_id)) {
+        if visible(id, enabled) && seen.insert(id) {
+            // Registered OTalk apps use an opaque ID until their names arrive.
+            if apps.is_none() && experimental::is_otalk_id(id) {
+                return None;
+            }
+            let name = apps.and_then(|apps| apps.iter().find(|(key, _)| key == id)).map(|(_, name)| name.clone()).unwrap_or_else(|| olo_xdg::apps::app_name(id, None).0);
+            rows.push((id.clone(), name));
+        }
+    }
+    Some(rows)
+}
+
+fn reset_floating(tiling: &mut olo_protocol::TilingSettings, enabled: bool) {
+    tiling.floating_apps.retain(|id| !visible(id, enabled));
+}
+
 fn rules(ui: &mut Ui) {
-    let adding = ui.cx.window_state::<Windows>().adding;
+    let st = ui.cx.window_state::<Windows>();
+    let adding = st.adding;
+    let apps = applications(st, experimental::generation());
+    let enabled = experimental::otalk_enabled();
     let table = AppList::get(ui);
     let query = table.query(ui);
     let settings = ui.s;
     let tiling = &settings.tiling;
-    let mut rows = Vec::new();
-    let apps = applications(ui);
-    if adding {
-        let Some(apps) = apps.get() else {
-            ui.label("Reading…");
-            return;
-        };
-        rows.extend(apps.iter().cloned());
-    } else {
-        let mut seen = std::collections::HashSet::new();
-        for id in tiling.floating_apps.iter().chain(tiling.app_workspaces.iter().map(|a| &a.app_id)) {
-            if seen.insert(id) {
-                let name = apps.get().and_then(|apps| apps.iter().find(|(key, _)| key == id)).map(|(_, name)| name.clone()).unwrap_or_else(|| olo_xdg::apps::app_name(id, None).0);
-                rows.push((id.clone(), name));
-            }
-        }
-    }
+    let Some(mut rows) = rule_rows(tiling, apps.get().map(Vec::as_slice), adding, enabled) else {
+        ui.label("Reading…");
+        return;
+    };
     rows.retain(|(id, name)| name.to_lowercase().contains(&query) || id.to_lowercase().contains(&query));
     rows.sort_by_cached_key(|(_, name)| name.to_lowercase());
     let rows = Rc::new(rows);
@@ -407,6 +432,9 @@ fn rules(ui: &mut Ui) {
     for (i, (id, name)) in rows.iter().enumerate() {
         let key = id.clone();
         let change = ui.edit(move |s, on| {
+            if !visible(&key, experimental::otalk_enabled()) {
+                return;
+            }
             s.tiling.floating_apps.retain(|a| *a != key);
             if on {
                 s.tiling.floating_apps.push(key.clone());
@@ -417,7 +445,11 @@ fn rules(ui: &mut Ui) {
     }
     if let Some((id, name)) = rows.get(selected) {
         let key = id.clone();
-        let pick = ui.edit(move |s, at: usize| s.tiling.set_app_workspace(&key, at.checked_sub(1).map(|n| n as u32)));
+        let pick = ui.edit(move |s, at: usize| {
+            if visible(&key, experimental::otalk_enabled()) {
+                s.tiling.set_app_workspace(&key, at.checked_sub(1).map(|n| n as u32));
+            }
+        });
         let menu = MenuField::new(format!("workspace-{id}"), names, places[selected]).name(olo_kit::tr!("Open {} on", name)).on_change(pick);
         list = list.over_cell(selected, 2, div().size_full().flex().items_center().child(menu));
     }
@@ -429,15 +461,16 @@ fn rules(ui: &mut Ui) {
     let mut buttons = div().flex().flex_row().gap(px(m::SPACING)).child(Button::new(if adding { "Done" } else { "Add App…" }).on_click(pick));
     if !adding {
         let remove = ui.edit_click(move |s| {
-            if let Some(id) = &chosen {
+            if let Some(id) = &chosen
+                && visible(id, experimental::otalk_enabled())
+            {
                 s.tiling.floating_apps.retain(|a| a != id);
                 s.tiling.set_app_workspace(id, None);
             }
         });
-        buttons = buttons
-            .child(Button::new("Remove Rule").enabled(!rows.is_empty()).on_click(remove))
-            .child(div().flex_1())
-            .child(Button::new("Reset Floating").enabled(!tiling.floating_apps.is_empty()).on_click(ui.edit_click(|s| s.tiling.floating_apps.clear())));
+        let can_reset = tiling.floating_apps.iter().any(|id| visible(id, enabled));
+        let reset = ui.edit_click(move |s| reset_floating(&mut s.tiling, enabled && experimental::otalk_enabled()));
+        buttons = buttons.child(Button::new("Remove Rule").enabled(!rows.is_empty()).on_click(remove)).child(div().flex_1()).child(Button::new("Reset Floating").enabled(can_reset).on_click(reset));
     }
     ui.add(buttons);
     ui.note("Choose Current workspace to remove only the workspace rule.");
@@ -526,6 +559,43 @@ fn miniature(g: &mut Painter, well: Bounds<Pixels>, p: &Palette, s: &Settings, (
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_otalk_replaces_the_open_app_list() {
+        let mut state = Windows::default();
+        let first = applications(&mut state, 0);
+        assert!(Arc::ptr_eq(&first, &applications(&mut state, 0)));
+        let on = applications(&mut state, 1);
+        assert!(!Arc::ptr_eq(&first, &on));
+        let off = applications(&mut state, 2);
+        assert!(!Arc::ptr_eq(&on, &off));
+        assert!(!Arc::ptr_eq(&off, &applications(&mut state, 4)));
+    }
+
+    #[test]
+    fn app_rules_hide_otalk_without_changing_its_saved_choices() {
+        let id = "olo.otalk.0123456789abcdef01234567";
+        let apps = vec![("olo.mail".to_owned(), "Mail".to_owned()), (id.to_owned(), "Hours".to_owned())];
+        let mut tiling = olo_protocol::TilingSettings { floating_apps: vec!["olo.mail".into(), id.into()], ..Default::default() };
+        tiling.set_app_workspace(id, Some(1));
+        let saved = tiling.clone();
+        for adding in [false, true] {
+            assert_eq!(rule_rows(&tiling, Some(&apps), adding, false).unwrap(), apps[..1]);
+            assert_eq!(rule_rows(&tiling, Some(&apps), adding, true).unwrap(), apps);
+        }
+        assert!(rule_rows(&tiling, None, false, true).is_none());
+        assert_eq!(rule_rows(&tiling, None, false, false).unwrap().len(), 1);
+        assert_eq!(tiling, saved);
+
+        reset_floating(&mut tiling, false);
+        assert_eq!(tiling.floating_apps, [id]);
+        assert_eq!(tiling.app_workspace(id), Some(1));
+        assert!(rule_rows(&tiling, Some(&apps), false, false).unwrap().is_empty());
+        assert_eq!(rule_rows(&tiling, Some(&apps), false, true).unwrap(), apps[1..]);
+        reset_floating(&mut tiling, true);
+        assert!(tiling.floating_apps.is_empty());
+        assert_eq!(tiling.app_workspace(id), Some(1));
+    }
 
     #[test]
     #[ignore = "live: rendering, headless windows"]

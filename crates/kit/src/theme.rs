@@ -147,6 +147,7 @@ fn startup_words(startup: StartupLanguage, settings: Option<&Settings>) -> Prepa
 fn initial(settings: Option<Settings>, language: PreparedLanguage) -> Appearance {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     if let Some(s) = &settings {
+        olo_xdg::experimental::set_otalk_enabled(s.otalk_enabled());
         set_keys(&s.keyboard);
         crate::tip::set_delay(s.tip_delay_ms);
         crate::when::set_twenty_four_hour(s.clock.twenty_four_hour);
@@ -274,6 +275,7 @@ fn set_keys(keyboard: &olo_protocol::KeyboardSettings) {
 /// The settings as they are now: the windows draw again if the look
 /// changed.
 fn look(settings: Settings) {
+    let apps_changed = olo_xdg::experimental::set_otalk_enabled(settings.otalk_enabled());
     set_keys(&settings.keyboard);
     // (How long a tip waits: the desktop's, for every program at once.)
     crate::tip::set_delay(settings.tip_delay_ms);
@@ -291,7 +293,7 @@ fn look(settings: Settings) {
     let (colours, icons) = (set_palette(Arc::new(a.palette())), olo_xdg::themes::set(a.icons()));
     // (Another language: every window says its words again.)
     let words = std::env::var_os("OLO_LANGUAGE").is_none_or(|v| v.is_empty()) && olo_kit_base::words::set(&settings.language);
-    if colours || icons || words || clock {
+    if colours || icons || words || clock || apps_changed {
         olo_interface::refresh_all_windows();
     }
 }

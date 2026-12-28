@@ -434,6 +434,8 @@ pub fn live_inputs(root: &Path, id: &str) -> Result<otalk_package::LiveInputs> {
 
 pub fn inspector(profile: &Profile) -> Result<()> {
     let broker = Broker::acquire(profile)?;
+    // Another process can hold the profile's startup lock across a reload.
+    crate::reserve_launch()?;
     otalk_inspector::run(move |request| {
         let reply = broker.request(Request::Inspector(request))?;
         Ok(serde_json::from_value(reply)?)

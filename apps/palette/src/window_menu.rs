@@ -25,6 +25,7 @@ use olo_kit::{
     window_actions::Authoring,
 };
 use olo_protocol::{Client, KeyboardProfile, Pin, Reply, Request, TabBlock, TabChoice, TabMenu, TabOrder, TabPut, Tile, WindowInfo, app_keys, shortcuts};
+use olo_xdg::experimental::otalk_enabled;
 
 /// What `--window-menu` asked for.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -143,6 +144,13 @@ pub struct Owner {
     pub close: Option<(String, Option<String>, bool)>,
     pub quit: Option<(String, Option<String>, bool)>,
     authoring: Option<Authoring>,
+}
+
+impl Owner {
+    /// Leave the window's own Close and Quit in place.
+    fn remove_disabled_authoring(&mut self, otalk: bool) -> bool {
+        !otalk && self.authoring.take().is_some()
+    }
 }
 
 // The same scoped reply supplies Close, Quit and any otalk commands.
@@ -863,6 +871,7 @@ fn authoring_target<'a>(window: u64, app: &'a Owner, windows: &[WindowInfo]) -> 
 fn choose_authoring(mut c: Client, window: u64, app: Owner, command: String) {
     let _ = std::thread::Builder::new().name("window-menu-do".into()).spawn(move || {
         if let Ok(Reply::Windows { windows }) = c.request(&Request::ListWindows)
+            && otalk_enabled()
             && let Some(actions) = authoring_target(window, &app, &windows)
         {
             actions.invoke(&command);
@@ -900,6 +909,9 @@ impl View for Layer {
     fn message(&mut self, message: LayerMsg, cx: &mut Cx<Self>) {
         match message {
             LayerMsg::Pop => {
+                if self.app.remove_disabled_authoring(otalk_enabled()) {
+                    return cx.close_window();
+                }
                 let Some(menu) = self.menu.take() else { return };
                 let (target, app, path, title) = (self.window, self.app.clone(), self.path.clone(), self.title.clone());
                 let draft = self.draft.clone();
@@ -911,7 +923,9 @@ impl View for Layer {
                     self.at,
                     move |cmd, _| match (&path, olo_protocol::airplay::menu_command(cmd)) {
                         _ if cmd.starts_with("authoring:") => {
-                            if let Some(c) = connection.take() {
+                            if otalk_enabled()
+                                && let Some(c) = connection.take()
+                            {
                                 choose_authoring(c, target, app.clone(), cmd.to_owned());
                             }
                         }
@@ -956,24 +970,33 @@ impl View for Layer {
     }
 
     fn body(&mut self, cx: &mut Cx<Self>) -> Element {
+        if self.app.remove_disabled_authoring(otalk_enabled()) {
+            self.dismiss(cx);
+        }
         // A click off the menu lands here (the same program's, so the
         // menu's grab lets it through): away with it.
-        canvas(|_, _| {}).paint_key(0).id("window-menu-layer").size_full().on_any_mouse_down(cx.listener(|l: &mut Self, _: &MouseDownEvent, cx| match l.popup.take() {
-            Some(popup) => {
-                popup.update(cx, |m, cx| m.close(cx));
-            }
-            None => cx.close_window(),
-        }))
+        canvas(|_, _| {}).paint_key(0).id("window-menu-layer").size_full().on_any_mouse_down(cx.listener(|l: &mut Self, _: &MouseDownEvent, cx| l.dismiss(cx)))
+    }
+}
+
+impl Layer {
+    fn dismiss(&mut self, cx: &mut Cx<Self>) {
+        if let Some(popup) = self.popup.take() {
+            popup.update(cx, |m, cx| m.close(cx));
+        } else {
+            cx.close_window();
+        }
     }
 }
 
 /// Covers the window's output with the clear layer and pops its menu.
-pub fn open(Learned { facts, connection }: Learned) -> WindowHandle<Layer> {
+pub fn open(Learned { mut facts, connection }: Learned) -> WindowHandle<Layer> {
     let output = facts.ask.output.clone().filter(|o| olo_kit::display_names().iter().any(|d| d.as_deref() == Some(o.as_str())));
     // The menu is a popup of the layer and takes the keyboard itself
     // (app_server gives every key to a layer that holds it exclusively).
     let options = crate::overlay("Window Menu", "window-menu", output).layer_options(|l| l.keyboard = LayerKeyboard::OnDemand);
     olo_kit::open_window(options, move |cx| {
+        facts.app.remove_disabled_authoring(otalk_enabled());
         cx.send(LayerMsg::Pop);
         Layer {
             connection,
@@ -1027,6 +1050,18 @@ mod tests {
         .unwrap();
         let focused = WindowInfo { id: 8, surface: Some(13), focused: true, ..clicked.clone() };
         assert_eq!(authoring_target(7, &app, &[focused.clone(), clicked.clone()]).unwrap().surface(), 9);
+        let mut disabled = app.clone();
+        disabled.close = Some(("Close".into(), None, true));
+        disabled.quit = Some(("Quit".into(), None, true));
+        assert!(!disabled.remove_disabled_authoring(true));
+        assert!(disabled.remove_disabled_authoring(false));
+        assert!(authoring_target(7, &disabled, std::slice::from_ref(&clicked)).is_none());
+        let menu = build(&Facts { app: disabled, title: "Hours".into(), ..Default::default() });
+        assert!(matches!(
+            menu.items.as_slice(),
+            [.., Action(rename), Separator, Action(close), Action(quit)]
+            if rename.command == "rename-window" && close.command == "app-close" && quit.command == "app-quit"
+        ));
         for replacement in [
             focused,
             WindowInfo { id: 8, ..clicked.clone() },

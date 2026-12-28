@@ -16,6 +16,10 @@ Olo can install these instructions without installing the pilot. If
 person named. Use the same executable for the client and running windows.
 No Olo checkout, Rust build or Armada connection is needed.
 
+Opening a window requires **Enable OTalk** in **Preferences ▸ Experimental**
+on that desktop. Leave this choice to the user. Offline source checks,
+exports and backups work with the switch off.
+
 ## Lay out a window
 
 Run `"$otalk" guide layout` and `"$otalk" guide views` on the requested

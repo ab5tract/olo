@@ -83,6 +83,7 @@ use olo_protocol::{Client, DisplayWorkspace, Event, KeyboardProfile, NoteApp, Ou
 use olo_xdg::{
     apps::{APP_PANES, OUR_APPS, PREFERENCE_PANELS, our_app, preference_panes},
     desktop_entry::{self, DesktopEntry},
+    experimental::is_otalk_id,
     open::Handler,
 };
 
@@ -326,6 +327,7 @@ enum Msg {
     Arrangement(Option<String>, Option<String>),
     Settings(Settings),
     Outputs(Vec<OutputInfo>),
+    Rescan,
     Installed(Installed),
     /// What's in `~/AppImages` (None: no such folder).
     AppImages(Option<Vec<appimages::AppImage>>),
@@ -395,6 +397,7 @@ impl Msg {
             Msg::Arrangement(..) => "arrangement",
             Msg::Settings(_) => "settings",
             Msg::Outputs(_) => "outputs",
+            Msg::Rescan => "applications changed",
             Msg::Installed(_) => "installed",
             Msg::AppImages(_) => "appimages",
             Msg::Home(_) => "home",
@@ -440,14 +443,21 @@ enum Effect {
 /// Olo's own (its program's command).
 #[derive(Clone)]
 enum Chosen {
-    Entry(desktop_entry::DesktopEntry),
+    Entry(DesktopEntry, OTalk),
     Ours { bin: String, name: String },
 }
 
 impl Chosen {
+    fn available(&self) -> bool {
+        match self {
+            Chosen::Entry(e, access) => !e.is_otalk() || access.enabled(),
+            Chosen::Ours { .. } => true,
+        }
+    }
+
     fn name(&self) -> String {
         match self {
-            Chosen::Entry(e) => e.name.clone(),
+            Chosen::Entry(e, _) => e.name.clone(),
             Chosen::Ours { name, .. } => name.clone(),
         }
     }
@@ -457,14 +467,14 @@ impl Chosen {
     fn icon(&self) -> &'static str {
         match self {
             Chosen::Ours { bin, .. } => OUR_APPS.iter().find(|(b, _, _)| bin.split_whitespace().next() == Some(*b)).map_or("system", |(_, _, icon)| *icon),
-            Chosen::Entry(_) => "system",
+            Chosen::Entry(..) => "system",
         }
     }
 
     /// Whether a window of app id `app` is its.
     fn is(&self, app: &str) -> bool {
         match self {
-            Chosen::Entry(e) => desktop_entry::find_among(std::slice::from_ref(e), app).is_some(),
+            Chosen::Entry(e, access) => desktop_entry::find_among_with_otalk(std::slice::from_ref(e), app, access.enabled()).is_some(),
             Chosen::Ours { bin, .. } => bin.split_whitespace().next().and_then(|b| b.strip_prefix("olo-")).is_some_and(|b| app == format!("olo.{b}")),
         }
     }
@@ -472,7 +482,7 @@ impl Chosen {
     /// Started as the menu starts it.
     fn launch(&self) {
         match self {
-            Chosen::Entry(e) => launch_entry(e.clone(), olo_protocol::launch::Mode::Normal),
+            Chosen::Entry(e, access) => launch_entry(e.clone(), olo_protocol::launch::Mode::Normal, access.clone()),
             Chosen::Ours { bin, .. } => spawn(bin),
         }
     }
@@ -480,7 +490,7 @@ impl Chosen {
     /// Another window of it, its program running (`app`: its windows').
     fn another(&self, app: &str) {
         match self {
-            Chosen::Entry(e) => another_window(e.clone(), app),
+            Chosen::Entry(e, access) => another_window(e.clone(), app, access.clone()),
             Chosen::Ours { bin, .. } => {
                 if new_window_app(app) {
                     let app = app.to_owned();
@@ -526,7 +536,7 @@ fn launch_unless_on_a_screen(what: Chosen) {
     // activation token, even if the running browser is on a screen.
     let routed = match &what {
         Chosen::Ours { bin, .. } => *bin == "olo-chrome",
-        Chosen::Entry(entry) => runs_olo_chrome(entry),
+        Chosen::Entry(entry, _) => runs_olo_chrome(entry),
     };
     if routed {
         what.another("google-chrome");
@@ -577,7 +587,7 @@ fn named_item(menu: &mut Menu, name: &str, command: String, icon: Option<&str>) 
     menu.items.push(MenuItem::Action(menu::Action { english: label.clone(), label, command: command.into(), enabled: true, icon: icon.map(|s| s.to_owned().into()), ..Default::default() }));
 }
 
-/// What is installed, found on a worker (`scan_installed`): reading every
+/// What is installed, found on a worker (`Launchers::rescan`): reading every
 /// application's .desktop file and searching PATH for each of Olo's apps
 /// took 16 ms, and a frame has 8.3.
 #[derive(Default)]
@@ -590,13 +600,109 @@ struct Installed {
     otalk: Option<PathBuf>,
 }
 
-/// Look for what is installed on a worker, and tell the app.
-fn scan_installed(proxy: olo_kit::Proxy) {
-    std::thread::spawn(move || {
-        let ours = OUR_APPS.iter().map(|(bin, _, _)| *bin).filter(|bin| olo_xdg::apps::offered(bin)).collect();
-        let preferences = olo_xdg::find_program("olo-preferences").is_some();
-        proxy.send(Msg::Installed(Installed { entries: desktop_entry::all(), ours, preferences, otalk: authoring::pilot() }));
-    });
+/// Deskbar owns the only strong reference while Enable OTalk is on.
+/// A pending lookup or menu choice expires even if the user turns it back on.
+#[derive(Clone, Default)]
+struct OTalk(std::sync::Weak<()>);
+
+impl OTalk {
+    fn enabled(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+}
+
+#[derive(Default)]
+struct Launchers {
+    installed: Installed,
+    entries: HashMap<String, Option<DesktopEntry>>,
+    otalk: Option<Arc<()>>,
+    scanning: bool,
+    again: bool,
+    scanned_at: Option<Instant>,
+    known: bool,
+}
+
+impl Launchers {
+    fn access(&self) -> OTalk {
+        OTalk(self.otalk.as_ref().map(Arc::downgrade).unwrap_or_default())
+    }
+
+    fn allows(&self, app: &str) -> bool {
+        self.otalk.is_some() || !is_otalk_id(app)
+    }
+
+    fn set_otalk(&mut self, enabled: bool) -> bool {
+        if enabled == self.otalk.is_some() {
+            return false;
+        }
+        self.otalk = enabled.then(|| Arc::new(()));
+        if !enabled {
+            // Hide registered apps immediately. The files stay in place
+            // for the next scan with OTalk enabled.
+            self.installed.entries.retain(|entry| !entry.is_otalk());
+            self.installed.otalk = None;
+            self.entries.clear();
+        }
+        true
+    }
+
+    // A directory change and a settings update can arrive during the
+    // same scan. Read again once and never publish the obsolete result.
+    fn begin_scan(&mut self) -> Option<bool> {
+        if self.scanning {
+            self.again = true;
+            return None;
+        }
+        self.scanning = true;
+        self.scanned_at = Some(Instant::now());
+        Some(self.otalk.is_some())
+    }
+
+    fn rescan(&mut self, proxy: olo_kit::Proxy) {
+        let Some(enabled) = self.begin_scan() else { return };
+        std::thread::spawn(move || {
+            let ours = OUR_APPS.iter().map(|(bin, _, _)| *bin).filter(|bin| olo_xdg::apps::offered(bin)).collect();
+            let preferences = olo_xdg::find_program("olo-preferences").is_some();
+            let entries = desktop_entry::all_with_otalk(enabled);
+            let otalk = if enabled { authoring::pilot() } else { None };
+            proxy.send(Msg::Installed(Installed { entries, ours, preferences, otalk }));
+        });
+    }
+
+    fn publish(&mut self, installed: Installed) -> bool {
+        self.scanning = false;
+        if std::mem::take(&mut self.again) {
+            return false;
+        }
+        self.installed = installed;
+        self.known = true;
+        self.entries.clear();
+        true
+    }
+
+    fn desktop(&self, id: &str) -> Option<&DesktopEntry> {
+        self.installed.entries.iter().find(|e| e.id == id)
+    }
+
+    fn entry(&mut self, app: &str) -> Option<DesktopEntry> {
+        if !self.allows(app) {
+            return None;
+        }
+        let found = self.entries.entry(app.to_owned()).or_insert_with(|| desktop_entry::find_among_with_otalk(&self.installed.entries, app, self.otalk.is_some()).cloned()).clone();
+        if found.is_none() && !app.is_empty() && !self.scanning && self.scanned_at.is_none_or(|t| t.elapsed().as_secs() >= 10) {
+            self.rescan(olo_kit::proxy());
+        }
+        found
+    }
+
+    fn offers(&self, command: &str) -> bool {
+        match command.split_once(':') {
+            Some(("run", bin)) => self.installed.ours.iter().any(|b| *b == bin),
+            Some(("desktop", id)) => self.desktop(id).is_some(),
+            Some(("pref", arg)) => self.installed.preferences && preference_panes().any(|(a, _, _)| *a == arg),
+            _ => false,
+        }
+    }
 }
 
 /// The Olo menu's Applications: Olo's own apps that are installed (the
@@ -684,6 +790,7 @@ fn scan_appimages(proxy: olo_kit::Proxy) {
 
 /// What Deskbar follows of app_server's settings.
 struct Settings {
+    otalk_enabled: bool,
     workspaces: u32,
     clock: olo_protocol::ClockSettings,
     /// Whether the Olo menu shows icons.
@@ -779,17 +886,10 @@ struct Deskbar {
     clock: olo_protocol::ClockSettings,
     /// Appearance ▸ Show icons in the Deskbar menu.
     menu_icons: bool,
-    installed: Installed,
+    launchers: Launchers,
     /// The AppImages in `~/AppImages` (None: no such folder).
     appimages: Option<Vec<appimages::AppImage>>,
     home: home::Home,
-    /// A look for what is installed under way (`scan_installed`), and
-    /// when the last one started.
-    scanning: bool,
-    scanned_at: Option<Instant>,
-    /// What is installed has been looked for once.
-    installed_known: bool,
-    entries: HashMap<String, Option<DesktopEntry>>,
     /// App ids of windows looked at for an entry, and with none, at their
     /// process (`appimages::of_process`: an AppImage's, its entry not
     /// saying it).
@@ -1049,39 +1149,10 @@ fn now_secs() -> u64 {
 }
 
 impl Deskbar {
-    /// The installed application `app_id` is, from what was found
-    /// installed; one not found starts a new look (an app just installed).
-    fn entry(&mut self, app_id: &str) -> Option<DesktopEntry> {
-        let found = self.entries.entry(app_id.to_owned()).or_insert_with(|| desktop_entry::find_among(&self.installed.entries, app_id).cloned()).clone();
-        if found.is_none() && !app_id.is_empty() && self.scanned_at.is_none_or(|t| t.elapsed().as_secs() >= 10) {
-            self.rescan();
-        }
-        found
-    }
-
-    /// Whether `command` is one of the menu's applications or Preferences
-    /// panels (`BarView::command`).
     /// Whether Deskbar may ask the system to restart, shut down or sleep
     /// the computer: on its own session alone.
     fn may_power(&self) -> bool {
         self.seat && !on_an_agents_screen()
-    }
-
-    fn offers(&self, command: &str) -> bool {
-        match command.split_once(':') {
-            Some(("run", bin)) => self.installed.ours.iter().any(|b| *b == bin),
-            Some(("desktop", id)) => self.installed.entries.iter().any(|e| e.id == id),
-            Some(("pref", arg)) => self.installed.preferences && preference_panes().any(|(a, _, _)| *a == arg),
-            _ => false,
-        }
-    }
-
-    /// Look for what is installed again, on a worker.
-    fn rescan(&mut self) {
-        if !std::mem::replace(&mut self.scanning, true) {
-            self.scanned_at = Some(Instant::now());
-            scan_installed(olo_kit::proxy());
-        }
     }
 
     /// Who opens files dropped on the team `key`: the app itself.
@@ -1094,7 +1165,7 @@ impl Deskbar {
         if short == "preferences" {
             return Some(Handler::Ours("olo-preferences"));
         }
-        self.entry(&app_id).filter(|e| e.exec.is_some()).map(|e| Handler::Entry(Box::new(e)))
+        self.launchers.entry(&app_id).filter(|e| e.exec.is_some()).map(|e| Handler::Entry(Box::new(e)))
     }
 
     /// The program of the team `key`, to drag out as a link: ours, or an
@@ -1273,7 +1344,7 @@ impl Deskbar {
     /// title, since its app id identifies the installation by a hash.
     fn app_name(&mut self, app_id: &str) -> (String, Option<String>) {
         // (Ours need no entry: none looked for.)
-        let entry = if our_app(app_id).is_some() { None } else { self.entry(app_id) };
+        let entry = if our_app(app_id).is_some() { None } else { self.launchers.entry(app_id) };
         authoring::app_name(app_id, entry.as_ref(), &self.windows)
     }
 
@@ -1309,18 +1380,18 @@ impl Deskbar {
     /// entry then says it, and the folder's change brings it here (and
     /// to every other app) with its name and icon. Each id looked at once.
     fn ask_processes(&mut self) {
-        if !self.installed_known {
+        if !self.launchers.known {
             return;
         }
         let mut ask = Vec::new();
         for w in &self.windows {
             let Some(pid) = w.pid else { continue };
             // (Each id once: a window event costs a lookup for each g.)
-            if w.app_id.is_empty() || self.asked_process.contains(&w.app_id) {
+            if w.app_id.is_empty() || is_otalk_id(&w.app_id) || self.asked_process.contains(&w.app_id) {
                 continue;
             }
             self.asked_process.insert(w.app_id.clone());
-            if our_app(&w.app_id).is_none() && desktop_entry::find_among(&self.installed.entries, &w.app_id).is_none() {
+            if our_app(&w.app_id).is_none() && desktop_entry::find_among_with_otalk(&self.launchers.installed.entries, &w.app_id, self.launchers.otalk.is_some()).is_none() {
                 ask.push((w.app_id.clone(), pid));
             }
         }
@@ -1335,15 +1406,15 @@ impl Deskbar {
         }
     }
 
-    fn olo_menu(&self, mode: WindowingMode, create: bool) -> Menu {
+    fn olo_menu(&self, mode: WindowingMode, create: Option<&OTalk>) -> Menu {
         let mut menu = self.olo_menu_with_icons(mode, create);
         add_keys(&mut menu, &self.keys);
         if self.menu_icons { menu } else { without_icons(menu) }
     }
 
-    fn olo_menu_with_icons(&self, mode: WindowingMode, create: bool) -> Menu {
-        let apps = our_applications(&self.installed);
-        let have_prefs = self.installed.preferences;
+    fn olo_menu_with_icons(&self, mode: WindowingMode, create: Option<&OTalk>) -> Menu {
+        let apps = our_applications(&self.launchers.installed);
+        let have_prefs = self.launchers.installed.preferences;
         let mut prefs = Menu::new("Preferences");
         for (arg, name, icon) in PREFERENCE_PANELS {
             prefs = prefs.item(*name, format!("pref:{arg}")).enabled(have_prefs).icon(*icon);
@@ -1351,7 +1422,7 @@ impl Deskbar {
         // Then the apps' panes, in a menu of their own: what each app's
         // own Preferences… opens, for the apps that are installed.
         let mut panes = Menu::new("Applications");
-        let installed = |app: &str| OUR_APPS.iter().any(|(bin, name, _)| *name == app && self.installed.ours.contains(bin));
+        let installed = |app: &str| OUR_APPS.iter().any(|(bin, name, _)| *name == app && self.launchers.installed.ours.contains(bin));
         for (arg, name, icon) in APP_PANES.iter().filter(|(_, name, _)| installed(name)) {
             panes = panes.item(*name, format!("pref:{arg}")).enabled(have_prefs).icon(*icon);
         }
@@ -1359,7 +1430,7 @@ impl Deskbar {
         if !panes.items.is_empty() {
             prefs = prefs.separator().submenu(panes.sorted()).icon("application");
         }
-        let other = other_applications(&self.installed);
+        let other = other_applications(&self.launchers.installed);
 
         let mut menu = Menu::new("Olo")
             .item("About Olo Desktop", "about")
@@ -1629,10 +1700,12 @@ impl Deskbar {
             }
         }
         let app = team.app_id().to_owned();
+        let can_launch = self.launchers.allows(&app);
+        let target = target.filter(|_| can_launch);
         let windowless = team.windows.is_empty();
         // An app of ours with several windows opens another, as BeOS's
         // Deskbar offered.
-        let another = new_window_app(&app) || target.is_some_and(|t| t.new_window);
+        let another = can_launch && (new_window_app(&app) || target.is_some_and(|t| t.new_window));
         if another {
             if !windowless {
                 m = m.separator();
@@ -1656,7 +1729,7 @@ impl Deskbar {
         // it from the menu with ⌘ held does, which nothing said was there),
         // where it can run beside one: not Mail's, not Tracker's, not
         // Chrome's.
-        if app.starts_with("olo.") && !runs_once(&app) {
+        if can_launch && app.starts_with("olo.") && !runs_once(&app) {
             if !another {
                 m = m.separator();
             }
@@ -2118,15 +2191,16 @@ impl Deskbar {
             // is what goes to it). With ⌘ held, a copy of its own beside
             // the one running.
             Some(("desktop", id)) => {
-                if let Some(e) = self.installed.entries.iter().find(|e| e.id == id).cloned() {
+                if let Some(e) = self.launchers.desktop(id).cloned() {
+                    let access = self.launchers.access();
                     let apps: Vec<String> = self.windows.iter().map(|w| w.app_id.clone()).collect();
-                    let running = apps.into_iter().find(|app| self.entry(app).is_some_and(|x| x.id == e.id));
+                    let running = apps.into_iter().find(|app| self.launchers.entry(app).is_some_and(|x| x.id == e.id));
                     if CHOSEN_WITH_COMMAND.with(|c| c.get()) && !entry_runs_once(&e) {
-                        launch_entry(e, olo_protocol::launch::Mode::NewInstance);
+                        launch_entry(e, olo_protocol::launch::Mode::NewInstance, access);
                     } else if let Some(app) = running {
-                        another_window(e, &app);
+                        another_window(e, &app, access);
                     } else {
-                        launch_unless_on_a_screen(Chosen::Entry(e));
+                        launch_unless_on_a_screen(Chosen::Entry(e, access));
                     }
                 }
             }
@@ -2169,7 +2243,7 @@ impl Deskbar {
     /// wish for attention). None with neither.
     fn notes_of(&mut self, team: &Team) -> Option<Dot> {
         let app_id = team.app_id().to_owned();
-        let entry = self.entry(&app_id);
+        let entry = self.launchers.entry(&app_id);
         let badge = self.badge_of(team).filter(|b| b.count.is_some_and(|c| c > 0) || b.urgent).filter(|_| self.unread_dots);
         let (apps, fade) = self.status.notifications.as_ref().map_or((&[][..], None), |n| (n.apps.as_slice(), n.fade_minutes));
         let mine: Vec<&NoteApp> = apps.iter().filter(|a| same_app(a, &app_id, entry.as_ref(), &team.name)).collect();
@@ -2192,7 +2266,7 @@ impl Deskbar {
     /// its desktop entry, as notifications are.
     fn badge_of(&mut self, team: &Team) -> Option<sni::Badge> {
         let app_id = team.app_id().to_owned();
-        let entry = self.entry(&app_id);
+        let entry = self.launchers.entry(&app_id);
         self.badges.iter().find(|b| same_app(&NoteApp { desktop_entry: Some(b.app.clone()), ..Default::default() }, &app_id, entry.as_ref(), &team.name)).cloned()
     }
 
@@ -2227,6 +2301,9 @@ impl Deskbar {
         if !self.windows.iter().any(|w| team_key_ == team_key(w))
             && let Some(app) = self.app_of(team_key_)
         {
+            if !self.launchers.allows(&app) {
+                return;
+            }
             std::thread::spawn(move || {
                 if !olo_kit::instance::forward(&app, &[]) {
                     tracing::warn!("{app} didn't take a launch to open a window");
@@ -2249,10 +2326,13 @@ impl Deskbar {
     /// (⌘-click): from its installed entry.
     fn launch_again(&mut self, team_key_: &str) {
         let Some(app) = self.app_of(team_key_) else { return };
-        let entry = self.entry(&app);
+        if !self.launchers.allows(&app) {
+            return;
+        }
+        let entry = self.launchers.entry(&app);
         let runs_once = runs_once(&app) || entry.as_ref().is_some_and(entry_runs_once);
         let started = match entry {
-            Some(e) => return launch_entry(e, if runs_once { olo_protocol::launch::Mode::Normal } else { olo_protocol::launch::Mode::NewInstance }),
+            Some(e) => return launch_entry(e, if runs_once { olo_protocol::launch::Mode::Normal } else { olo_protocol::launch::Mode::NewInstance }, self.launchers.access()),
             // One of Olo's own with no entry installed (a test's home):
             // its program, as Olo names them (olo.terminal, olo-terminal).
             None if olo_xdg::apps::our_app(&app).is_some() => {
@@ -2285,13 +2365,14 @@ impl Deskbar {
             return;
         }
         if cmd == "new-window" {
-            if let Some(app) = self.app_of(team_key_) {
+            if let Some(app) = self.app_of(team_key_).filter(|app| self.launchers.allows(app)) {
                 std::thread::spawn(move || olo_kit::instance::forward(&app, &["--new-window".to_owned()]));
             }
             return;
         }
         if cmd == "new-instance" {
             if let Some(app) = self.app_of(team_key_)
+                && self.launchers.allows(&app)
                 && !runs_once(&app)
                 && let Some(bin) = app.strip_prefix("olo.").map(|b| format!("olo-{b}"))
                 && let Err(e) = olo_xdg::spawn_detached_app_with(&bin, &app, &[(olo_xdg::NEW_INSTANCE, "1")])
@@ -2434,6 +2515,9 @@ impl Deskbar {
                 }
             }
             Msg::Settings(s) => {
+                if self.launchers.set_otalk(s.otalk_enabled) {
+                    self.launchers.rescan(proxy.clone());
+                }
                 let seconds = s.clock.show_seconds != self.clock.show_seconds;
                 // Changing the count alone need not switch workspaces.
                 self.workspace.1 = s.workspaces;
@@ -2471,11 +2555,15 @@ impl Deskbar {
                 self.home = home;
                 return Taken::Nothing;
             }
+            Msg::Rescan => {
+                self.launchers.rescan(proxy);
+                return Taken::Nothing;
+            }
             Msg::Installed(installed) => {
-                self.installed = installed;
-                self.scanning = false;
-                self.installed_known = true;
-                self.entries.clear();
+                if !self.launchers.publish(installed) {
+                    self.launchers.rescan(proxy);
+                    return Taken::Nothing;
+                }
                 self.ask_processes();
             }
             // Only the widgets drawn again (and the tip of one the
@@ -2681,18 +2769,21 @@ enum Taken {
 /// One of Olo's with a single window comes forward: it has no second.
 /// The window opens on the display and workspace the person is on, as
 /// every new window does.
-fn another_window(entry: DesktopEntry, app: &str) {
+fn another_window(entry: DesktopEntry, app: &str, access: OTalk) {
     if new_window_app(app) {
         let app = app.to_owned();
         std::thread::spawn(move || olo_kit::instance::forward(&app, &["--new-window".to_owned()]));
         return;
     }
     use olo_protocol::launch::Mode;
-    launch_entry(entry, if olo_protocol::app_keys::CHROMIUM_APPS.contains(&app) { Mode::NewWindow } else { Mode::Normal });
+    launch_entry(entry, if olo_protocol::app_keys::CHROMIUM_APPS.contains(&app) { Mode::NewWindow } else { Mode::Normal }, access);
 }
 
-fn launch_entry(entry: desktop_entry::DesktopEntry, mode: olo_protocol::launch::Mode) {
+fn launch_entry(entry: DesktopEntry, mode: olo_protocol::launch::Mode, access: OTalk) {
     std::thread::spawn(move || {
+        if entry.is_otalk() && !access.enabled() {
+            return;
+        }
         if let Err(err) = olo_protocol::launch::desktop(&entry, mode) {
             tracing::warn!("launch {}: {err}", entry.id);
         }
@@ -2813,6 +2904,7 @@ fn settings_msg(settings: olo_protocol::Settings) -> Msg {
         settings.clock.show_seconds = false;
     }
     Msg::Settings(Settings {
+        otalk_enabled: settings.otalk_enabled(),
         workspaces: settings.workspace_count,
         clock: settings.clock,
         menu_icons: settings.appearance.menu_icons,
@@ -3354,6 +3446,7 @@ fn open_bar(model: Model, output: Option<String>) -> WindowHandle<BarView> {
             hot: None,
             open: None,
             lookup: None,
+            otalk_menu: None,
             press: None,
             pager_press: None,
             pager_focus: olo_kit::FocusHandle::new(),
@@ -3419,6 +3512,7 @@ struct BarView {
     /// What a menu is open from.
     open: Option<SharedString>,
     lookup: Option<authoring::Lookup>,
+    otalk_menu: Option<(OTalk, LocalWindow<menu::MenuPopup>)>,
     press: Option<Press>,
     pager_press: Option<pager::Press>,
     pager_focus: olo_kit::FocusHandle,
@@ -3632,6 +3726,9 @@ impl BarView {
     fn ask(&mut self, effect: Effect, cx: &mut Cx<Self>) {
         match effect {
             Effect::OnScreen { what, app, screen, label, ids } => {
+                if !what.available() {
+                    return;
+                }
                 if let Some(w) = self.confirm.take() {
                     w.close(cx);
                 }
@@ -3644,6 +3741,9 @@ impl BarView {
                     label
                 );
                 self.confirm = olo_kit::widgets::open_alert(cx, "Deskbar", what.icon(), &message, &["Cancel", "Open There", "Bring Here"], move |choice, _| {
+                    if !what.available() {
+                        return;
+                    }
                     let (what, app, screen, ids) = (what.clone(), app.clone(), screen.clone(), ids.clone());
                     match choice {
                         Some(1) => what.launch(),
@@ -3988,6 +4088,14 @@ fn menu_command_needs_modifier(cmd: &str) -> bool {
 /// Opens `menu` under `r`, from the bar's element `key` (shown open
 /// until it goes); commands go to `then`.
 fn open_menu(cx: &mut WindowCx, view: &ViewRef<BarView>, key: &str, r: Bounds<Pixels>, menu: Menu, then: impl Fn(&str, &mut WindowCx) + 'static) {
+    open_menu_for(cx, view, key, r, menu, None, then);
+}
+
+fn open_menu_for(cx: &mut WindowCx, view: &ViewRef<BarView>, key: &str, r: Bounds<Pixels>, menu: Menu, access: Option<OTalk>, then: impl Fn(&str, &mut WindowCx) + 'static) {
+    if access.as_ref().is_some_and(|a| !a.enabled()) {
+        return;
+    }
+    let chosen = access.clone();
     let key = SharedString::from(key.to_owned());
     let (v, k) = (*view, key.clone());
     let handle = menu::popup_then(
@@ -3996,6 +4104,9 @@ fn open_menu(cx: &mut WindowCx, view: &ViewRef<BarView>, key: &str, r: Bounds<Pi
         r,
         Corner::BottomLeft,
         move |cmd, cx| {
+            if chosen.as_ref().is_some_and(|a| !a.enabled()) {
+                return;
+            }
             CHOSEN_WITH_COMMAND.with(|c| c.set(menu_command_needs_modifier(cmd) && command_held()));
             then(cmd, cx);
             CHOSEN_WITH_COMMAND.with(|c| c.set(false));
@@ -4003,17 +4114,20 @@ fn open_menu(cx: &mut WindowCx, view: &ViewRef<BarView>, key: &str, r: Bounds<Pi
         move |cx| {
             let k = k.clone();
             v.update(cx, move |v, cx| {
-                if v.open.as_ref() == Some(&k) {
+                // A deferred close can arrive after the same tile reopened.
+                if v.open.as_ref() == Some(&k) && v.lookup.is_none() && v.otalk_menu.as_ref().is_none_or(|(_, popup)| !popup.is_open(cx)) {
                     v.open = None;
+                    v.otalk_menu = None;
                     cx.invalidate();
                 }
             })
         },
     );
-    if handle.is_some() {
+    if let Some(handle) = handle {
         view.update(cx, move |v, cx| {
             v.cancel_lookup(cx);
             v.open = Some(key);
+            v.otalk_menu = access.map(|a| (a, handle));
             cx.invalidate();
         });
     }
@@ -4042,7 +4156,7 @@ impl View for BarView {
         if command == authoring::CREATE {
             return authoring::new_app(&self.model);
         }
-        if !self.model.read().offers(command) {
+        if !self.model.read().launchers.offers(command) {
             return false;
         }
         self.model.update(|d| d.run_command(command));
@@ -4052,6 +4166,7 @@ impl View for BarView {
     fn message(&mut self, msg: BarMsg, cx: &mut Cx<Self>) {
         match msg {
             BarMsg::Changed => {
+                self.check_otalk(cx);
                 self.check_pager(cx);
                 cx.invalidate();
             }
@@ -6590,11 +6705,14 @@ fn main() {
     olo_kit::run("olo.deskbar", |app| {
         let proxy = olo_kit::proxy();
         watch_server(proxy.clone());
-        scan_installed(proxy.clone());
+        // Wait for our own GetSettings reply before offering OTalk. The
+        // independent theme watcher may still have the previous value.
+        let mut launchers = Launchers::default();
+        launchers.rescan(proxy.clone());
         std::thread::spawn(|| tell(Msg::Sources(olo_system::meters::sources())));
         // Applications installed or removed: listed again at once.
         let rescan = proxy.clone();
-        if let Some(w) = olo_kit::watch::watch(desktop_entry::app_dirs(), move |_| scan_installed(rescan.clone())) {
+        if let Some(w) = olo_kit::watch::watch(desktop_entry::app_dirs(), move |_| rescan.send(Msg::Rescan)) {
             std::mem::forget(w);
         }
         // AppImages put in ~/AppImages or taken out (the folder there or
@@ -6627,13 +6745,9 @@ fn main() {
             caffeinated_lid: false,
             clock: Default::default(),
             menu_icons: true,
-            installed: Installed::default(),
-            scanning: true,
+            launchers,
             appimages: None,
             home: home::Home::follow(proxy.clone()),
-            scanned_at: Some(Instant::now()),
-            entries: HashMap::new(),
-            installed_known: false,
             asked_process: Default::default(),
             last_focused: None,
             recent: authoring::Recent::default(),
@@ -7247,6 +7361,60 @@ mod tests {
 
     fn installed(entries: Vec<DesktopEntry>) -> Installed {
         Installed { entries, ours: vec!["olo-terminal", "olo-calendar", "olo-slack", "olo-telegram"], preferences: true, otalk: None }
+    }
+
+    #[test]
+    fn deskbar_hides_otalk_pins_and_aliases_until_the_next_enabled_scan() {
+        let mut apps = Launchers::default();
+        let pin = entry("olo.otalk.0123456789abcdef01234567", "Hours", "otalk open hours");
+        let alias = DesktopEntry { startup_wm_class: Some("olo.otalk.new-app".into()), ..entry("pilot", "Pilot", "otalk new-app") };
+        let marked = DesktopEntry { otalk_launcher: true, ..entry("notes", "Notes", "otalk open notes") };
+        let other = entry("clock", "Clock", "clock");
+        let scan = || installed(vec![pin.clone(), alias.clone(), marked.clone(), other.clone()]);
+        let listed = |apps: &Launchers| {
+            let mut ids: Vec<_> = commands(&other_applications(&apps.installed)).into_iter().map(|(_, command)| command).collect();
+            ids.sort();
+            ids
+        };
+        let settings = |enabled| {
+            let Msg::Settings(s) = settings_msg(olo_protocol::Settings { otalk_enabled: enabled, ..Default::default() }) else { unreachable!() };
+            s.otalk_enabled
+        };
+        assert!(!settings(None));
+        assert_eq!(apps.begin_scan(), Some(false));
+        assert!(apps.publish(installed(vec![other.clone()])));
+        assert_eq!(listed(&apps), ["desktop:clock"]);
+        assert!(!apps.allows(&pin.id) && !apps.allows("olo.otalk.new-app"));
+
+        assert!(apps.set_otalk(settings(Some(true))));
+        assert_eq!(apps.begin_scan(), Some(true));
+        assert!(apps.publish(scan()));
+        let enabled = listed(&apps);
+        assert_eq!(enabled.len(), 4);
+        assert!(apps.offers("desktop:pilot") && apps.offers("desktop:notes"));
+        assert_eq!(apps.entry(&pin.id), Some(pin.clone()));
+        let pending = Chosen::Entry(alias.clone(), apps.access());
+        assert!(!apps.set_otalk(true) && pending.available());
+
+        // Another directory scan is still running when the user disables OTalk.
+        assert_eq!(apps.begin_scan(), Some(true));
+        assert!(apps.set_otalk(settings(Some(false))));
+        assert_eq!(apps.begin_scan(), None);
+        assert_eq!(listed(&apps), ["desktop:clock"]);
+        assert!(!apps.offers("desktop:pilot") && !apps.offers("desktop:notes"));
+        assert_eq!(apps.entry(&pin.id), None);
+        assert!(!pending.available());
+        assert!(!apps.publish(scan()));
+        assert_eq!(listed(&apps), ["desktop:clock"]);
+        assert_eq!(apps.begin_scan(), Some(false));
+        assert!(apps.set_otalk(true));
+        assert_eq!(apps.begin_scan(), None);
+        assert!(!apps.publish(installed(vec![other.clone()])));
+        assert_eq!(apps.begin_scan(), Some(true));
+        assert!(apps.publish(scan()));
+        assert_eq!(listed(&apps), enabled);
+        assert!(!pending.available());
+        assert!(Chosen::Entry(alias, apps.access()).available());
     }
 
     #[test]

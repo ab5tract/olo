@@ -7,6 +7,7 @@
 //! in is one step (`olo_kit::undo::History::done_merging`). Named for the
 //! control: Edit ▸ Undo “Play a sound when Olo starts”.
 
+use olo_kit::undo::{History, Purpose};
 use olo_protocol::Settings;
 use serde_json::Value;
 
@@ -17,6 +18,25 @@ pub struct Diff {
     pub path: Vec<String>,
     pub before: Option<Value>,
     pub after: Option<Value>,
+}
+
+/// The server sends back the settings it kept. Reverse the history move
+/// only if the rejected step is still on top.
+pub fn refused_otalk_disable(history: &mut History<Vec<Diff>>, purpose: Purpose) {
+    let undo = purpose == Purpose::Undo;
+    let next = if undo { history.next_redo() } else { history.next_undo() };
+    let Some(step) = next else { return };
+    let disabling = step.change.iter().any(|diff| {
+        let value = if undo { &diff.before } else { &diff.after };
+        diff.path == ["otalk_enabled"] && value == &Some(Value::Bool(false))
+    });
+    if !disabling {
+        return;
+    }
+    let rejected = if undo { history.take_redo() } else { history.take_undo() };
+    if let Some(step) = rejected {
+        history.put_back(purpose, step.name, step.change);
+    }
 }
 
 /// What changed from `a` to `b`, setting by setting.
@@ -102,6 +122,50 @@ fn set_at(v: &mut Value, path: &[String], to: Option<Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_otalk_disables_keep_undo_and_redo_available_to_retry() {
+        let off = Settings::default();
+        let on = Settings { otalk_enabled: Some(true), ..off.clone() };
+        let mut history = History::default();
+        history.done("Enable OTalk", diff(&off, &on));
+        for _ in 0..2 {
+            let step = history.take_undo().unwrap();
+            history.record(Purpose::Undo, step.name, step.change);
+            refused_otalk_disable(&mut history, Purpose::Undo);
+            assert_eq!(history.next_undo().unwrap().change, diff(&off, &on));
+            assert!(!history.can_redo());
+        }
+        history.done("Defaults", diff(&on, &off));
+        let step = history.take_undo().unwrap();
+        history.record(Purpose::Undo, step.name, step.change);
+        for _ in 0..2 {
+            let step = history.take_redo().unwrap();
+            history.record(Purpose::Redo, step.name, step.change);
+            refused_otalk_disable(&mut history, Purpose::Redo);
+            assert_eq!(history.next_redo().unwrap().name, "Defaults");
+            assert_eq!(history.next_undo().unwrap().name, "Enable OTalk");
+        }
+    }
+
+    #[test]
+    fn refused_otalk_defaults_leave_unrelated_changes_alone() {
+        let off = Settings::default();
+        let on = Settings { otalk_enabled: Some(true), ..off.clone() };
+        let other = Settings { workspace_count: on.workspace_count + 1, ..on.clone() };
+        let mut history = History::default();
+        history.done("Workspaces", diff(&on, &other));
+        for action in ["Defaults", "Revert", "Enable OTalk"] {
+            history.done(action, diff(&on, &off));
+            refused_otalk_disable(&mut history, Purpose::Do);
+            assert_eq!(history.next_undo().unwrap().name, "Workspaces");
+            assert!(!history.can_redo());
+        }
+        refused_otalk_disable(&mut history, Purpose::Do);
+        let step = history.take_undo().unwrap();
+        assert!(apply(&other, &step.change, false).unwrap() == on);
+        assert!(!history.can_undo());
+    }
 
     /// A change kept as what it changed: undone, those settings go back,
     /// and a change made meanwhile to another stays; redone, they're as

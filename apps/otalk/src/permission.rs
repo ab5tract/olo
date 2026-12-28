@@ -217,6 +217,7 @@ pub fn window() -> Result<()> {
     let socket = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     wire::configure(&socket)?;
     let (message, button): (String, String) = wire::receive(&socket)?;
+    crate::reserve_launch()?;
     let choice = std::sync::Arc::new(AtomicBool::new(false));
     let chosen = choice.clone();
     olo_kit::run("olo.otalk.permission", move |_| {

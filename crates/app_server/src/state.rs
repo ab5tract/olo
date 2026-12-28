@@ -2130,6 +2130,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
                 crate::shell::deco::set_title_chars(settings.tab_title_chars);
                 crate::desktop::set_unread_fade(settings.unread_dot_fade());
                 olo_xdg::themes::set(settings.appearance.icons());
+                olo_xdg::experimental::set_otalk_enabled(settings.otalk_enabled());
                 crate::realtime::keep_core(settings.keep_core);
                 settings
             },

@@ -1558,6 +1558,7 @@ fn normalize_loaded_settings(settings: &mut Settings) {
     settings.browser.auto_dark.get_or_insert(true);
     settings.terminal.tint_chosen_tab.get_or_insert(true);
     settings.check_for_system_updates.get_or_insert(true);
+    settings.otalk_enabled.get_or_insert(false);
     settings.hot_corners.get_or_insert_with(Default::default);
     settings.reconcile_saver_corners();
     adopt_old_app_ids(settings);
@@ -1804,6 +1805,7 @@ fn keep_omitted_rex_settings(settings: &mut Settings, current: &Settings) {
     if settings.check_for_system_updates.is_none() {
         settings.check_for_system_updates = current.check_for_system_updates;
     }
+    settings.otalk_enabled.get_or_insert_with(|| current.otalk_enabled());
     if settings.camera.confirm_on_screen.is_none() {
         settings.camera.confirm_on_screen = current.camera.confirm_on_screen;
     }
@@ -5062,6 +5064,13 @@ impl<B: Backend + 'static> AnvilState<B> {
             return Some(failed());
         }
         let current = self.rescue.as_ref().map_or(&self.settings, |r| &r.real);
+        // An app may have an unsaved draft, even on another workspace.
+        // Send the actual choice back to the optimistic checkbox.
+        let disabling_otalk = current.otalk_enabled() && settings.otalk_enabled == Some(false);
+        if disabling_otalk && (self.ipc.otalk_in_use() || self.all_windows().iter().any(|window| window.alive() && olo_xdg::experimental::is_otalk_id(&window.app_id()))) {
+            self.ipc.broadcast(Event::SettingsChanged { settings: self.told_settings() });
+            return Some(Reply::Error { message: "Close all OTalk windows before turning off OTalk.".into() });
+        }
         let Some(next) = settings.deskbar.pagers().filter(|p| !current.deskbar.pagers_omitted.0 && Some(p) != current.deskbar.pagers().as_ref()) else {
             self.set_settings(settings);
             return Some(Reply::Ok);
@@ -5071,6 +5080,7 @@ impl<B: Backend + 'static> AnvilState<B> {
         let Ok(listener) = self.handle.insert_source(rx, move |event, _, state| {
             let Some((settings, conn)) = pending.take() else { return };
             state.ipc.saving_pagers = false;
+            state.ipc.disabling_otalk = false;
             if let channel::Event::Msg(Ok(())) = event {
                 state.set_settings(settings);
                 conn.send(&Reply::Ok);
@@ -5091,6 +5101,7 @@ impl<B: Backend + 'static> AnvilState<B> {
             return Some(failed());
         }
         self.ipc.saving_pagers = true;
+        self.ipc.disabling_otalk = disabling_otalk;
         None
     }
 
@@ -5193,7 +5204,8 @@ impl<B: Backend + 'static> AnvilState<B> {
         // Twitcher looks its icons up again, in the new icon set; other
         // programs' icon theme is written in it (below: `update_appearance`).
         let icons_changed = olo_xdg::themes::set(settings.appearance.icons());
-        if icons_changed {
+        let apps_changed = olo_xdg::experimental::set_otalk_enabled(settings.otalk_enabled());
+        if icons_changed || apps_changed {
             crate::twitcher::theme_changed();
         }
         if settings.appearance.pointer() != self.settings.appearance.pointer() {
@@ -6029,6 +6041,72 @@ mod settings_tests {
             assert_eq!(load_settings().display.scale_for(later, "DP-2"), 1.5, "saved in the person's settings");
             assert_eq!(rig.state.settings.display.scale_for(later, "DP-2"), 1.5, "and Rescue shows the display at it");
             rig.state.leave_rescue();
+        });
+    }
+
+    #[test]
+    fn otalk_starts_off_and_only_an_explicit_choice_changes_it() {
+        assert!(!Settings::default().otalk_enabled());
+        let old = serde_json::json!({"language":"de"});
+        let mut current: Settings = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(current.otalk_enabled, None);
+        normalize_loaded_settings(&mut current);
+        assert_eq!(current.otalk_enabled, Some(false));
+        let defaults = serde_json::to_value(&current).unwrap();
+        for (wire, expected) in [(serde_json::json!({"otalk_enabled":true}), true), (old.clone(), true), (defaults, false), (old, false)] {
+            let mut next: Settings = serde_json::from_value(wire).unwrap();
+            keep_omitted_rex_settings(&mut next, &current);
+            current = serde_json::from_value(serde_json::to_value(next).unwrap()).unwrap();
+            normalize_loaded_settings(&mut current);
+            assert_eq!(current.otalk_enabled, Some(expected));
+            assert_eq!(current.otalk_enabled(), expected);
+        }
+    }
+
+    #[cfg(feature = "udev")]
+    #[test]
+    fn otalk_can_turn_off_after_the_last_window_closes() {
+        use crate::{
+            input_handler::touch_input_tests::Window,
+            test_panels::{Rig, isolated},
+        };
+        use olo_protocol::{Reply, Request};
+
+        isolated("desktop::settings_tests::otalk_can_turn_off_after_the_last_window_closes", || {
+            let mut rig = Rig::start();
+            let (conn, _peer) = crate::ipc::Conn::test_pair();
+            let toggle = |rig: &mut Rig, on| {
+                let mut settings = rig.state.told_settings();
+                settings.otalk_enabled = Some(on);
+                rig.state.handle_ipc(Request::SetSettings { settings }, &conn)
+            };
+            let (opening, peer) = crate::ipc::Conn::test_pair();
+            let reserve = |rig: &mut Rig| rig.state.handle_ipc(Request::BeginOtalkLaunch, &opening);
+            assert!(!olo_xdg::experimental::otalk_enabled());
+            assert!(matches!(reserve(&mut rig), Some(Reply::Error { .. })));
+            assert!(matches!(toggle(&mut rig, true), Some(Reply::Ok)));
+            assert!(olo_xdg::experimental::otalk_enabled() && load_settings().otalk_enabled());
+            rig.state.ipc.disabling_otalk = true;
+            assert!(matches!(reserve(&mut rig), Some(Reply::Error { .. })));
+            rig.state.ipc.disabling_otalk = false;
+            assert!(matches!(reserve(&mut rig), Some(Reply::Ok)));
+            assert!(matches!(toggle(&mut rig, false), Some(Reply::Error { .. })));
+            drop(peer);
+            assert!(!rig.state.ipc.otalk_in_use());
+            let mut editor = Window::framed(&mut rig, 0);
+            editor.app_id(&mut rig, "olo.otalk.new-app");
+            let window = rig.state.all_windows().pop().unwrap();
+            assert!(matches!(toggle(&mut rig, false), Some(Reply::Error { .. })));
+            rig.state.minimize(&window);
+            assert!(matches!(toggle(&mut rig, false), Some(Reply::Error { .. })));
+            assert!(rig.state.told_settings().otalk_enabled() && load_settings().otalk_enabled());
+            // A closed window can remain in the parked list until the
+            // next desktop tick. The preference should work immediately.
+            editor.accept_close(&mut rig);
+            assert!(!window.alive());
+            let _ordinary = Window::framed(&mut rig, 1);
+            assert!(matches!(toggle(&mut rig, false), Some(Reply::Ok)));
+            assert!(!olo_xdg::experimental::otalk_enabled() && !load_settings().otalk_enabled());
         });
     }
 

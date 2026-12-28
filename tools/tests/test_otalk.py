@@ -574,9 +574,35 @@ class PilotTest(unittest.TestCase):
             write(4)
             self.assertEqual(faults["publication_writes"](original, app), (first + ["ready-and-waiting"], phases))
 
+    def test_only_the_new_private_desktop_opts_into_otalk(self):
+        session = script("otalk")["Session"]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, OLO_SOCKET="inherited"):
+            root = Path(tmp)
+            runner = session(root, root)
+            runner.run = Mock(return_value="{}")
+            runner.desktop = Mock(return_value={"OLO_SOCKET": str(root / "somewhere-else")})
+            with self.assertRaisesRegex(RuntimeError, "private desktop"):
+                runner.kit("start")
+            with self.assertRaisesRegex(RuntimeError, "private desktop"):
+                runner.cli("compare", "hours", "draft")
+            runner.desktop.return_value["OLO_SOCKET"] = str(root / "run/server")
+            current = {"language": "de", "otalk_enabled": False}
+            runner.ipc = Mock(side_effect=[{"settings": current}, {}, {"settings": dict(current, otalk_enabled=True)}])
+            runner.kit("start", opt_in=False)
+            runner.ipc.assert_not_called()
+            runner.kit("start")
+            self.assertEqual(runner.ipc.call_args_list[1].kwargs["settings"], {"language": "de", "otalk_enabled": True})
+            runner.cli("compare", "hours", "draft")
+            self.assertEqual(runner.run.call_args.kwargs["env"]["OLO_SOCKET"], str(root / "run/server"))
+            self.assertNotIn("OLO_SOCKET", runner.env)
+            runner.ipc.side_effect = [{"settings": current}, {}, {"settings": current}]
+            with self.assertRaisesRegex(RuntimeError, "Experimental"):
+                runner.kit("start")
+
     def test_session_ignores_caller_handoffs_and_cleans_up_partial_startup(self):
         session = script("otalk")["Session"]
-        handoffs = ("WAYLAND_SOCKET", "OLO_RESTORE", "OLO_RESTARTED", "OLO_MOVED", "OLO_UPGRADE_FD", "OLO_HOME")
+        handoffs = ("WAYLAND_SOCKET", "OLO_RESTORE", "OLO_RESTARTED", "OLO_MOVED", "OLO_UPGRADE_FD", "OLO_HOME",
+                    "OLO_APP_SERVER_SETTINGS", "TSESSION_SETTINGS")
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict.fromkeys(handoffs, "inherited")):
             root = Path(tmp)
             runner = session(root, root)
@@ -586,6 +612,18 @@ class PilotTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "startup failed"):
                 runner.exercise(Mock())
             self.assertEqual([c.args[0] for c in runner.kit.call_args_list], ["start", "stop"])
+
+    def test_experimental_build_includes_the_desktop_controls(self):
+        module = script("otalk", TSESSION_PROFILE="debug")
+        artifact = {"reason": "compiler-artifact", "target": {"name": "otalk", "kind": ["bin"]},
+                    "executable": "/build/debug/otalk"}
+        with patch("shutil.which", return_value="jato"), patch("subprocess.run") as run:
+            run.return_value.stdout = json.dumps(artifact)
+            self.assertEqual(module["build"](experimental=True), Path(artifact["executable"]))
+            args = run.call_args.args[0]
+            self.assertEqual(args[:3], ["jato", "dev", "build"])
+            packages = {args[i + 1] for i, flag in enumerate(args) if flag == "-p"}
+            self.assertTrue({"olo-preferences", "olo-deskbar", "olo-palette", "app_server", "olo-otalk"} <= packages)
 
     def test_ordinary_olo_release_excludes_the_pilot(self):
         audit = script("otalk-pilot")["audit"]

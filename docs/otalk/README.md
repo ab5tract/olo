@@ -12,6 +12,10 @@ The [layout guide](../../crates/otalk-lang/src/guide/layout.md) covers
 the native controls. The [interface references](../../vendor/classic-mac/README.md)
 explain the group spacing and label alignment.
 
+Before opening a window, [enable OTalk](PILOT.md#enable-otalk) in
+**Preferences ▸ Experimental**. The headless test tools enable it only
+on the disposable desktop they create.
+
 ## First acceptance run
 
 Use a disposable profile. Open the week beginning 21 December 2026 in
@@ -103,6 +107,7 @@ scripts. The host is `$CARGO_TARGET_DIR/debug/otalk`. Jato dev chooses
 the build location and rejects `--target-dir`.
 
 - `/usr/bin/python3 tools/dev/otalk --build --story --reload` starts a private headless desktop, exercises the Hours change, collects window trees, reviews and pictures and ends that desktop. The command prints the directory containing the evidence.
+- `/usr/bin/python3 tools/dev/otalk experimental --build --reload` starts with OTalk off. It switches the setting while the Command Palette is open, clicks the checkbox in Preferences and checks the O menu. It also checks that Hours keeps its registration across a reload and that an opening or running app prevents the switch from turning off.
 - `/usr/bin/python3 -IB tools/dev/otalk --build --controls --reload` reads the saved correction check, repeats it through native fields and compares the data service's records before and after a fresh suite.
 - `/usr/bin/python3 -IB tools/dev/otalk-upgrade` checks cold, running and skipped versions, including a pending preview.
 - `/usr/bin/python3 -IB tools/dev/otalk-embedded --stale-review` runs the embedded terminal, live preview and approval checks with five local stand-ins. Add `--pictures --fractional` for every theme and scale. Use `--rex-client PATH` separately to test handing the selected tab to Olo Rex Client.
