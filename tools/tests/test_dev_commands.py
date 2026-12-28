@@ -23,6 +23,25 @@ class TestRunners(unittest.TestCase):
         (self.root / "Cargo.toml").write_text('[package]\nname = "demo"\n')
         (self.root / "target").mkdir()
 
+    def test_test_exports_distinguish_crate_kinds_and_stay_within_the_export(self):
+        exported = runpy.run_path(str(self.tools / "dev-artifacts"))["exported_tests"]
+        folder = self.root / "target"
+        suite = folder / "session"
+        suite.mkdir()
+        entries = []
+        for kind in ("lib", "bin", "test"):
+            path = suite / kind
+            path.touch(mode=0o700)
+            entries.append(dict(name="rex", path=str(path), manifest_path="Cargo.toml", kind=kind))
+        report = dict(directory=str(suite), executables=entries)
+        self.assertEqual(list(exported(report, folder)), [("rex", suite / k) for k in ("lib", "bin", "test")])
+        with self.assertRaisesRegex(ValueError, "Repeated"):
+            list(exported(dict(report, executables=entries + entries), folder))
+        (suite / "alias").symlink_to(suite / "lib")
+        for path in (suite / "alias", self.root / "Cargo.toml", suite / "missing"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                list(exported(dict(report, executables=[dict(entries[0], path=str(path))]), folder))
+
     def test_export_checks_every_program_before_moving_the_first(self):
         export = runpy.run_path(str(self.tools / "dev-artifacts"))["export_executables"]
         for mistake in ("duplicate", "not executable", "missing", "wrong directory", "link"):
