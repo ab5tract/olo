@@ -8389,7 +8389,7 @@ impl View for PanesView {
                     (title, activity, crate::hub::help_of(&bk))
                 });
                 let (title, activity, help) = chip.unwrap_or_else(|| ("Floating Terminal".to_owned(), AgentActivity::Idle, crate::agent::Help::default()));
-                minimized_bar = minimized_bar.child(float_chip(format!("rex-float-restore-{lid}"), title, activity, help, FLOAT_CHIP_NAME, move || {
+                minimized_bar = minimized_bar.child(float_chip(format!("rex-float-restore-{lid}"), title, activity, false, help, FLOAT_CHIP_NAME, move || {
                     the_hub().set_layer_minimized(&hk, &sid, &lid, false);
                 }));
             }
@@ -10143,12 +10143,13 @@ fn float_said(bk: &BlockKey, label: &str, is_local: bool) -> (String, AgentActiv
 /// under it), and a button: pressed, the pane is back. (It was a push
 /// button with the pane's label: no icon, nothing to say it was a pane,
 /// and in a dark look its edge was lost on the terminal under it.)
-fn float_chip(id: String, title: String, activity: AgentActivity, help: crate::agent::Help, limit: f32, on_restore: impl Fn() + 'static) -> Element {
+fn float_chip(id: String, title: String, activity: AgentActivity, agent: bool, help: crate::agent::Help, limit: f32, on_restore: impl Fn() + 'static) -> Element {
     let font = style::ui_font(FontWeight::NORMAL);
     let text_w = f32::from(style::text_width(title.clone(), style::PLAIN_SIZE, font.clone())).ceil().min(limit);
     let width = m::TIGHT + ROW_ICON + m::TIGHT + text_w + m::SPACING;
     let name = format!("Restore {title}");
-    let key = style::key(("float-chip", &title, activity as u8, &help, text_w.to_bits()));
+    let state = if agent { activity_row_words(activity, true, &help) } else { None };
+    let key = style::key(("float-chip", &title, activity as u8, agent, &help, text_w.to_bits()));
     let face = widgets::control(id, width, crate::settings::PANE_HEADER, move |g, r, s| {
         let p = theme::palette();
         let r = style::snap(g, r);
@@ -10161,7 +10162,7 @@ fn float_chip(id: String, title: String, activity: AgentActivity, help: crate::a
         }
         let text_middle = style::baseline_at(g, r.center().y, style::PLAIN_SIZE) - px(style::PLAIN_SIZE * style::CAP_HEIGHT / 2.0);
         let icon_b = style::snap_centred(g, point(r.left() + px(m::TIGHT + ROW_ICON / 2.0), text_middle), ROW_ICON, ROW_ICON);
-        paint_activity_icon(g, icon_b, activity, &help);
+        paint_activity_icon_of(g, icon_b, activity, &help, agent);
         let ink = if over { style::c(p.control_text) } else { style::secondary_text(&p) };
         style::label_fit(g, r.left() + px(m::TIGHT + ROW_ICON + m::TIGHT), r.center().y, style::Align::Left, title.clone(), style::PLAIN_SIZE, font.clone(), ink, px(text_w + 1.0));
         if !over {
@@ -10169,9 +10170,12 @@ fn float_chip(id: String, title: String, activity: AgentActivity, help: crate::a
         }
     })
     .look(key)
-    .agent("Button", name.clone(), None)
-    .tip(name)
+    .tip(name.clone())
     .on_click(move |_, _| on_restore());
+    let face = match state {
+        Some(value) => face.agent_value("Button", name, value),
+        None => face.agent("Button", name, None),
+    };
     let face = if crate::alternate::profile().is_some() { face.focusable() } else { face };
     div().relative().flex_shrink_0().child(float_shadow()).child(face).into_element()
 }

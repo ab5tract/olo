@@ -149,6 +149,7 @@ struct Chip {
     layer: String,
     title: String,
     activity: AgentActivity,
+    agent: bool,
     help: crate::agent::Help,
 }
 
@@ -189,11 +190,11 @@ impl Dock {
             }
             let title = layer.blocks.first().map(|b| {
                 let key = BlockKey { host_key: target.host.clone(), session_id: target.pin.session.clone(), block_id: b.block_id.clone() };
-                let (name, activity, _) = float_said(&key, &b.label, local);
-                (name, activity, crate::hub::help_of(&key))
+                let (name, activity, runs_agent) = float_said(&key, &b.label, local);
+                (name, activity, runs_agent || activity != AgentActivity::Idle, crate::hub::help_of(&key))
             });
-            let (title, activity, help) = title.unwrap_or_else(|| (olo_kit::words::tr("Floating Window").to_string(), AgentActivity::Idle, crate::agent::Help::default()));
-            chips.push(Chip { layer: layer.layer_id.clone(), title, activity, help });
+            let (title, activity, agent, help) = title.unwrap_or_else(|| (olo_kit::words::tr("Floating Window").to_string(), AgentActivity::Idle, false, crate::agent::Help::default()));
+            chips.push(Chip { layer: layer.layer_id.clone(), title, activity, agent, help });
         }
         if chips.is_empty() {
             return None;
@@ -205,7 +206,7 @@ impl Dock {
             let current = target.clone();
             let layer = chip.layer.clone();
             let label = format!("{}  {}", i + 1, chip.title);
-            bar = bar.child(float_chip(format!("rex-float-restore-{layer}"), label, chip.activity, chip.help.clone(), limit, move || current.restore(vec![layer.clone()])));
+            bar = bar.child(float_chip(format!("rex-float-restore-{layer}"), label, chip.activity, chip.agent, chip.help.clone(), limit, move || current.restore(vec![layer.clone()])));
         }
 
         let choose = Rc::new(cx.listener(|_: &mut PanesView, corner: &Corner, cx| cx.emit(*corner)));
@@ -396,6 +397,48 @@ mod tests {
         assert_eq!(grid.start, Some(frame.center()));
         grid.update(Bounds::new(frame.origin, olo_kit::Size::new(px(346.), px(400.))));
         assert!(grid.start.is_none());
+    }
+
+    #[test]
+    fn a_minimized_program_can_change_identity_without_changing_its_title() {
+        if !crate::ui::client_tests::isolated("ui::pane_controls::taskbar::tests::a_minimized_program_can_change_identity_without_changing_its_title", false) {
+            return;
+        }
+
+        struct Label(bool, AgentActivity);
+        impl View for Label {
+            type Message = ();
+            fn body(&mut self, _: &mut olo_kit::Cx<Self>) -> Element {
+                div().size_full().child(float_chip("tray".into(), "1 Cargo".into(), self.1, self.0, crate::agent::Help::default(), FLOAT_CHIP_NAME, || {}))
+            }
+        }
+
+        let _lint = olo_kit::lint::Lint::new();
+        let w = olo_kit::open_window(WindowOptions::new("Taskbar", 346., 235.), |_| Label(false, AgentActivity::Idle));
+        let show = |agent, state| {
+            w.update(move |label, cx| {
+                *label = Label(agent, state);
+                cx.invalidate();
+            });
+            olo_kit::lint::drawn(&w, |cx| {
+                let restore = cx.agent_nodes().into_iter().find(|n| n.role == "Button" && n.name.as_ref().is_some_and(|s| s.as_ref() == "Restore 1 Cargo")).unwrap();
+                (restore.bounds, restore.value.map(|v| v.to_string()))
+            })
+        };
+        let shell = show(false, AgentActivity::Idle);
+        assert!(shell.1.is_none());
+        for (activity, words) in [
+            (AgentActivity::Idle, "An agent is at rest here"),
+            (AgentActivity::Working, "An agent is working here"),
+            (AgentActivity::Blocked, "An agent is waiting for you here"),
+            (AgentActivity::Error, "An agent stopped on an error here"),
+            (AgentActivity::Done, "An agent has finished here"),
+            (AgentActivity::Idle, "An agent is at rest here"),
+        ] {
+            assert_eq!(show(true, activity), (shell.0, Some(olo_kit::words::tr(words).to_string())));
+        }
+        assert_eq!(show(false, AgentActivity::Idle), shell);
+        w.close();
     }
 
     #[test]
