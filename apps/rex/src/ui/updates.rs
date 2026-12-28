@@ -24,6 +24,7 @@ struct Status {
     available: bool,
     build: Option<String>,
     checked: Option<u64>,
+    release_report_matches: bool,
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
@@ -57,6 +58,11 @@ impl Status {
         let release = &offer["release"];
         let offered =
             release["version"].as_str().filter(|s| !s.is_empty() && repo.is_some_and(|name| name.eq_ignore_ascii_case(release["repo"].as_str().unwrap_or(updates::OFFICIAL_REPO)))).map(str::to_owned);
+        let release_report_matches = repo.is_some()
+            && match offered.as_deref() {
+                Some(version) => heard["version"] == version,
+                None => heard["newer"] != true,
+            };
         let identity = release["tag"]
             .as_str()
             .zip(release["checksum"].as_str())
@@ -99,6 +105,7 @@ impl Status {
             available: name == "available",
             build: source.build,
             checked,
+            release_report_matches,
         })
     }
 
@@ -138,15 +145,58 @@ impl Status {
     }
 }
 
+#[derive(Clone, Default)]
+enum Desktop {
+    #[default]
+    Olo,
+    #[cfg(test)]
+    Private(Arc<desktop_tests::Supervisor>),
+}
+
+impl Desktop {
+    fn session(&self) -> Result<(PathBuf, String, Status), String> {
+        match self {
+            Self::Olo => session(),
+            #[cfg(test)]
+            Self::Private(supervisor) => supervisor.read(),
+        }
+    }
+
+    fn check(&self, dir: &Path, display: &str, before: Status) -> Result<Status, String> {
+        if matches!(before.name, "installing" | "waiting" | "checking") {
+            return Ok(before);
+        }
+        if before.name == "unavailable" {
+            return Err("Choose an update source in About Olo.".into());
+        }
+        match self {
+            Self::Olo => check(dir, display, before),
+            #[cfg(test)]
+            Self::Private(supervisor) => request_check(dir, display, before, Duration::from_secs(3), || supervisor.consume(dir, display)),
+        }
+    }
+
+    fn busy(&self) -> bool {
+        let running = busy();
+        #[cfg(test)]
+        if running && let Self::Private(supervisor) = self {
+            supervisor.waiting.notify_one();
+        }
+        running
+    }
+
+    fn preferences(&self, panel: &str) -> Result<(), String> {
+        match self {
+            Self::Olo => windows::preferences(panel, None),
+            #[cfg(test)]
+            Self::Private(supervisor) => supervisor.open(panel),
+        }
+    }
+}
+
 // Use the same check request as About Olo. Never replace a pending
 // choice, and signal only the process held for this app's own display.
 fn check(dir: &Path, display: &str, before: Status) -> Result<Status, String> {
-    if matches!(before.name, "installing" | "waiting" | "checking") {
-        return Ok(before);
-    }
-    if before.name == "unavailable" {
-        return Err("Choose an update source in About Olo.".into());
-    }
     let pid: i32 = std::env::var("OLO_SESSION_PID").ok().and_then(|s| s.parse().ok()).filter(|pid| *pid > 1).ok_or("Olo is not supervising this app.")?;
     let session = olo_system::process::Id::now(pid).hold().map_err(|e| e.to_string())?.ok_or("The Olo session ended.")?;
     if olo_xdg::session::display_session_pid() != Some(pid) {
@@ -163,7 +213,16 @@ fn check(dir: &Path, display: &str, before: Status) -> Result<Status, String> {
 fn request_check(dir: &Path, display: &str, before: Status, wait: Duration, signal: impl FnOnce() -> Result<(), String>) -> Result<Status, String> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let paths = [format!("upgrade-{display}.json"), format!("upgrade-{display}.source.json"), format!("upgrade-releases-{display}.json")].map(|name| dir.join(name));
-    let _watch = olo_kit::watch::watch(paths, move |_| {
+    // The source and the offer can be republished before the check runs.
+    // Only the release report tells us a same-second reply arrived.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let report = paths[2].clone();
+    let published = Arc::new(AtomicBool::new(false));
+    let observed = published.clone();
+    let _watch = olo_kit::watch::watch(paths, move |changed| {
+        if changed.contains(&report) {
+            observed.store(true, Ordering::Release);
+        }
         let _ = tx.try_send(());
     })
     .ok_or("Couldn’t watch Software Update.")?;
@@ -179,15 +238,18 @@ fn request_check(dir: &Path, display: &str, before: Status, wait: Duration, sign
     let mut checking = false;
     loop {
         rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| "Software Update hasn’t reported a result yet.")?;
+        let reported = published.load(Ordering::Acquire);
         let status = Status::read(dir, display)?;
         if !before.same_source(&status) {
             return Err("The update source changed. Check again.".into());
         }
-        // The supervisor publishes its check time in whole seconds. Two
-        // consecutive checks can finish with the very same timestamp.
         if status.name == "checking" {
             checking = true;
-        } else if status.name == "failed" || status.name != "unknown" && (status.checked != before.checked || checking && status.checked.is_some()) {
+            continue;
+        }
+        // One wakeup may cover both "asking" and the completed reply.
+        let repeated = status.checked.is_some() && (checking || reported && status.release_report_matches && matches!(choice.try_exists(), Ok(false)));
+        if status.name == "failed" || status.name != "unknown" && (status.checked != before.checked || repeated) {
             return Ok(status);
         }
     }
@@ -200,11 +262,11 @@ fn session() -> Result<(PathBuf, String, Status), String> {
     Ok((dir, display, status))
 }
 
-fn review(status: &Status) -> Result<Value, String> {
+fn review(desktop: &Desktop, status: &Status) -> Result<Value, String> {
     if !status.available {
         return Err("Software Update has no update ready to review.".into());
     }
-    windows::preferences("about", None)?;
+    desktop.preferences("about")?;
     let mut result = status.report();
     result["review_requested"] = true.into();
     result["install_requested"] = false.into();
@@ -246,12 +308,13 @@ impl Drop for Deferred {
     }
 }
 
-async fn later(mut task: Deferred, permit: automation::Permit) -> Result<Value, String> {
-    let (dir, display, status) = tokio::task::spawn_blocking(session).await.map_err(|e| e.to_string())??;
+async fn later(desktop: Desktop, mut task: Deferred, permit: automation::Permit) -> Result<Value, String> {
+    let reader = desktop.clone();
+    let (dir, display, status) = tokio::task::spawn_blocking(move || reader.session()).await.map_err(|e| e.to_string())??;
     if !status.available {
         return Err("Software Update has no update ready to review.".into());
     }
-    if !idle(&mut task.wake, busy).await {
+    if !idle(&mut task.wake, || desktop.busy()).await {
         return Ok(cancelled());
     }
     tokio::task::spawn_blocking(move || {
@@ -263,7 +326,7 @@ async fn later(mut task: Deferred, permit: automation::Permit) -> Result<Value, 
             return Err("Rex or the update changed. Review the update again.".into());
         }
         permit.begin()?;
-        review(&current)
+        review(&desktop, &current)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -272,19 +335,22 @@ async fn later(mut task: Deferred, permit: automation::Permit) -> Result<Value, 
 /// The workspace owns the sole sender. Closing it or pressing Cancel
 /// drops that sender. While waiting, only state changes wake the task.
 #[derive(Default)]
-pub(super) struct Review(Option<tokio::sync::mpsc::Sender<()>>);
+pub(super) struct Review {
+    wake: Option<tokio::sync::mpsc::Sender<()>>,
+    desktop: Desktop,
+}
 
 impl Review {
     pub(super) fn cancel(&mut self) {
-        self.0 = None;
+        self.wake = None;
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.0.as_ref().is_some_and(|tx| !tx.is_closed())
+        self.wake.as_ref().is_some_and(|tx| !tx.is_closed())
     }
 
     pub(super) fn changed(&mut self) {
-        if let Some(tx) = &self.0 {
+        if let Some(tx) = &self.wake {
             let _ = tx.try_send(());
             if tx.is_closed() {
                 self.cancel();
@@ -305,19 +371,23 @@ impl Review {
                 }
                 return Some(ProviderRun::waiting(|permit| {
                     let (tx, wake) = tokio::sync::mpsc::channel(1);
-                    self.0 = Some(tx);
+                    self.wake = Some(tx);
                     cx.invalidate();
-                    later(Deferred { wake, window: cx.invalidator() }, permit)
+                    later(self.desktop.clone(), Deferred { wake, window: cx.invalidator() }, permit)
                 }));
             }
             "client.update.check" => true,
             "client.update.status" => false,
-            "client.update.install" | "client.update.accept" => return Some(windows::blocking(|| review(&session()?.2))),
+            "client.update.install" | "client.update.accept" => {
+                let desktop = self.desktop.clone();
+                return Some(windows::blocking(move || review(&desktop, &desktop.session()?.2)));
+            }
             _ => return None,
         };
+        let desktop = self.desktop.clone();
         Some(windows::blocking(move || {
-            let (dir, display, before) = session()?;
-            if check_now { Ok(check(&dir, &display, before)?.report()) } else { Ok(before.report()) }
+            let (dir, display, before) = desktop.session()?;
+            if check_now { Ok(desktop.check(&dir, &display, before)?.report()) } else { Ok(before.report()) }
         }))
     }
 }
@@ -333,7 +403,7 @@ mod tests {
         rt.block_on(async {
             for cancel in [false, true] {
                 let (tx, mut wake) = tokio::sync::mpsc::channel(1);
-                let mut review = Review(Some(tx));
+                let mut review = Review { wake: Some(tx), ..Default::default() };
                 let busy = Cell::new(true);
                 let polls = Cell::new(0);
                 let wait = idle(&mut wake, || {

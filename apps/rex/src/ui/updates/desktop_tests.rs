@@ -128,6 +128,34 @@ fn a_private_check_publishes_only_check_and_preserves_a_pending_choice() {
 }
 
 #[test]
+fn two_fast_checks_can_share_a_timestamp_and_one_wakeup() {
+    let home = crate::test_dir::new("update-same-second-");
+    let dir = home.path();
+    let from = source(dir, Source::official());
+    for available in [false, true] {
+        let version = if available { "2026.12.14" } else { "2026.12.11" };
+        let heard = json!({"at":100,"newer":available,"version":version});
+        publish(dir, HEARD, heard.clone());
+        if available {
+            publish(dir, OFFER, release(&from));
+        }
+        let checked = request_check(dir, DISPLAY, status(dir), Duration::from_secs(2), || {
+            assert_eq!(std::fs::read(dir.join(CHOICE)).unwrap(), b"check");
+            std::fs::remove_file(dir.join(CHOICE)).unwrap();
+            // Both publications finish before the caller reads the first wakeup.
+            let mut asking = heard.clone();
+            asking["asking"] = true.into();
+            publish(dir, HEARD, asking);
+            publish(dir, HEARD, heard);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(checked.name, if available { "available" } else { "current" });
+        assert_eq!(checked.checked, Some(100));
+    }
+}
+
+#[test]
 fn a_source_change_or_silent_supervisor_never_counts_as_a_successful_check() {
     let home = crate::test_dir::new("update-check-late-");
     let dir = home.path();
@@ -148,5 +176,158 @@ fn a_source_change_or_silent_supervisor_never_counts_as_a_successful_check() {
         Ok(())
     });
     assert_eq!(switched.err().as_deref(), Some("The update source changed. Check again."));
+    assert!(!dir.join(CHOICE).exists());
+}
+
+// Exercise the real command decoder, provider, worker and status files. Each
+// window has its own supervisor. It can only record a Preferences request.
+pub(super) struct Supervisor {
+    dir: PathBuf,
+    pub(super) waiting: tokio::sync::Notify,
+    calls: std::sync::Mutex<Vec<&'static str>>,
+    fail: std::sync::atomic::AtomicBool,
+}
+
+impl Supervisor {
+    fn attach(desk: &client_tests::Desk, dir: &Path) -> Arc<Self> {
+        assert!(std::env::var_os("OLO_SESSION_PID").is_none());
+        let supervisor = Arc::new(Self { dir: dir.into(), waiting: Default::default(), calls: Default::default(), fail: Default::default() });
+        let desktop = Desktop::Private(supervisor.clone());
+        olo_kit::lint::drawn(&desk.window, move |cx| cx.update_main_view(|view: &mut RexWindow, _| view.window_requests.review.desktop = desktop).unwrap());
+        supervisor
+    }
+
+    pub(super) fn read(&self) -> Result<(PathBuf, String, Status), String> {
+        let status = Status::read(&self.dir, DISPLAY)?;
+        Ok((self.dir.clone(), DISPLAY.into(), status))
+    }
+
+    pub(super) fn consume(&self, dir: &Path, display: &str) -> Result<(), String> {
+        assert_eq!(dir, self.dir.as_path());
+        assert_eq!(display, DISPLAY);
+        assert_eq!(std::fs::read(dir.join(CHOICE)).unwrap(), b"check");
+        std::fs::remove_file(dir.join(CHOICE)).unwrap();
+        self.calls.lock().unwrap().push("check");
+        let from = serde_json::from_value(read_json(&dir.join(SOURCE))?).unwrap();
+        publish(dir, HEARD, json!({"at":100,"newer":true,"version":"2026.12.14"}));
+        publish(dir, OFFER, release(&from));
+        Ok(())
+    }
+
+    pub(super) fn open(&self, panel: &str) -> Result<(), String> {
+        assert_eq!(panel, "about");
+        self.calls.lock().unwrap().push("about");
+        if self.fail.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Preferences unavailable".into());
+        }
+        Ok(())
+    }
+}
+
+fn command(desk: &client_tests::Desk, id: &'static str) -> ProviderRun {
+    olo_kit::lint::drawn(&desk.window, move |cx| cx.update_main_view(|view: &mut RexWindow, cx| view.run_command(id, None, cx)).unwrap())
+}
+
+async fn outcome(run: ProviderRun) -> Result<Value, String> {
+    tokio::time::timeout(Duration::from_secs(5), run.finish()).await.unwrap().map_err(|e| e.message)
+}
+
+#[test]
+fn local_update_commands_check_and_request_review_without_installing() {
+    let Some(desk) = client_tests::Desk::open("ui::updates::desktop_tests::local_update_commands_check_and_request_review_without_installing") else { return };
+    let home = crate::test_dir::new("update-commands-");
+    let dir = home.path();
+    let from = source(dir, Source::official());
+    let supervisor = Supervisor::attach(&desk, dir);
+    let settings = crate::settings::settings_path();
+    assert_eq!(settings, olo_xdg::config_dir().join("rex.json"));
+    let saved = std::fs::read(&settings).ok();
+    let run = |id| desk.hub.rt.block_on(outcome(command(&desk, id)));
+
+    assert_eq!(run("client.update.status").unwrap()["status"], "unknown");
+    for id in ["client.update.accept", "client.update.install"] {
+        assert_eq!(run(id).unwrap_err(), "Software Update has no update ready to review.");
+    }
+    assert!(supervisor.calls.lock().unwrap().is_empty());
+    let report = run("client.update.check").unwrap();
+    assert_eq!(report["status"], "available");
+    assert_eq!(report["available_version"], "2026.12.14");
+    assert_eq!(report["checked"], 100);
+    assert_eq!(report["approval_required"], true);
+    assert_eq!(report["channel_editable"], false);
+    assert_eq!(report["automation_editable"], false);
+    assert_eq!(run("client.update.status").unwrap(), report);
+    assert!(!report.to_string().contains("private"));
+    assert!(!report.to_string().contains(&"a".repeat(64)));
+
+    for id in ["client.update.accept", "client.update.install"] {
+        let result = run(id).unwrap();
+        assert_eq!(result["review_requested"], true);
+        assert_eq!(result["install_requested"], false);
+    }
+    supervisor.fail.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(run("client.update.install").unwrap_err(), "Preferences unavailable");
+    let mut waiting = release(&from);
+    waiting["waiting"] = true.into();
+    publish(dir, OFFER, waiting);
+    assert_eq!(run("client.update.check").unwrap()["status"], "waiting");
+    assert!(run("client.update.accept").is_err());
+    assert_eq!(*supervisor.calls.lock().unwrap(), ["check", "about", "about", "about"]);
+    assert!(!dir.join(CHOICE).exists());
+    assert_eq!(read_json(&dir.join(SOURCE)).unwrap(), json!(from));
+    assert_eq!(std::fs::read(&settings).ok(), saved);
+}
+
+#[test]
+fn idle_update_command_rechecks_the_offer_after_the_last_terminal_closes() {
+    let Some(desk) = client_tests::Desk::open("ui::updates::desktop_tests::idle_update_command_rechecks_the_offer_after_the_last_terminal_closes") else { return };
+    let home = crate::test_dir::new("update-idle-");
+    let dir = home.path();
+    let from = source(dir, Source::official());
+    let supervisor = Supervisor::attach(&desk, dir);
+    let key = BlockKey { host_key: "local".into(), session_id: "test".into(), block_id: "shell".into() };
+    const ID: &str = "client.update.accept_when_idle";
+    for step in ["cancel", "replace", "ready"] {
+        publish(dir, OFFER, release(&from));
+        {
+            let mut state = desk.hub.state.lock().unwrap();
+            let block = crate::hub::BlockRuntime::new(80, 24, &state.active_theme());
+            state.blocks.insert(key.clone(), Arc::new(Mutex::new(block)));
+        }
+        assert!(busy());
+        desk.hub.rt.block_on(async {
+            let review = outcome(command(&desk, ID));
+            tokio::pin!(review);
+            tokio::select! {
+                biased;
+                result = &mut review => panic!("Review finished while busy: {result:?}"),
+                _ = supervisor.waiting.notified() => {}
+            }
+            assert!(supervisor.calls.lock().unwrap().is_empty());
+            assert_eq!(outcome(command(&desk, ID)).await.unwrap_err(), "A review is already waiting.");
+            if step == "cancel" {
+                outcome(command(&desk, "client.notice.dismiss")).await.unwrap();
+                assert_eq!(review.await.unwrap(), cancelled());
+                desk.hub.state.lock().unwrap().blocks.remove(&key);
+                return;
+            }
+            if step == "replace" {
+                let mut changed = release(&from);
+                changed["release"]["checksum"] = "b".repeat(64).into();
+                publish(dir, OFFER, changed);
+            }
+            desk.hub.state.lock().unwrap().blocks.remove(&key);
+            desk.window.messenger().send(WinMsg::Redraw);
+            let result = review.await;
+            if step == "replace" {
+                assert_eq!(result.unwrap_err(), "Rex or the update changed. Review the update again.");
+            } else {
+                let result = result.unwrap();
+                assert_eq!(result["review_requested"], true);
+                assert_eq!(result["install_requested"], false);
+            }
+        });
+    }
+    assert_eq!(*supervisor.calls.lock().unwrap(), ["about"]);
     assert!(!dir.join(CHOICE).exists());
 }
