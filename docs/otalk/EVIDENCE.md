@@ -5,13 +5,64 @@ runs behind the checks. All accounts, records, files and peer identities
 used for testing were disposable. Times in the examples use the week of
 December 21, 2026 in Seattle.
 
-The [r10 checks](#tenth-pilot-checks) cover the renderer, the desktop
+The [current checkout](#experimental-preferences-and-example-apps) adds
+the desktop switch and four sample apps. The
+[r10 checks](#tenth-pilot-checks) cover the renderer, the desktop
 examples and existing profiles. The [r9 checks](#ninth-pilot-checks)
 cover Sam, game controls, sound and pictures. The [r8 checks](#eighth-pilot-checks)
 cover private windows, editor timings and shutdown. The [r7 checks](#seventh-pilot-checks)
 cover the desktop menus, embedded Rex and automatic layout. The [r5 archive](#fifth-pilot-archive) and
 [build record](#fifth-pilot-build) document the earlier release-profile
 measurements. These results do not replace the opt-in user trials.
+
+## Experimental preferences and example apps
+
+These checks used development builds from the Olo checkout. The r10
+archive below predates the [Experimental preference](PILOT.md#enable-otalk).
+Use a desktop and pilot built from the same checkout.
+
+### Turn OTalk on and off
+
+Run `/usr/bin/python3 -IB tools/dev/otalk experimental --build --reload`.
+The test starts a private desktop with the default settings. It registers
+Hours before opening the [unchecked pane](../journal/2026-12-27/171816-otalk-starts-off-in-experimental.png).
+
+* In each of three themes at 1×, 1.25×, 1.5×, 1.75× and 2×, the driver
+  checked both positions of the switch. All 30 pane reviews and the
+  open-window alert passed.
+* The same Command Palette gained [Hours](../journal/2026-12-27/171817-hours-appears-in-the-open-command-palette.png)
+  and then [lost it and cleared the selection](../journal/2026-12-27/171817-the-same-search-after-turning-otalk-off.png).
+  Hours Reference remained visible. The launcher file kept its contents.
+* The desktop refused to turn OTalk off while Hours was waiting to
+  open, and again with its window open after a server reload. Closing
+  Hours allowed the change. Another reload kept OTalk off and refused
+  an attempt to open Hours.
+* The [desktop menu checks](../../tools/dev/otalk) exercised Change App
+  from the tab and Deskbar, and both ways to open New App. The
+  [upgrade driver](../../tools/dev/otalk-upgrade) passed all six cases,
+  including a skipped version, an outstanding preview and rollback
+  after a failed live switch.
+
+### Change an example
+
+The [pilot packaging check](../../tools/dev/otalk-pilot) found 15 workspace
+packages and opened 17 apps with an empty home directory. The
+[example guide](PILOT.md#explore-other-layouts) covers Pantry, Fieldbook,
+Upkeep and Clatter as well as the five desktop alternatives.
+
+The host ran 90 app checks across Activity, DiskUsage, Tracker, Calculator,
+Screenshot, Fieldbook, Upkeep and Clatter. For each desktop alternative
+we previewed a change from the guide, applied it, undid it and reapplied
+it. The control trees matched each corresponding preview. The previews
+requested no effects.
+
+The [layout driver](../../tools/dev/otalk-layouts) runs in a private
+desktop with sample data and a test speaker. Run it with `--matrix
+--tiles --small --all-sizes` to keep the picture, control tree and kit
+review for each window. It checks [Activity’s process selection](../journal/2026-12-27/172032-activity-keeps-the-selection-attached-to-each-pr.png)
+after sorting, [Fieldbook’s date picker](../journal/2026-12-27/172955-a-short-form-folds-the-calendar-into-its-date-fi.png)
+in a short tile and [Clatter’s pad grid](../journal/2026-12-27/171943-the-rhythm-grid-sets-the-opening-height.png)
+during playback.
 
 ## Tenth pilot checks
 

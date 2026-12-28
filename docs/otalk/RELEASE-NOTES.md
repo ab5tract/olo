@@ -1,8 +1,27 @@
-# otalk pilot notes, December 26, 2026
+# otalk pilot notes, December 27, 2026
 
 This is a draft for a separate Linux x86_64 pilot. Extracting it leaves
 Olo's installed programs, startup and default handlers alone.
 Extract the archive on an Olo computer and follow [Running the pilot](PILOT.md).
+
+## In the checkout since r10
+
+OTalk starts off. On a desktop built from the same checkout, open
+**O ▸ Preferences ▸ Experimental** and check **Enable OTalk**.
+Registered OTalk apps appear in Deskbar and the Command Palette.
+With the pilot installed, **New App…** appears at the bottom of the
+O menu. Close the OTalk windows to turn the switch off again.
+Your apps, drafts and records stay on disk.
+
+[Try four more examples](PILOT.md#explore-other-layouts). Pantry combines
+quantities across recipes. Fieldbook records bird sightings by outing.
+Upkeep calculates the next service date from each job’s history. Clatter
+plays an eight-step rhythm you can edit with the keyboard.
+
+The OTalk versions of Activity, Calculator, DiskUsage, Screenshot and
+Tracker now expose more of their behavior in editable source. Try
+changing Screenshot’s initial delay or adding a square command to
+Calculator. The native apps keep their own settings and menus.
 
 ## Tenth pilot build (r10)
 

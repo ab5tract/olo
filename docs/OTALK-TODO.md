@@ -2,8 +2,10 @@
 
 [Vision and architecture deck](otalk.html) · [Verification record](otalk/EVIDENCE.md) · [Run the pilot](otalk/PILOT.md)
 
-**December 26, 2026.** The [r10 x86_64 pilot](otalk/EVIDENCE.md#tenth-pilot-checks)
-has 299 of 310 steps verified across 55 complete deliverables out of 60.
+**December 27, 2026.** The checkout has 299 of 310 steps verified
+across 55 complete deliverables out of 60. The
+[Experimental switch and four more examples](otalk/EVIDENCE.md#experimental-preferences-and-example-apps)
+require newer builds than the [r10 x86_64 pilot](otalk/EVIDENCE.md#tenth-pilot-checks).
 Try [the desktop examples](otalk/PILOT.md#explore-other-layouts) to see
 how otalk fits controls, icons and status text into a tile.
 Use [Change Game](otalk/PILOT.md#play-sam-and-change-the-course) to add
@@ -18,7 +20,8 @@ See the [evidence for each deliverable](otalk/EVIDENCE.md#where-to-check-each-de
   at p95. With two windows the first showed the change in 144.5 ms and
   both in 153.5 ms. The target is under 100 ms.
 - S3 has a local review package. The publication step is conditional.
-  T2 remains deferred until someone authorizes a named successor.
+  Separate OTalk alternatives leave the existing apps installed.
+  T2 still requires a decision about migration for each app.
 
 Build new native Olo apps whose shipped behavior a person or an agent can change while the app is running. Start with **Hours**. While someone types a note, an agent adds weekly totals by project. The note, caret, entries and undo history survive applying and removing the change. The person can keep the feature, update Hours and send the feature to someone else.
 
