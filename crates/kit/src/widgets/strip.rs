@@ -978,7 +978,10 @@ fn tab_face(
     g.with_element_opacity(tab.faded.as_ref().map(|_| STRIP_FADED), |g| {
         let mut left = face;
         if let Some(paint) = tab.icon.as_ref().filter(|_| icon) {
-            let b = style::snap(g, Bounds { origin: point(left, cy - px(8.0)), size: size(px(16.0), px(16.0)) });
+            // The title's baseline snaps to a device pixel. Center every
+            // icon on its painted capitals, including after a live resize.
+            let caps = style::baseline_at(g, cy, style::PLAIN_SIZE) - px(style::PLAIN_SIZE * style::CAP_HEIGHT / 2.);
+            let b = style::snap_centred(g, point(left + px(8.), caps), 16., 16.);
             over(back, || paint(g, b));
             left = b.right() + px(8.0);
             if let Some(row) = extra {
@@ -987,7 +990,7 @@ fn tab_face(
                 let count = if row.hidden == 0 && room >= 20.0 + row.icons.len() as f32 * ICON_STEP { 0.0 } else { count_width(total) };
                 let (shown, more) = fit_icons(room, row.icons.len(), row.hidden, count);
                 for icon in &row.icons[..shown] {
-                    let at = style::snap_centred(g, point(left + px(8.0), cy), 16.0, 16.0);
+                    let at = style::snap_centred(g, point(left + px(8.0), caps), 16.0, 16.0);
                     over(back, || icon(g, at));
                     left += px(ICON_STEP);
                 }
@@ -1860,6 +1863,43 @@ fn paint_side(g: &mut Painter, s: &TabStrip, full: Bounds<Pixels>, l: &Layout, u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_icons_track_the_painted_title_at_each_vertical_offset() {
+        use olo_interface::{Cx, ParentElement as _, View, div};
+        struct Strips;
+        impl View for Strips {
+            type Message = ();
+            fn body(&mut self, _: &mut Cx<Self>) -> Element {
+                let icon = |name: String| -> PaintFn { Rc::new(move |g, b| g.agent(agent::Node::label(name.clone(), b))) };
+                let mut rows = div().flex().flex_col();
+                for i in 0..4 {
+                    let tab = |name: &str| StripTab { label: format!("{name} {i}").into(), icon: Some(icon(format!("{name} mark {i}"))), ..Default::default() };
+                    let strip = TabStrip::new(format!("strip-{i}"), vec![tab("Project"), tab("Shell")], 1).extra_icons(0, vec![icon(format!("Second mark {i}"))], 0);
+                    rows = rows.child(div().w_full().h(px(STRIP_HEIGHT)).child(strip)).child(div().h(px(1.)));
+                }
+                rows
+            }
+        }
+        let _lint = crate::lint::Lint::new();
+        let w = crate::open_window(crate::WindowOptions::new("Strips", 640., 210.), |_| Strips);
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            crate::lint::drawn(&w, move |cx| cx.set_headless_scale(scale));
+            crate::lint::until_drawn(&w, "tab strip scale", move |_, cx| cx.scale_factor() == scale);
+            let text = crate::lint::drawn(&w, crate::review::drawn_text);
+            let nodes = crate::lint::nodes(&w);
+            for i in 0..4 {
+                for (label, mark) in [("Project", "Project"), ("Project", "Second"), ("Shell", "Shell")] {
+                    let title = text.iter().find(|t| t.label == format!("{label} {i}")).unwrap();
+                    let name = format!("{mark} mark {i}");
+                    let icon = nodes.iter().find(|n| n.name.as_deref() == Some(name.as_str())).unwrap();
+                    let distance = (icon.y + icon.height / 2. - title.middle).abs() * scale;
+                    assert!(distance <= 0.501, "{scale}× {name} is {distance} pixels off center");
+                }
+            }
+        }
+        w.close();
+    }
 
     #[test]
     fn filling_tabs_shares_free_space_without_moving_the_close_or_new_tab_offscreen() {
