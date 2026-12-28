@@ -347,10 +347,10 @@ fn close_direct(window: WinId, host: &str, sid: &str, capture: impl FnOnce(&Sess
     .local(window);
 }
 
-fn confirm_close(policy: crate::settings::otalk::Confirm, scope: workspace::Close, running: bool, requested: bool) -> bool {
+fn confirm_close(policy: crate::settings::otalk::Confirm, scope: workspace::Close, work: bool, requested: bool) -> bool {
     use crate::settings::otalk::Confirm;
     use workspace::Close;
-    requested || matches!(scope, Close::OtherPanes | Close::OtherTabs) || policy == Confirm::Always || (policy == Confirm::Automatic && (running || scope == Close::Session))
+    requested || matches!(scope, Close::OtherPanes | Close::OtherTabs) || policy == Confirm::Always || (policy == Confirm::Automatic && (work || scope == Close::Session))
 }
 
 #[test]
@@ -378,28 +378,93 @@ fn close_policy_distinguishes_running_work_from_explicit_and_bulk_requests() {
     }
 }
 
+#[test]
+fn automatic_close_protects_unread_output_after_the_program_exits() {
+    use olo_kit::lint::drawn;
+    use std::task::{Context, Poll, Waker};
+    let Some(desk) = super::client_tests::Desk::open_otalk("ui::workspace_actions::automatic_close_protects_unread_output_after_the_program_exits") else { return };
+    let key = BlockKey { host_key: "local".into(), session_id: "work".into(), block_id: "result".into() };
+    let pane = Arc::new(Mutex::new(crate::hub::BlockRuntime::new(48, 12, &TerminalTheme::default())));
+    pane.lock().unwrap().ended = true;
+    desk.hub.state.lock().unwrap().blocks.insert(key, pane.clone());
+
+    for reason in ["read", "marked", "output"] {
+        {
+            let mut block = pane.lock().unwrap();
+            if reason == "output" {
+                block.set_user_unread(false);
+                block.marked_unread(Some(AgentActivity::Done));
+            } else {
+                block.set_user_unread(reason == "marked");
+            }
+        }
+        let run = drawn(&desk.window, |_| {
+            let view = serde_json::from_value(json!({
+                "session_id":"work","revision":1,"active_window_id":"done","windows":[
+                    {"window_id":"done","layers":[{"layer_id":"grid","kind":"tiled","blocks":[{"block_id":"result"}]}]}
+                ]
+            }))
+            .unwrap();
+            let target = workspace::Closing::at(&view, Some("done"), None, false).unwrap();
+            confirm("local", &view, target, None, false)
+        });
+        // This desktop has no window worker. An immediate close reaches
+        // the disconnected queue. A protected one waits for the dialog.
+        let mut answer = Box::pin(run.finish());
+        let ready = answer.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        if reason == "read" {
+            assert!(matches!(ready, Poll::Ready(Err(e)) if e.message == "The host is disconnected."));
+            continue;
+        }
+        assert!(ready.is_pending(), "Automatic did not wait for {reason}");
+        let wait = Duration::from_secs(3);
+        let end = Instant::now() + wait;
+        loop {
+            let canceled = olo_kit::ask_windows(wait, |cx| {
+                if cx.window_title().as_ref() != olo_kit::words::tr("Close Tab") {
+                    return None;
+                }
+                cx.request_close();
+                Some(())
+            });
+            if !canceled.is_empty() {
+                assert_eq!(canceled.len(), 1);
+                break;
+            }
+            assert!(Instant::now() < end, "Close Tab did not appear");
+            std::thread::yield_now();
+        }
+        let error = desk.hub.rt.block_on(async { tokio::time::timeout(wait, answer).await.unwrap().unwrap_err() });
+        assert_eq!(error.message, "The action was canceled.");
+        assert!(pane.lock().unwrap().unread);
+    }
+}
+
 fn confirm(host: &str, session: &SessionView, plan: workspace::Closing, remote: Option<&crate::hub::client::Call>, requested: bool) -> ProviderRun {
     use workspace::Close;
     let prefs = workspace::preferences();
     let hub = the_hub();
-    let (host_name, running, hold) = {
+    let (host_name, running, unread, hold) = {
         let state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(server) = state.hosts.get(host) else { return ProviderRun::refused("The host is disconnected.") };
         let mut running = Vec::new();
+        let mut unread = 0u64;
         for id in &plan.panes {
             let key = BlockKey { host_key: host.to_owned(), session_id: session.session_id.clone(), block_id: id.clone() };
             if let Some(block) = state.blocks.get(&key) {
                 let block = block.lock().unwrap_or_else(|e| e.into_inner());
                 if !block.has_ended() {
                     running.push(block.program_title().unwrap_or_else(|| block.label.clone()));
+                } else if block.unread {
+                    unread += 1;
                 }
             } else {
                 running.push(olo_kit::words::tr("Unknown program").to_owned());
             }
         }
-        (server.label.clone(), running, server.control.as_ref().is_some_and(|c| c.supports("client.undo_close")))
+        (server.label.clone(), running, unread, server.control.as_ref().is_some_and(|c| c.supports("client.undo_close")))
     };
-    let ask = confirm_close(prefs.confirm, plan.scope, !running.is_empty(), requested);
+    let ask = confirm_close(prefs.confirm, plan.scope, !running.is_empty() || unread != 0, requested);
     let submission = if ask {
         let title = match plan.scope {
             Close::Session => "Close Session",
@@ -419,10 +484,14 @@ fn confirm(host: &str, session: &SessionView, plan: workspace::Closing, remote: 
             if running.len() > 4 {
                 message.push('…');
             }
-            if !hold {
-                message.push('\n');
-                message.push_str(olo_kit::words::tr("This server cannot undo the close."));
-            }
+        }
+        if unread != 0 {
+            message.push('\n');
+            message.push_str(&olo_kit::words::count(unread, "{n} unread", "{n} unread"));
+        }
+        if !hold && (!running.is_empty() || unread != 0) {
+            message.push('\n');
+            message.push_str(olo_kit::words::tr("This server cannot undo the close."));
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
         let answer = std::sync::Mutex::new(Some((tx, plan)));
@@ -444,4 +513,70 @@ fn confirm(host: &str, session: &SessionView, plan: workspace::Closing, remote: 
         Submission::Now(Edit::Close(plan))
     };
     ProviderRun::pending(hub.workspace_submit(host, session, submission, remote))
+}
+
+#[test]
+fn reactivating_the_same_terminal_preserves_only_a_deliberate_mark() {
+    use crate::hub::BlockRuntime;
+    use olo_kit::lint::drawn;
+    let Some(desk) = super::client_tests::Desk::open_otalk("ui::workspace_actions::reactivating_the_same_terminal_preserves_only_a_deliberate_mark") else { return };
+    let view = serde_json::from_value(json!({
+        "session_id":"work","revision":1,"active_window_id":"report","windows":[
+            {"window_id":"report","focused_block_id":"a","layers":[{"layer_id":"grid","kind":"tiled","blocks":[{"block_id":"a"},{"block_id":"b"}],
+             "layout":{"split":{"split_id":"halves","direction":"horizontal","ratio":0.5,"before":{"block_id":"a"},"after":{"block_id":"b"}}}}]},
+            {"window_id":"other","focused_block_id":"c","layers":[{"layer_id":"grid2","kind":"tiled","blocks":[{"block_id":"c"}],"layout":{"block_id":"c"}}]}
+        ]
+    }))
+    .unwrap();
+    let install = |id: &str| {
+        let key = BlockKey { host_key: "local".into(), session_id: "work".into(), block_id: id.into() };
+        let pane = Arc::new(Mutex::new(BlockRuntime::new(48, 12, &TerminalTheme::default())));
+        desk.hub.state.lock().unwrap().blocks.insert(key, pane.clone());
+        pane
+    };
+    let [a, b, c] = ["a", "b", "c"].map(install);
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        state.host_order = vec!["local".into()];
+        let local = state.hosts.get_mut("local").unwrap();
+        local.session_summaries.push(olo_rex_client::SessionSummary { session_id: "work".into(), label: "Reports".into() });
+        local.sessions.insert("work".into(), view);
+    }
+    let activate = |active| {
+        drawn(&desk.window, move |cx| {
+            cx.update_main_view(|v: &mut RexWindow, cx| v.window_activated(active, cx)).unwrap();
+        });
+        drawn(&desk.window, |_| ());
+    };
+    let visit = |id: &str| {
+        let mut state = desk.hub.state.lock().unwrap();
+        let session = state.hosts.get_mut("local").unwrap().sessions.get_mut("work").unwrap();
+        session.active_window_id = Some(id.into());
+        session.revision += 1;
+        drop(state);
+        drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession("local".into(), "work".into()), cx)).unwrap());
+        drawn(&desk.window, |_| ());
+    };
+    visit("report");
+    activate(true);
+    a.lock().unwrap().set_user_unread(true);
+    activate(false);
+    b.lock().unwrap().marked_unread(Some(AgentActivity::Blocked));
+    c.lock().unwrap().marked_unread(None);
+    activate(true);
+    assert!(a.lock().unwrap().unread, "The same tab returned from the dialog");
+    assert!(!b.lock().unwrap().unread, "A visible sibling became read");
+    assert!(c.lock().unwrap().unread, "The background tab stayed unread");
+    visit("other");
+    assert!(!c.lock().unwrap().unread);
+    assert!(a.lock().unwrap().unread);
+    visit("report");
+    assert!(!a.lock().unwrap().unread, "Revisiting the tab reads the mark");
+
+    a.lock().unwrap().set_user_unread(true);
+    activate(false);
+    let new = install("a");
+    new.lock().unwrap().set_user_unread(true);
+    activate(true);
+    assert!(!new.lock().unwrap().unread, "A replacement must have its own first visit");
 }

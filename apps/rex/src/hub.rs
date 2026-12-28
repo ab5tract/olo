@@ -3235,10 +3235,10 @@ impl HubState {
     /// row and on the tab's icon: its state, which is not news. Whether
     /// anything was unread.
     pub fn tab_seen(&self, host_key: &str, sess: &SessionView) -> bool {
-        self.mark_seen(host_key, sess, |_| {})
+        self.mark_seen(host_key, sess, false, |_| {})
     }
 
-    fn mark_seen(&self, host_key: &str, sess: &SessionView, mut read: impl FnMut(BlockKey)) -> bool {
+    fn mark_seen(&self, host_key: &str, sess: &SessionView, resumed: bool, mut read: impl FnMut(BlockKey)) -> bool {
         let live: HashSet<String> = sess.windows.iter().map(|w| w.window_id.clone()).collect();
         let Some(active) = sess.active_window_id.as_deref().or_else(|| sess.windows.first().map(|w| w.window_id.as_str())) else { return false };
         let root = self.subagents.root_ancestor(host_key, &sess.session_id, active, &live);
@@ -3251,7 +3251,7 @@ impl HubState {
             let key = BlockKey { host_key: host_key.to_owned(), session_id: sess.session_id.clone(), block_id };
             let Some(block) = self.blocks.get(&key) else { continue };
             let mut b = block.lock().unwrap_or_else(|e| e.into_inner());
-            if b.unread && !(b.explicit_unread && still_showing) {
+            if b.unread && !(b.explicit_unread && (still_showing || resumed)) {
                 b.set_user_unread(false);
                 read(key);
                 any = true;
@@ -3260,9 +3260,9 @@ impl HubState {
         any
     }
 
-    pub(crate) fn seen_in_tab(&mut self, host: &str, session: &SessionView) -> Vec<BlockKey> {
+    pub(crate) fn seen_in_tab(&mut self, host: &str, session: &SessionView, resumed: bool) -> Vec<BlockKey> {
         let mut seen = Vec::new();
-        self.mark_seen(host, session, |key| seen.push(key));
+        self.mark_seen(host, session, resumed, |key| seen.push(key));
         for key in &seen {
             self.acknowledge_pane(key);
         }
@@ -6674,8 +6674,12 @@ impl RexHub {
         }
     }
 
-    pub fn hide_window_front_pane(&self, window: crate::ui::WinId) {
-        self.inner.set_window_front_pane(window, None);
+    /// Stop suppressing notifications as soon as the workspace loses
+    /// focus. The weak handle can identify the same pane on return.
+    pub fn hide_window_front_pane(&self, window: crate::ui::WinId) -> Option<std::sync::Weak<Mutex<BlockRuntime>>> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let key = state.visible_panes.remove(&window)?;
+        state.blocks.get(&key).map(Arc::downgrade)
     }
 
     /// Whether what is typed is drawn ahead of a slow host's echo, in

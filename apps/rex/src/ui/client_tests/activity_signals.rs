@@ -453,3 +453,42 @@ fn terminal_notices_replace_and_withdraw_only_their_own_pane() {
     assert!(post(5, "watch", "Logs", "Quiet").is_empty());
     assert_eq!(desk.hub.state.lock().unwrap().hosts["local"].sessions["s"].active_window_id.as_deref(), Some("front"));
 }
+
+#[test]
+fn a_waiting_child_stays_under_its_parent_when_activity_changes_grouping() {
+    let Some(desk) = fixture("a_waiting_child_stays_under_its_parent_when_activity_changes_grouping") else { return };
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let session = state.hosts.get_mut("local").unwrap().sessions.get_mut("s").unwrap();
+        let draft = serde_json::from_value(json!({
+            "window_id":"notes", "label":"Draft", "focused_block_id":"note",
+            "layers":[{"kind":"tiled", "layer_id":"page", "blocks":[{"block_id":"note"}]}]
+        }))
+        .unwrap();
+        session.windows.insert(0, draft);
+        let key = BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "note".into() };
+        state.blocks.insert(key, Arc::new(Mutex::new(crate::hub::BlockRuntime::new(40, 10, &TerminalTheme::default()))));
+        state.subagents.entries.push(
+            serde_json::from_value(json!({
+                "id":"fixture-child", "host_key":"local", "session_id":"s", "window_id":"job", "block_id":"task",
+                "parent_window_id":"front", "parent_block_id":"edit", "cli":"codex", "model":"", "effort":"", "title":"Review"
+            }))
+            .unwrap(),
+        );
+    }
+    switch(&desk, "idle_in_activity", true);
+    report(&desk, Some("blocked"));
+    let rows = |mode| {
+        desk.run(mode);
+        drawn(&desk.window, |cx| {
+            let mut rows: Vec<_> = cx.agent_nodes().into_iter().filter(|n| n.role == "ListItem").collect();
+            rows.sort_by(|a, b| f32::from(a.bounds.origin.y).total_cmp(&f32::from(b.bounds.origin.y)));
+            let child = rows.iter().find(|n| n.name.as_ref().is_some_and(|s| s.as_str() == "Review")).unwrap();
+            assert!(child.value.as_ref().unwrap().ends_with("; Waiting; level 2"));
+            rows.into_iter().map(|n| n.name.unwrap().to_string()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(rows("client.sidebar.activity.by_session"), ["Draft", "Editor", "Review"]);
+    assert_eq!(rows("client.sidebar.activity.by_priority"), ["Editor", "Review", "Draft"]);
+    assert_eq!(rows("client.sidebar.activity.by_session"), ["Draft", "Editor", "Review"]);
+}

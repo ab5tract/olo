@@ -1842,6 +1842,7 @@ pub struct RexWindow {
     pub window_active: bool,
     pending_picker: Option<Box<automation::PalettePicker>>,
     terminal_focus: Option<terminal_actions::TerminalFocus>,
+    covered_pane: Option<std::sync::Weak<Mutex<crate::hub::BlockRuntime>>>,
     copy_history: Option<Box<copy_history::Pending>>,
     pub dropping: bool,
     file_drop: Option<files::DropTarget>,
@@ -3263,6 +3264,7 @@ impl RexWindow {
             window_active: cx.is_window_active(),
             pending_picker: None,
             terminal_focus: None,
+            covered_pane: None,
             copy_history: None,
             window_requests: Default::default(),
             migration_review: Default::default(),
@@ -3353,6 +3355,7 @@ impl RexWindow {
             window_active: cx.is_window_active(),
             pending_picker: None,
             terminal_focus: None,
+            covered_pane: None,
             copy_history: None,
             window_requests: Default::default(),
             migration_review: Default::default(),
@@ -5263,6 +5266,9 @@ impl RexWindow {
             slot.selection.terminal = self.terminals_shown.get() && can_focus_otalk(self.overlay.is_some(), self.find_open, self.pending_focus.as_ref());
             slot.selection.find_focused = self.terminals_shown.get() && self.pending_focus.is_none() && self.find_open && self.find_field.as_ref().is_some_and(|field| field.is_focused(cx));
         }
+        if focus_changed {
+            self.covered_pane = None;
+        }
         if focus_changed || active_changed {
             files::activation::changed();
         }
@@ -5290,6 +5296,7 @@ impl RexWindow {
             self.run_find_query(cx);
         }
         if self.window_active {
+            let covered = self.covered_pane.take();
             // Astra #13 / Neon #8.1: when an embedded Agent Screen (or transcript)
             // occupies the center area, the underlying terminal is hidden — never
             // clear its unread flag or register it as frontmost for notification
@@ -5306,7 +5313,12 @@ impl RexWindow {
                 if content_visible && let Some((host, session)) = &sess_info {
                     let mut state = hub.state.lock().unwrap_or_else(|e| e.into_inner());
                     if crate::alternate::profile().is_some() {
-                        read = state.seen_in_tab(host, session);
+                        // Canceling a dialog over this pane does not revisit
+                        // its tab. Other activity still becomes read.
+                        let resumed = covered.is_some_and(|previous| {
+                            pane.as_ref().and_then(|key| state.blocks.get(key)).is_some_and(|live| previous.ptr_eq(&Arc::downgrade(live)))
+                        });
+                        read = state.seen_in_tab(host, session, resumed);
                     } else {
                         state.tab_seen(host, session);
                     }
@@ -7991,8 +8003,10 @@ impl View for RexWindow {
             self.copy_history = None;
             self.update_terminal_focus(None, cx);
             app().attention.hide(self.id);
-            if let Some(hub) = HUB.get() {
-                hub.hide_window_front_pane(self.id);
+            if let Some(hub) = HUB.get()
+                && let Some(pane) = hub.hide_window_front_pane(self.id)
+            {
+                self.covered_pane = Some(pane);
             }
             // Release Take Control and any pending take-control attempt immediately
             // when the window loses focus so a background or hidden Rex window never

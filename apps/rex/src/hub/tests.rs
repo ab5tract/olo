@@ -3344,8 +3344,8 @@ fn seeing_a_split_tab_cancels_held_notices_only_for_its_panes() {
         state.held_pane_notices.insert(key(id), vec![held]);
         state.blocks.insert(key(id), Arc::new(Mutex::new(pane)));
     }
-    assert_eq!(state.seen_in_tab("local", &session), [key("a"), key("b")]);
-    assert!(state.seen_in_tab("local", &session).is_empty());
+    assert_eq!(state.seen_in_tab("local", &session, false), [key("a"), key("b")]);
+    assert!(state.seen_in_tab("local", &session, false).is_empty());
     for id in ["a", "b", "c"] {
         let pane = state.blocks[&key(id)].lock().unwrap();
         assert_eq!(pane.unread, id == "c");
