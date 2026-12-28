@@ -16,7 +16,7 @@ mod tests;
 mod workspace;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -232,14 +232,30 @@ impl KeymapEngine {
             let blocked = mode.blocked.iter().flatten().filter_map(|keys| parse_keys(keys).map(|(sequence, _)| sequence)).collect();
             self.modes.insert(mode.name.clone(), Mode { blocked, exclusive: mode.exclusive, ..Default::default() });
         }
+        // Rex keeps an unknown action in the returned bindings along with
+        // its warning. Keep the original wording in Next Problem.
+        let unknown: HashSet<_> = diagnostics
+            .iter()
+            .filter_map(|d| {
+                let action = d.action.as_deref()?;
+                (d.message.strip_prefix("unknown action \"")?.strip_suffix('"')? == action).then_some((d.source.as_deref()?, d.mode.as_deref(), d.key.as_deref()?, action))
+            })
+            .collect();
         for binding in bindings {
             if let Err(message) = self.add(binding) {
+                let key = binding.keys.join(">");
+                if let Some(source) = binding.source.as_deref()
+                    && unknown.contains(&(source, binding.mode.as_deref(), key.as_str(), binding.action.as_str()))
+                    && message == format!("Unknown command {}.", binding.action)
+                {
+                    continue;
+                }
                 self.diagnostics.push(KeymapDiagnostic {
                     severity: "warning".into(),
                     source: binding.source.clone(),
                     mode: binding.mode.clone(),
                     action: Some(binding.action.clone()),
-                    key: Some(binding.keys.join(">")),
+                    key: Some(key),
                     message,
                 });
             }

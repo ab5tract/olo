@@ -8,6 +8,8 @@ use tokio::sync::oneshot;
 
 use crate::ui::{ProviderError, ProviderRun};
 
+#[cfg(test)]
+mod limits;
 mod scripts;
 
 const WAIT: Duration = Duration::from_secs(10);

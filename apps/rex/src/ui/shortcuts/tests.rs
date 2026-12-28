@@ -3,6 +3,69 @@ use olo_kit::lint::drawn;
 use olo_rex_client::KeymapBinding;
 
 #[test]
+fn configuration_requires_a_local_source_and_a_known_path() {
+    use crate::hub::client::Call;
+    let Some(desk) = crate::ui::client_tests::Desk::open("ui::shortcuts::tests::configuration_requires_a_local_source_and_a_known_path") else { return };
+    let missing = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.run_command("client.config.copy_path", None, cx)).unwrap());
+    assert!(matches!(missing, ProviderRun::Ready(Err(e)) if e.code == "refused" && e.message == "No configuration path is available"));
+
+    let (control, mut requests) = desk.hub.rt.block_on(desk.hub.test_requests());
+    let source = {
+        let mut state = desk.hub.state.lock().unwrap();
+        let mut host = crate::hub::HostRuntime::test_connected("work", HashMap::new());
+        host.control = Some(control);
+        state.host_order = vec!["local".into(), "work".into()];
+        state.hosts.insert("work".into(), host);
+        let mut policy = state.settings.policy_for_host("work", false);
+        policy.allow_ui_remote_control = true;
+        policy.allow_remote_control = true;
+        state.settings.host_policies.insert("work".into(), policy);
+        Source::capture(&state, "work").unwrap()
+    };
+    drawn(&desk.window, |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectHost("work".into()), cx)).unwrap();
+    });
+    drawn(&desk.window, move |cx| {
+        cx.update_main_view(move |v: &mut RexWindow, cx| {
+            assert_eq!(v.active_host, "work");
+            let destination = v.current_destination().unwrap();
+            for id in ["client.config.reload", "app.reload_config", "client.config.copy_path"] {
+                let command = keymap::decode_action(id, None).unwrap();
+                let call = Call::queued(source.clone(), Instant::now() + Duration::from_secs(5));
+                let result = v.remote_provider(&destination, &call, &command, "remote", false, cx);
+                assert!(matches!(result, ProviderRun::Ready(Err(e)) if e.code == "refused" && e.message == "Only the local Rex server can manage this configuration."));
+            }
+        })
+        .unwrap();
+    });
+    assert!(requests.try_recv().is_err());
+}
+
+#[test]
+fn a_configuration_reload_cannot_report_success_after_reconnection() {
+    let Some(desk) = crate::ui::client_tests::Desk::open("ui::shortcuts::tests::a_configuration_reload_cannot_report_success_after_reconnection") else { return };
+    let (first, mut requests) = desk.hub.rt.block_on(desk.hub.test_requests());
+    let (replacement, mut next) = desk.hub.rt.block_on(desk.hub.test_requests());
+    desk.hub.state.lock().unwrap().hosts.get_mut("local").unwrap().control = Some(first);
+    let result = drawn(&desk.window, |cx| cx.update_main_view(|v: &mut RexWindow, cx| v.run_command("app.reload_config", None, cx)).unwrap());
+    desk.hub.rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (outcome, ()) = tokio::join!(result.finish(), async {
+                let (request, reply) = requests.recv().await.unwrap();
+                assert_eq!(request["method"], "server.config_reload");
+                desk.hub.state.lock().unwrap().hosts.get_mut("local").unwrap().control = Some(replacement);
+                reply.send(json!({"generation":9,"diagnostics":[]})).unwrap();
+            });
+            let error = outcome.unwrap_err();
+            assert_eq!(error.message, "The local Rex server changed during the reload.");
+            assert!(next.try_recv().is_err());
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
 fn removing_a_default_in_rex_keeps_the_menu_item_and_restore_returns_its_key() {
     let Some(desk) = crate::ui::client_tests::Desk::open("ui::shortcuts::tests::removing_a_default_in_rex_keeps_the_menu_item_and_restore_returns_its_key") else { return };
     let profile = crate::test_dir::new("rex-defaults-");
@@ -159,4 +222,99 @@ fn hosted_command_shift_searches_backwards_then_enters_copy_mode() {
     drawn(&desk.window, |cx| cx.headless_key("escape")).recv_timeout(Duration::from_secs(5)).unwrap();
     drawn(&desk.window, |_| ());
     assert!(block.lock().unwrap().copy_mode.is_none());
+}
+
+#[test]
+fn a_forwarded_key_releases_once_on_focus_loss_before_key_up() {
+    let Some(desk) = crate::ui::client_tests::Desk::open("ui::shortcuts::tests::a_forwarded_key_releases_once_on_focus_loss_before_key_up") else { return };
+    let profile = crate::test_dir::new("rex-key-release-");
+    let _client = crate::HostedRex::prepare(profile.path()).unwrap();
+    let (control, mut requests) = desk.hub.rt.block_on(desk.hub.test_requests_at(Some(75)));
+    // The focused pane already belongs to the client sending this key.
+    let owner = control.client_id().expect("The test client needs an ID.");
+    let session = serde_json::from_value(json!({
+        "session_id":"s", "revision":1, "active_window_id":"w",
+        "windows":[{"window_id":"w", "focused_block_id":"b", "layers":[{
+            "kind":"tiled", "layer_id":"tile", "blocks":[{"block_id":"b","owner":owner}]
+        }]}]
+    }))
+    .unwrap();
+    {
+        let mut state = desk.hub.state.lock().unwrap();
+        let block = crate::hub::BlockRuntime::new(40, 12, &TerminalTheme::default());
+        state.blocks.insert(BlockKey { host_key: "local".into(), session_id: "s".into(), block_id: "b".into() }, Arc::new(Mutex::new(block)));
+        let host = state.hosts.get_mut("local").unwrap();
+        host.session_summaries.push(olo_rex_client::SessionSummary { session_id: "s".into(), label: "Keys".into() });
+        host.sessions.insert("s".into(), session);
+    }
+    drawn(&desk.window, |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| v.message(WinMsg::SelectSession("local".into(), "s".into()), cx)).unwrap();
+    });
+    desk.hub.test_action_queue(&control);
+    let binding = KeymapBinding { keys: vec!["ctrl+b".into(), "v".into()], action: "client.key.forward".into(), ..Default::default() };
+    app().keymap.rebuild(&[binding], &[], &[]);
+    drawn(&desk.window, |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| {
+            let first = KeyDownEvent { keystroke: olo_kit::Keystroke::parse("ctrl-b").unwrap(), is_held: false };
+            assert!(v.configured_key(&first, false, cx));
+            v.release_configured_key(&olo_kit::KeyUpEvent { keystroke: first.keystroke }, cx);
+            assert!(app().keymap.pending());
+            let mut last = KeyDownEvent { keystroke: olo_kit::Keystroke::parse("v->v").unwrap(), is_held: false };
+            assert!(v.configured_key(&last, false, cx));
+            last.is_held = true;
+            assert!(v.configured_key(&last, false, cx));
+            v.window_activated(false, cx);
+            assert!(v.configured_key(&last, false, cx));
+        })
+        .unwrap();
+    });
+
+    // The mock peer must see the release even if the original key-up was
+    // lost to a different window. Drain the queue again after a late key-up.
+    let barrier = || {
+        let source = Source::capture(&desk.hub.state.lock().unwrap(), "local").unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(desk.hub.queue_client_action(&source, async move {
+            let _ = tx.send(());
+        }));
+        rx
+    };
+    let released = barrier();
+    desk.hub.rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for (phase, text) in [("press", "v"), ("repeat", "v"), ("release", "")] {
+                // The window can finish sizing the terminal before or
+                // between these keys. Acknowledge that pane's resize.
+                let (request, reply) = loop {
+                    let (request, reply) = requests.recv().await.unwrap();
+                    if request["method"] != "com.superlogical.terminal.resize" {
+                        break (request, reply);
+                    }
+                    assert_eq!(request["payload"]["session_id"], "s");
+                    assert_eq!(request["payload"]["block_id"], "b");
+                    let _ = reply.send(json!({}));
+                };
+                assert_eq!(request["method"], "client.key");
+                let payload = &request["payload"];
+                assert_eq!(payload["session_id"], "s");
+                assert_eq!(payload["block_id"], "b");
+                assert_eq!(payload["prefix"], json!(["ctrl+b"]));
+                assert_eq!(payload["key"]["key"], "key_v");
+                assert_eq!(payload["key"]["action"], phase);
+                assert_eq!(payload["key"]["text"], text);
+                reply.send(json!({"handled":phase != "release"})).unwrap();
+            }
+            released.await.unwrap();
+        })
+        .await
+        .unwrap();
+    });
+    drawn(&desk.window, |cx| {
+        cx.update_main_view(|v: &mut RexWindow, cx| {
+            v.release_configured_key(&olo_kit::KeyUpEvent { keystroke: olo_kit::Keystroke::parse("v").unwrap() }, cx);
+        })
+        .unwrap();
+    });
+    desk.hub.rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), barrier()).await.unwrap().unwrap() });
+    assert!(requests.try_recv().is_err());
 }

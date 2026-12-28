@@ -519,3 +519,35 @@ fn copy_mode_prefers_its_configured_sequences_without_running_shell_bindings() {
     assert!(map.release(&held.keystroke, None));
     assert!(matches!(press(&mut map, "v"), KeyMatch::Execute { action, .. } if action == "window.close"));
 }
+
+#[test]
+fn one_bad_lua_binding_has_one_problem_and_keeps_its_fallback() {
+    let mut unknown = binding(&["ctrl+f8"], "unknown.olo.fixture");
+    unknown.source = Some("init.lua:1".into());
+    let warning = KeymapDiagnostic {
+        severity: "warning".into(),
+        source: unknown.source.clone(),
+        message: r#"unknown action "unknown.olo.fixture""#.into(),
+        action: Some(unknown.action.clone()),
+        key: Some("ctrl+f8".into()),
+        mode: None,
+    };
+    let fallback = binding(&["ctrl+f8"], "window.new");
+    let mut engine = KeymapEngine::new(&[unknown.clone(), fallback], &[], std::slice::from_ref(&warning));
+    assert_eq!(engine.diagnostics.len(), 1);
+    assert_eq!(engine.diagnostics[0].message, warning.message);
+    assert!(matches!(press(&mut engine, "ctrl-f8"), KeyMatch::Execute { action, .. } if action == "window.new"));
+
+    let mut other = unknown.clone();
+    other.source = Some("init.lua:2".into());
+    let mut scoped = unknown.clone();
+    scoped.mode = Some("resize".into());
+    let mut unrelated = warning.clone();
+    unrelated.message = "A different warning on the same line".into();
+    engine.rebuild(&[unknown.clone(), other, scoped], &[], &[warning]);
+    assert_eq!(engine.diagnostics.len(), 3);
+    assert_eq!(engine.diagnostics[1].source.as_deref(), Some("init.lua:2"));
+    assert_eq!(engine.diagnostics[2].mode.as_deref(), Some("resize"));
+    engine.rebuild(&[unknown], &[], &[unrelated]);
+    assert_eq!(engine.diagnostics.len(), 2);
+}
