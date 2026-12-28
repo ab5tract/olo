@@ -371,6 +371,53 @@ fn second_tab(desk: &Desk, data: &[u8]) -> (BlockKey, BlockKey) {
 }
 
 #[test]
+fn a_stationary_pointer_shows_and_clears_a_path_when_command_changes() {
+    let Some((desk, block)) = shell("a_stationary_pointer_shows_and_clears_a_path_when_command_changes") else { return };
+    {
+        let mut pane = block.lock().unwrap();
+        pane.data_connected = true;
+        pane.input_ready = true;
+        pane.terminal.vt_write("\x1b[2J\x1b[H位置：/work/報告.txt。".as_bytes());
+    }
+    drawn(&desk.window, |cx| cx.headless_active(true));
+    redraw(&desk);
+    let hover = || {
+        drawn(&desk.window, |cx| {
+            let key = cx.update_main_view(|v: &mut RexWindow, _| v.focused_block_key().unwrap()).unwrap();
+            cx.window_state::<PaneVisuals>().0[&key].hover.borrow().clone()
+        })
+    };
+    let modifiers = |platform| olo_kit::Modifiers { platform, ..Default::default() };
+    let point_at = |col, held| {
+        let at = cell(&desk, col, 0);
+        let keys = modifiers(held);
+        drawn(&desk.window, move |cx| cx.headless_move(at, None, keys)).recv_timeout(WAIT).unwrap();
+    };
+    let command = |down| {
+        let event = olo_kit::ModifiersChangedEvent { modifiers: modifiers(down), ..Default::default() };
+        drawn(&desk.window, move |cx| cx.headless_key_event(event)).recv_timeout(WAIT).unwrap();
+    };
+
+    point_at(13, false); // The right half of 報.
+    assert!(hover().is_none());
+    command(true);
+    let hit = hover().expect("Command over a stationary path");
+    assert_eq!(hit.target, LinkTarget::FilePath { path: "/work/報告.txt".into(), line: None, col: None });
+    assert_eq!(hit.cells, (6..20).map(|x| (0, x)).collect::<Vec<_>>());
+    redraw(&desk);
+    command(false);
+    assert!(hover().is_none());
+
+    point_at(5, false);
+    command(true);
+    assert!(hover().is_none(), "the punctuation is outside the path");
+    point_at(13, true);
+    assert_eq!(hover(), Some(hit));
+    command(false);
+    assert!(hover().is_none());
+}
+
+#[test]
 fn a_hidden_terminal_keeps_its_replica_until_the_tab_draws_again() {
     let Some((desk, block)) = shell("a_hidden_terminal_keeps_its_replica_until_the_tab_draws_again") else { return };
     let (original, other) = second_tab(&desk, b"visible");

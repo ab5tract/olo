@@ -1885,6 +1885,13 @@ fn selected_session_index(rows: &[olo_rex_client::SessionSummary], selected: Opt
 #[derive(Default)]
 struct PaneVisuals(HashMap<BlockKey, Rc<PaneVisualState>>, Rc<terminal_pane::FocusTrail>);
 
+// Modifier changes follow keyboard focus. The terminal canvas under
+// the pointer owns this callback for as long as it stays on screen.
+type LinkUpdate = dyn Fn(&olo_kit::Modifiers, &mut WindowCx);
+
+#[derive(Default)]
+struct HoveredTerminal(Option<std::rc::Weak<LinkUpdate>>);
+
 /// Ask once per surface and preference change. A surface that declines P3
 /// stays in sRGB until the next request.
 #[derive(Default)]
@@ -5661,6 +5668,12 @@ impl RexWindow {
             .flex()
             .flex_col()
             .track_focus(&self.focus)
+            .on_modifiers_changed(|event, cx| {
+                let update = cx.window_state::<HoveredTerminal>().0.as_ref().and_then(std::rc::Weak::upgrade);
+                if let Some(update) = update {
+                    update(&event.modifiers, cx);
+                }
+            })
             // A newly mounted search field takes the keys after this view has rendered.
             .on_focus_changed(|_, cx| {
                 if crate::alternate::profile().is_some() {
@@ -9000,10 +9013,21 @@ fn render_single_pane(
     let pane_m2 = cx.messenger();
     let pane_m3 = cx.messenger();
     let (pane_m7, pane_m8) = (cx.messenger(), cx.messenger());
-    let (pane_m4, pane_m5, pane_m6) = (cx.messenger(), cx.messenger(), cx.messenger());
-    let (br_hover, vis_hover, metrics_hover) = (br.clone(), visual.clone(), metrics.clone());
+    let (pane_m4, pane_m6) = (cx.messenger(), cx.messenger());
+    let vis_hover = visual.clone();
     let (br_keys, vis_keys, metrics_keys) = (br.clone(), visual.clone(), metrics.clone());
     let (vis_left, metrics_left) = (visual.clone(), metrics.clone());
+    let tip_host = bk.host_key.clone();
+    let update_link: Rc<LinkUpdate> = Rc::new(move |mods, cx| {
+        let Some(at) = vis_keys.pointer.get() else { return };
+        if link_hover(&br_keys, &vis_keys, &metrics_keys, pad, olo_kit::keys::opens_links(mods).then_some(at)) {
+            link_tip(cx, &vis_keys, &metrics_keys, pad, is_local, &tip_host);
+            pane_m4.send(());
+        }
+    });
+    if visual.pointer.get().is_some() {
+        cx.window_state::<HoveredTerminal>().0 = Some(Rc::downgrade(&update_link));
+    }
 
     let hub_paint = hub.clone();
     let hosted = preferences.is_some();
@@ -9133,10 +9157,12 @@ fn render_single_pane(
     // nothing): as the pointer moves, as the key goes down or up under
     // it, and none once the pointer has left.
     .on_mouse_move({
-        let tip_host = bk.host_key.clone();
         let hover_target = bk.clone();
         move |e: &MouseMoveEvent, cx| {
             let entered = vis_hover.pointer.replace(Some(e.position)).is_none();
+            if entered {
+                cx.window_state::<HoveredTerminal>().0 = Some(Rc::downgrade(&update_link));
+            }
             if entered
                 && !focused
                 && e.pressed_button.is_none()
@@ -9150,20 +9176,7 @@ fn render_single_pane(
             {
                 the_hub().focus_block(&hover_target.host_key, &hover_target.session_id, &hover_target.block_id);
             }
-            if link_hover(&br_hover, &vis_hover, &metrics_hover, pad, olo_kit::keys::opens_links(&e.modifiers).then_some(e.position)) {
-                link_tip(cx, &vis_hover, &metrics_hover, pad, is_local, &tip_host);
-                pane_m4.send(());
-            }
-        }
-    })
-    .on_modifiers_changed({
-        let tip_host = bk.host_key.clone();
-        move |e: &olo_kit::ModifiersChangedEvent, cx| {
-            let at = vis_keys.pointer.get().filter(|_| olo_kit::keys::opens_links(&e.modifiers));
-            if link_hover(&br_keys, &vis_keys, &metrics_keys, pad, at) {
-                link_tip(cx, &vis_keys, &metrics_keys, pad, is_local, &tip_host);
-                pane_m5.send(());
-            }
+            update_link(&e.modifiers, cx);
         }
     })
     .on_hover({
