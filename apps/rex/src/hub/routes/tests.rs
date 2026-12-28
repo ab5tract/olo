@@ -129,6 +129,117 @@ fn a_plugin_route_tracks_the_current_connection_and_device_policy() {
 }
 
 #[test]
+fn tailnet_events_follow_the_connection_even_when_the_client_id_is_reused() {
+    let hub = RexHub::test_offline(|_| {});
+    let (old, _first) = hub.rt.block_on(hub.test_requests_at(Some(69)));
+    let (current, _second) = hub.rt.block_on(hub.test_requests_at(Some(69)));
+    assert_eq!(old.client_id(), Some("fixture"));
+    assert_eq!(old.client_id(), current.client_id());
+    assert!(!old.same_connection(&current));
+    let mut local = super::super::HostRuntime::test_connected("local", Default::default());
+    local.is_local = true;
+    local.control = Some(old.clone());
+    local.client_id = old.client_id().map(str::to_owned);
+    hub.state.lock().unwrap().hosts.insert("local".into(), local);
+    let report = |control: &olo_rex_client::ControlClient, seq, outbound: bool| {
+        let payload = serde_json::json!({"state": if outbound {"running"} else {"disabled"}, "outbound":outbound});
+        hub.rt.block_on(hub.test_event_at(control, seq, "tailscale_status_changed", payload));
+    };
+    let state = || {
+        let st = hub.state.lock().unwrap();
+        let host = &st.hosts["local"];
+        (host.tailscale_seq, host.tailscale.as_ref().and_then(|t| t.outbound))
+    };
+    report(&old, 8, true);
+    assert_eq!(state(), (8, Some(true)));
+    {
+        let mut st = hub.state.lock().unwrap();
+        let local = st.hosts.get_mut("local").unwrap();
+        local.clear_protocol();
+        local.control = Some(current.clone());
+        assert!(local.tailscale.is_none());
+    }
+    report(&current, 1, false);
+    report(&old, 9, true);
+    assert_eq!(state(), (1, Some(false)), "a previous connection restored outbound access");
+    report(&current, 2, true);
+    report(&current, 1, false);
+    assert_eq!(state(), (2, Some(true)));
+}
+
+#[test]
+fn tailnet_refresh_keeps_a_newer_event_until_the_connection_changes() {
+    let hub = RexHub::test_offline(|_| {});
+    let (control, _requests) = hub.rt.block_on(hub.test_requests_at(Some(69)));
+    let mut host = super::super::HostRuntime::test_connected("local", Default::default());
+    host.is_local = true;
+    host.control = Some(control.clone());
+    hub.state.lock().unwrap().hosts.insert("local".into(), host);
+    let earlier = || ServerStatus { session_count: 4, tailscale: Some(serde_json::from_value(serde_json::json!({"state":"running","outbound":true})).unwrap()), ..Default::default() };
+    let off = serde_json::json!({"state":"disabled","outbound":false});
+    hub.rt.block_on(hub.test_event_at(&control, 8, "tailscale_status_changed", off));
+    let mut state = hub.state.lock().unwrap();
+    let host = state.hosts.get_mut("local").unwrap();
+    host.set_server_status(7, earlier());
+    assert_eq!(host.tailscale_seq, 8, "a late status reply moved the sequence back");
+    assert_eq!(host.tailscale.as_ref().unwrap().outbound, Some(false));
+    let status = host.server_status.as_ref().unwrap();
+    assert_eq!(status.session_count, 4);
+    assert_eq!(status.tailscale.as_ref().unwrap().state, "disabled");
+    host.set_server_status(9, ServerStatus::default());
+    assert!(host.tailscale.is_none());
+    assert_eq!(host.tailscale_seq, 9);
+    host.clear_protocol();
+    assert_eq!(host.tailscale_seq, 0);
+    host.set_server_status(1, earlier());
+    assert_eq!(host.tailscale.as_ref().unwrap().outbound, Some(true));
+    assert_eq!(host.tailscale_seq, 1);
+}
+
+#[test]
+fn tailnet_replies_follow_the_connection_even_when_the_client_id_is_reused() {
+    let (done, mut changed) = tokio::sync::mpsc::unbounded_channel();
+    let hub = RexHub::test_offline(move |notice| {
+        if matches!(notice, HubNotice::StateChanged) {
+            let _ = done.send(());
+        }
+    });
+    hub.rt.block_on(async {
+        let (old, mut before) = hub.test_requests_at(Some(69)).await;
+        let (current, mut after) = hub.test_requests_at(Some(69)).await;
+        assert_eq!(old.client_id(), Some("fixture"));
+        assert_eq!(old.client_id(), current.client_id());
+        assert!(!old.same_connection(&current));
+        let mut local = super::super::HostRuntime::test_connected("local", Default::default());
+        local.is_local = true;
+        local.control = Some(old.clone());
+        local.client_id = old.client_id().map(str::to_owned);
+        local.endpoint = Some(RexEndpoint::Unix(PathBuf::new()));
+        local.tailscale = Some(serde_json::from_value(serde_json::json!({"state":"running","outbound":true})).unwrap());
+        hub.state.lock().unwrap().hosts.insert("local".into(), local);
+        // The control and its replies use the in-memory test pipe.
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            for (calls, replace) in [(&mut before, true), (&mut after, false)] {
+                hub.change_tailscale("local", crate::tailscale::Action::Disable, crate::ui::Feedback::for_manage());
+                let (request, answer) = calls.recv().await.unwrap();
+                assert_eq!(request["method"], "server.tailscale.disable");
+                if replace {
+                    hub.state.lock().unwrap().hosts.get_mut("local").unwrap().control = Some(current.clone());
+                }
+                answer.send(serde_json::json!({"tailscale":{"state":"disabled","outbound":false}})).unwrap();
+                changed.recv().await.unwrap();
+                let st = hub.state.lock().unwrap();
+                let status = st.hosts["local"].tailscale.as_ref().unwrap();
+                assert_eq!(status.state, if replace { "running" } else { "disabled" });
+                assert_eq!(status.outbound, Some(replace));
+            }
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
 fn an_ssh_alias_requires_the_same_running_instance_and_account() {
     let hub = RexHub::test_offline(|_| {});
     let (control, _replies) = hub.rt.block_on(hub.test_replies());

@@ -3208,6 +3208,18 @@ impl HostRuntime {
         self.control.as_ref().map_or(0, ControlClient::api_revision)
     }
 
+    fn set_server_status(&mut self, seq: u64, mut status: ServerStatus) {
+        // A refresh also waits for sessions, saved hosts and key bindings.
+        // A newer network update can arrive before those answers do.
+        if seq < self.tailscale_seq {
+            status.tailscale.clone_from(&self.tailscale);
+        } else {
+            self.tailscale_seq = seq;
+            self.tailscale.clone_from(&status.tailscale);
+        }
+        self.server_status = Some(status);
+    }
+
     fn clear_protocol(&mut self) {
         self.list_seq = 0;
         self.placement = Default::default();
@@ -3223,6 +3235,8 @@ impl HostRuntime {
         self.client_calls = Default::default();
         self.server_version = None;
         self.server_status = None;
+        self.tailscale = None;
+        self.tailscale_seq = 0;
         self.synced_hosts.clear();
         self.stream_routes = Default::default();
     }
@@ -6664,7 +6678,6 @@ impl RexHub {
             host.input_tx = None;
             host.window_tx = None;
             host.closing_divider = None;
-            host.tailscale = None;
             host.clear_protocol();
             host.sessions.clear();
             host.pending_focus.clear();
@@ -9360,7 +9373,7 @@ impl RexHub {
                             let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
                             st.hosts
                                 .get_mut(&hk)
-                                .filter(|h| h.control.is_some() && h.client_id.as_deref() == ctrl.client_id())
+                                .filter(|h| h.control.as_ref().is_some_and(|active| active.same_connection(&ctrl)))
                                 .and_then(|h| crate::tailscale::apply(&mut h.tailscale, &mut h.tailscale_seq, r.seq, r.payload).then(|| h.tailscale.clone()).flatten())
                         };
                         if let Some(status) = status {
@@ -12338,9 +12351,9 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             h.capabilities = Some(ctrl.capabilities());
                             h.client_id = client_id;
                             h.reconnect_token = token;
-                            h.tailscale_seq = status.as_ref().map_or(0, |s| s.seq);
-                            h.tailscale = status.as_ref().and_then(|s| s.payload.tailscale.clone());
-                            h.server_status = status.map(|r| r.payload);
+                            if let Some(status) = status {
+                                h.set_server_status(status.seq, status.payload);
+                            }
                             h.server_version = version;
                             // (Olo's helper: this connection goes through
                             // it, or it is seen to below.)
@@ -12516,7 +12529,6 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                             if crate::alternate::profile().is_some() {
                                 h.remember_marks(blocks);
                             }
-                            h.tailscale = None;
                             h.clear_protocol();
                             h.sessions.clear();
                             h.pending_focus.clear();
@@ -14343,9 +14355,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             h.keymap_diagnostics = keymap.diagnostics;
             h.keymap_actions = keymap.actions.unwrap_or_default();
             h.keymap_config = Some(keymap.config);
-            h.tailscale_seq = server.seq;
-            h.tailscale = server.payload.tailscale.clone();
-            h.server_status = Some(server.payload);
+            h.set_server_status(server.seq, server.payload);
             if snapshot.seq >= h.list_seq {
                 if crate::alternate::profile().is_some() {
                     h.list_seq = snapshot.seq;
@@ -14754,11 +14764,12 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
             }
             ControlEvent::TailscaleStatusChanged(status) => {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(h) = st.hosts.get_mut(host_key) {
-                    crate::tailscale::apply(&mut h.tailscale, &mut h.tailscale_seq, seq, status);
+                if let Some(h) = st.hosts.get_mut(host_key).filter(|h| h.control.as_ref().is_some_and(|active| active.same_connection(ctrl)))
+                    && crate::tailscale::apply(&mut h.tailscale, &mut h.tailscale_seq, seq, status)
+                {
+                    drop(st);
+                    (self.notify)(HubNotice::StateChanged);
                 }
-                drop(st);
-                (self.notify)(HubNotice::StateChanged);
             }
             ControlEvent::ClientPromptRequested(req) => self.show_prompt(host_key, ctrl, req),
             ControlEvent::ClientPromptEnded(end) => self.end_prompt(host_key, ctrl, &end.call_id),
