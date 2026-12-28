@@ -12320,7 +12320,7 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                     attempt += 1;
                     let interrupted = screen.is_some() && screen != crate::ui::sign_in::screen() && matches!(&e, olo_rex_client::RexError::Ssh(why) if why == "SSH authentication cancelled");
                     let manual = crate::alternate::profile().is_some() && !interrupted && routes::needs_attention(&e);
-                    let err_msg = e.to_string();
+                    let err_msg = if manual { routes::login_error(&endpoint, &e).await } else { e.to_string() };
                     let reconnect_seq = {
                         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(h) = st.hosts.get_mut(&host_key).filter(|h| h.host_instance_id == host_inst_id && h.retry.as_ref().is_some_and(|r| Arc::ptr_eq(r, &retry))) {

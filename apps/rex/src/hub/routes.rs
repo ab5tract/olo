@@ -268,6 +268,22 @@ impl RexHubInner {
     }
 }
 
+// Check the path used by this attempt only after SSH has tried its
+// other sign-in methods. Never reconnect to the agent for a diagnostic.
+pub(super) async fn login_error(endpoint: &RexEndpoint, error: &RexError) -> String {
+    use std::os::unix::fs::FileTypeExt;
+
+    let message = error.to_string();
+    let (RexEndpoint::Ssh { target, .. }, RexError::SshRefused(_)) = (endpoint, error) else { return message };
+    let Some(path) = &target.agent_socket else { return message };
+    let note = match tokio::time::timeout(std::time::Duration::from_secs(1), tokio::fs::metadata(path)).await {
+        Ok(Ok(meta)) if meta.file_type().is_socket() => return message,
+        Ok(Ok(_)) => olo_kit::words::tr("The custom SSH agent path doesn’t point to a socket."),
+        _ => olo_kit::words::tr("The custom SSH agent socket is unavailable. Check the path in Preferences."),
+    };
+    format!("{message}. {note}")
+}
+
 pub(super) fn needs_attention(error: &RexError) -> bool {
     match error {
         RexError::InvalidEndpoint(_) | RexError::SshRefused(_) | RexError::SshHostUnknown(_) | RexError::SshHostChanged { .. } | RexError::SshHostRevoked { .. } | RexError::Tls(_) => true,
@@ -280,6 +296,28 @@ pub(super) fn needs_attention(error: &RexError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_custom_socket_error_keeps_the_path_private_and_preserves_other_failures() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("agent.sock");
+        let mut endpoint = RexEndpoint::parse_login("ssh://alice@example.test", Default::default(), None).unwrap();
+        let denied = RexError::SshRefused("alice@example.test:22".into());
+        let base = denied.to_string();
+        assert_eq!(login_error(&endpoint, &denied).await, base);
+        let RexEndpoint::Ssh { target, .. } = &mut endpoint else { unreachable!() };
+        target.agent_socket = Some(path.clone());
+        let cancelled = RexError::Ssh("SSH authentication cancelled".into());
+        assert_eq!(login_error(&endpoint, &cancelled).await, cancelled.to_string());
+        let unavailable = olo_kit::words::tr("The custom SSH agent socket is unavailable. Check the path in Preferences.");
+        assert_eq!(login_error(&endpoint, &denied).await, format!("{base}. {unavailable}"));
+        std::fs::write(&path, []).unwrap();
+        let wrong = olo_kit::words::tr("The custom SSH agent path doesn’t point to a socket.");
+        assert_eq!(login_error(&endpoint, &denied).await, format!("{base}. {wrong}"));
+        std::fs::remove_file(&path).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert_eq!(login_error(&endpoint, &denied).await, base);
+    }
 
     #[test]
     fn account_qualification_does_not_copy_access_to_another_account() {
