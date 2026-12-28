@@ -22,6 +22,20 @@ case "$4" in
 esac
 "#;
 
+const OWNER: &str = r#"#!/bin/sh
+set -eu
+owner=$(cat /state/owner)
+case "$0" in
+    */dpkg-query)
+        [ "$*" = "-S /usr/bin/rex" ] || exit 67
+        printf '%s: /usr/bin/rex\n' "$owner" ;;
+    */rpm)
+        [ "$*" = "-qf --qf %{NAME} /usr/bin/rex" ] || exit 68
+        printf '%s\n' "$owner" ;;
+    *) exit 69 ;;
+esac
+"#;
+
 // Compare the exact staged source, including the trust settings, before
 // accepting the requested package. Only this script can change the fixture.
 const PACKAGE: &str = r#"#!/bin/sh
@@ -53,6 +67,7 @@ echo "$op" >>/state/changes
 if [ -e /state/deny ]; then exit 42; fi
 cp -p /state/replacement /usr/bin/rex.new
 mv -fT /usr/bin/rex.new /usr/bin/rex
+if [ -e /state/change-owner ]; then printf other >/state/owner; fi
 if [ -e /state/start-login ]; then printf active >/state/rex-login-server.service; fi
 if [ -e /state/stop-socket ]; then printf inactive >/state/rex.socket; fi
 "#;
@@ -114,8 +129,9 @@ impl Packages {
         }
         executable(&root.join("bin/rex"), &program(Channel::Stable));
         executable(&root.join("tools/systemctl"), SERVICE);
-        executable(&root.join("tools/rpm"), "#!/bin/sh\necho rex\n");
-        executable(&root.join("tools/dpkg-query"), "#!/bin/sh\necho 'rex: /usr/bin/rex'\n");
+        write(&root.join("state/owner"), "rex");
+        executable(&root.join("tools/rpm"), OWNER);
+        executable(&root.join("tools/dpkg-query"), OWNER);
         executable(&root.join("tools/apt-get"), PACKAGE);
         executable(&root.join("tools/dnf"), PACKAGE);
         for file in SETTINGS {
@@ -194,7 +210,9 @@ impl Packages {
 
     fn inventory(&self) -> String {
         let installed = self.package(self.installed());
-        let mut report = format!("checked=1\ninstalled={installed}\ncandidate={installed}\nsessions.asked=1\nuptime=50.0\n");
+        let source = fs::read_to_string(self.dir.path().join(self.source_path())).unwrap();
+        let candidate = if source == self.source(Channel::Snapshot) { self.package(Channel::Snapshot) } else { installed.clone() };
+        let mut report = format!("checked=1\ninstalled={installed}\ncandidate={candidate}\nsessions.asked=1\nuptime=50.0\n");
         if self.mode == Mode::Shared {
             report.push_str("began.rex.service=3000000\nsessions=rex:2\n");
         } else if self.mode == Mode::Login {
@@ -385,6 +403,44 @@ async fn a_service_replacement_or_failure_keeps_the_original_source_and_recovery
             "swap" | "swap-login" => assert!(!state.join("changes").exists(), "service changed after package refresh"),
             "deny" => assert!(failed.why.contains("exit 42"), "{failed}"),
             _ => assert!(failed.why.contains("verifying the installed program"), "{failed}"),
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "checks package ownership in a private unprivileged Bubblewrap filesystem"]
+async fn an_update_on_the_configured_channel_rechecks_who_owns_rex() {
+    for method in [Installation::Apt, Installation::Dnf] {
+        for after_install in [false, true] {
+            let mut host = Packages::new(method, Mode::Login);
+            // This host already follows the new suite. The older installed
+            // executable is the last release from its previous suite.
+            let repo = host.dir.path().join(host.source_path());
+            let source = host.source(Channel::Snapshot);
+            write(&repo, &source);
+            let plan = look(&mut host, true).await.unwrap().update_plan(None).unwrap();
+            assert_eq!(plan.candidate.channel, Channel::Snapshot);
+            let state = host.dir.path().join("state");
+            if after_install {
+                write(&state.join("change-owner"), "1");
+            } else {
+                write(&state.join("owner"), "other");
+            }
+            let failed = upgrade::apply(&mut host, &plan, true, &AtomicBool::new(false), &mut |_| {}).await.unwrap_err();
+            let backups = host.backups();
+            assert_eq!(backups.len(), 1);
+            assert_eq!(host.transactions, 1);
+            assert!(failed.why.contains(backups[0].file_name().unwrap().to_str().unwrap()), "{failed}");
+            host.settings_unchanged(&backups[0]);
+            assert_eq!(fs::read_to_string(&repo).unwrap(), source);
+            if after_install {
+                assert!(failed.why.contains("verifying the installed program"), "{failed}");
+                assert_eq!(host.installed(), Channel::Snapshot);
+                assert_eq!(fs::read_to_string(state.join("changes")).unwrap(), "upgrade\n");
+            } else {
+                assert_eq!(host.installed(), Channel::Stable);
+                assert!(!state.join("changes").exists());
+            }
         }
     }
 }

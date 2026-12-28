@@ -31,13 +31,18 @@ check_previous() {
         [ ! -e "$bin/rex" ]
     fi
 }
+check_owner() {
+    if [ "$method" = APT ]; then
+        owner=$(dpkg-query -S /usr/bin/rex)
+        [ "$owner" = "rex: /usr/bin/rex" ]
+    else
+        owner=$(rpm -qf --qf '%{NAME}' /usr/bin/rex)
+        [ "$owner" = rex ]
+    fi
+}
 check_source() {
     [ ! -L "$repo" ]
-    if [ "$method" = APT ]; then
-        dpkg-query -S /usr/bin/rex | grep -qx "rex: /usr/bin/rex"
-    else
-        [ "$(rpm -qf --qf '%{NAME}' /usr/bin/rex)" = rex ]
-    fi
+    check_owner
     [ "$(sha256sum "$repo" | cut -d' ' -f1)" = "$repo_hash" ]
 }
 check_service() {
@@ -114,6 +119,8 @@ if [ -n "$repo" ]; then
     if [ "$old_channel" != "$channel" ]; then
         check_source
         mv -fT "$src" "$repo"
+    else
+        check_owner
     fi
 else
     # Replacing a --user build must not re-enable a stopped user service.
