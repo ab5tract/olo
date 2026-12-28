@@ -183,6 +183,14 @@ if build_only and run_only:
 if not (repo / "Cargo.toml").is_file():
     sys.exit(f"test-budget: {repo} isn't a Cargo workspace (--repo)")
 
+# The kit can read the desktop keyboard profile on its first palette lookup,
+# even in a headless test. Use the same environment for both Cargo commands.
+suite_env = os.environ.copy()
+for key in ("OLO_SOCKET", "OLO_SESSION", "OLO_SESSION_PID", "OLO_REAL_SESSION", "OLO_SHELL_ID",
+            "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "OLO_LANGUAGE", "OLO_THEME", "OLO_LOOK"):
+    suite_env.pop(key, None)
+suite_env["OLO_DATA"] = str(repo / "data")
+
 # (The tests it starts, which inherit it, start with Olo's own number of open files: a
 # stock 1,024 failed a release's tests, 2026-12-09. Never above the hard limit, which is
 # left as it is: what a computer is set to is Set Up's.)
@@ -300,7 +308,7 @@ if not run_only:
     build_began = time.monotonic()
     with build_log.open("w") as log:
         built = subprocess.run([*runner, *profile, "--workspace", "--no-run"],
-                               cwd=repo, stdout=log, stderr=subprocess.STDOUT)
+                               cwd=repo, env=suite_env, stdout=log, stderr=subprocess.STDOUT)
     build = time.monotonic() - build_began
     if built.returncode:
         print(f"test-budget: the test binaries don't build ({build:.1f} s; output {build_log})")
@@ -371,7 +379,7 @@ STARTED = re.compile(rb"^\s*(Running|Doc-tests) |^running \d+ tests?$")
 compiled = []
 run = subprocess.Popen(
     [*runner, *profile, "--workspace", "--no-fail-fast", "--", "-Z", "unstable-options", "--report-time"],
-    cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    cwd=repo, env=suite_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     start_new_session=True,
 )
 

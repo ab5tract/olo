@@ -87,6 +87,14 @@ class TestRunners(unittest.TestCase):
 [ -z "$JATO_LOG$JATO_CACHE_TESTS" ] || exit 2
 echo "${0##*/} $*" >> commands
 case "$*" in
+    *--workspace*)
+        [ -z "${OLO_SOCKET+x}${OLO_SESSION+x}${OLO_SESSION_PID+x}${OLO_REAL_SESSION+x}${OLO_SHELL_ID+x}" ] || exit 3
+        [ -z "${WAYLAND_DISPLAY+x}${WAYLAND_SOCKET+x}${OLO_LANGUAGE+x}${OLO_THEME+x}${OLO_LOOK+x}" ] || exit 4
+        [ "$OLO_DATA" = "$PWD/data" ] && [ "$OLO_REX_TEST_BUILDS" = "$PWD/builds" ] || exit 5
+        [ "$TMPDIR" = "$PWD" ] && [ "$JATO_CACHE_DIR" = "$PWD/cache" ] && [ "$OLO_RELEASE_TAG" = "test-tag" ] || exit 6
+        ;;
+esac
+case "$*" in
     *--no-run) echo "Executable unittests lib.rs ($0)" ;;
     *--test-threads=1*) echo "running 2 tests"; echo "test change ... ok"; echo "test save ... ok" ;;
     *) echo "test demo ... ok" ;;
@@ -95,6 +103,12 @@ esac
         driver.chmod(0o700)
         try:
             env = {"PATH": str(self.root), "CARGO_TARGET_DIR": "target"}
+            if tool.name == "test-budget":
+                env.update(OLO_SOCKET="desktop.sock", OLO_SESSION="1", OLO_SESSION_PID="123", OLO_REAL_SESSION="1",
+                           OLO_SHELL_ID="shell", WAYLAND_DISPLAY="wayland-test", WAYLAND_SOCKET="17",
+                           OLO_LANGUAGE="fr", OLO_THEME="night", OLO_LOOK="host", OLO_DATA="/other/data",
+                           OLO_REX_TEST_BUILDS=str(self.root / "builds"), TMPDIR=str(self.root),
+                           JATO_CACHE_DIR=str(self.root / "cache"), OLO_RELEASE_TAG="test-tag")
             for phase in phases:
                 run = subprocess.run([sys.executable, tool, *args, *phase], cwd=self.root, env=env, capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

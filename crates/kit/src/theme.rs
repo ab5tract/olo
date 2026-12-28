@@ -106,6 +106,10 @@ fn desktop_settings() -> Option<Settings> {
     if !has_test_server() {
         return None;
     }
+    #[cfg(feature = "lint")]
+    if crate::lint::resident() {
+        return None;
+    }
     olo_kit_base::settings::current()
 }
 
