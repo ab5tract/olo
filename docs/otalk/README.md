@@ -127,6 +127,28 @@ affected packages and test filter. Run the native gallery with
 `jato dev test -p otalk-kit --lib the_native_gallery`. Add `--cargo-profile`
 to compare with the workspace's optimization settings. Report any tests
 Jato skips.
+
+For repeated native layout work, keep the kit and the language in the
+same package selection as the private desktop. For example, to check
+forms, rows and the control gallery together, use
+
+```sh
+jato dev test -j 3 --locked --no-fail-fast \
+  -p otalk-kit -p olo-kit-base -p olo-kit -p otalk-lang -p otalk-examples \
+  --features olo-kit/lint --lib --test semantic_controls --test recovered_demos \
+  -- --test-threads=1 automatic_layout::form_stops automatic_layout::item_list \
+  the_native_gallery field_path_is_an_optional screenshot_keeps_the_full_name
+```
+
+Use the same job count for the desktop build. With executable export
+support, `CARGO_BUILD_JOBS=3 tools/dev/otalk experimental --build`
+builds the private desktop and the `experimental` integration test
+together. This keeps Cargo's test features on the same dependencies.
+It also keeps the kit libraries in the same role when switching between
+tests and the desktop. Building the test does not run it. Run
+`jato dev test -j 3 -p olo-otalk --test experimental` for the launch checks.
+The regular release build keeps its own features.
+
 Check the source with `cargo fmt -p olo-otalk -- --check`,
 `jato dev check -p olo-otalk --all-targets` and
 `jato dev clippy -p olo-otalk --all-targets --no-deps -- -D warnings`.

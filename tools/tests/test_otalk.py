@@ -990,6 +990,7 @@ class PilotTest(unittest.TestCase):
     def test_build_keeps_exported_programs_together_until_the_session_ends(self):
         for app, profile, flags, folder, failure in [
             ("hours", "debug", [], "jato-dev", None),
+            ("experimental", "debug", [], "jato-dev", None),
             ("experimental", "debug", ["--cargo-profile"], "debug", None),
             ("hours", "release", [], "release", None),
             ("hours", "debug", [], "jato-dev", "build"),
@@ -1012,6 +1013,17 @@ class PilotTest(unittest.TestCase):
                     self.assertEqual(command[:3], ["jato", "dev", "build"])
                     self.assertEqual("--cargo-profile" in command, bool(flags))
                     self.assertEqual("--release" in command, profile == "release")
+                    # Only the private dev desktop shares the layout tests'
+                    # feature selection. A release carries regular binaries.
+                    if folder == "jato-dev":
+                        self.assertIn("--lib", command)
+                        self.assertEqual(command[command.index("--test") + 1], "experimental")
+                        self.assertEqual([command[i + 1] for i, arg in enumerate(command) if arg == "--bin"], names)
+                        self.assertNotIn("olo-preview", command)
+                        for package in ("olo-kit", "olo-kit-base", "otalk-lang", "otalk-examples", "otalk-kit"):
+                            self.assertIn(package, command)
+                    else:
+                        self.assertNotIn("--test", command)
                     self.assertFalse(any(arg.startswith("--message-format") for arg in command))
                     self.assertEqual(options["cwd"], module["ROOT"])
                     destination = Path(command[command.index("--export-executables") + 1])

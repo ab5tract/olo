@@ -62,14 +62,25 @@ def build(scratch, experimental=False, cargo_profile=False):
         # Jato can fall back to Cargo's debug directory.
         profiles = ("jato-dev", "debug")
     controls = ["olo-preferences", "olo-deskbar", "olo-palette"] if experimental else []
-    packages = ["olo-otalk", "app_server", "olo-session", "olo-bus", "olo-fakesound", "olo-preview", *controls]
+    packages = ["olo-otalk", "app_server", "olo-session", "olo-bus", "olo-fakesound"]
+    required = ["otalk", "olo-app-server", "olo-session", "olo-bus", "olo-fakesound", *controls]
+    artifacts = runpy.run_path(str(Path(__file__).with_name("dev-artifacts"))) if jato else None
+    export = artifacts and artifacts["supports_export"]()
+    targets = []
+    if export and profiles[0] == "jato-dev":
+        # Build the opt-in test alongside the private desktop. Cargo then
+        # selects the same features and primary libraries as the layout tests.
+        # Tracker already pulls in olo-preview as a dependency.
+        packages.extend([*controls, "olo-kit-base", "olo-kit", "otalk-kit", "otalk-lang", "otalk-examples"])
+        targets.append("--lib")
+        targets.extend(arg for name in required for arg in ("--bin", name))
+        targets.extend(["--test", "experimental"])
+    else:
+        packages.extend(["olo-preview", *controls])
     selected = [arg for package in packages for arg in ("-p", package)]
-    if jato:
-        artifacts = runpy.run_path(str(Path(__file__).with_name("dev-artifacts")))
-        if artifacts["supports_export"]():
-            required = ["otalk", "olo-app-server", "olo-session", "olo-bus", "olo-fakesound", *controls]
-            exported = artifacts["export_executables"](command + selected, scratch / profiles[0], required, cwd=ROOT)
-            return exported["otalk"]
+    if export:
+        exported = artifacts["export_executables"](command + selected + targets, scratch / profiles[0], required, cwd=ROOT)
+        return exported["otalk"]
     command += ["--message-format=json-render-diagnostics", *selected]
     result = subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True)
     # Jato can put the desktop in a different target directory from Cargo's.
