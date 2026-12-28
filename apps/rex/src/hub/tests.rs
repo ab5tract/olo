@@ -1363,6 +1363,46 @@ fn a_tab_with_a_float_held_by_another(zoomed: Option<&str>, float: Option<&str>)
 }
 
 #[test]
+fn a_delayed_view_cannot_move_the_divider_back_after_release() {
+    let (hub, _claims) = a_tab_held_by_another(None);
+    hub.rt.block_on(async {
+        let (ctrl, mut wire) = hub.test_requests_at(Some(75)).await;
+        let view = {
+            let mut state = hub.state.lock().unwrap();
+            let host = state.hosts.get_mut("dev-box").unwrap();
+            host.control = Some(ctrl);
+            host.endpoint = Some(RexEndpoint::Unix(PathBuf::new()));
+            json!(host.sessions["s1"])
+        };
+        let drag = |ratio| hub.set_split_ratio("dev-box", "s1", "sp1", ratio);
+        let exercise = async {
+            drag(0.41);
+            let (read, held) = wire.recv().await.unwrap();
+            assert_eq!(read["method"], "session.view");
+            drag(0.52);
+            drag(0.62);
+            held.send(view.clone()).unwrap();
+            let (resize, held) = wire.recv().await.unwrap();
+            assert_eq!(resize["method"], "session.resize_pane");
+            assert_eq!(resize["payload"]["ratio"], 0.41);
+            drag(0.66);
+            drag(0.72);
+            held.send(json!({})).unwrap();
+            let (read, reply) = wire.recv().await.unwrap();
+            assert_eq!(read["method"], "session.view");
+            reply.send(view).unwrap();
+            let (resize, reply) = wire.recv().await.unwrap();
+            assert_eq!(resize["method"], "session.resize_pane");
+            assert_eq!(resize["payload"]["before_block_id"], "b-1");
+            assert_eq!(resize["payload"]["after_block_id"], "b-2");
+            assert_eq!(resize["payload"]["ratio"], 0.72);
+            reply.send(json!({})).unwrap();
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(3), exercise).await.unwrap();
+    });
+}
+
+#[test]
 fn a_command_that_exits_before_first_paint_survives_leaving_and_returning_to_its_tab() {
     let (hub, _claims) = a_tab_held_by_another(None);
     let key = |id: &str| BlockKey { host_key: "dev-box".into(), session_id: "s1".into(), block_id: id.into() };
@@ -2247,6 +2287,54 @@ fn resizing_shell() -> BlockRuntime {
 }
 
 #[test]
+fn ordered_paint_holds_a_snapshot_placement_until_its_deletion_is_complete() {
+    let key = BlockKey { host_key: "local".into(), session_id: "studio".into(), block_id: "snapshot".into() };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let hub = RexHub::test_offline(move |notice| {
+        if let HubNotice::BlockOutput(key) = notice {
+            tx.send(key).unwrap();
+        }
+    });
+    let mut source = GhosttyTerminal::new(80, 24).unwrap();
+    source.resize(80, 24, 8, 16).unwrap();
+    source.vt_write(b"\x1b_Ga=T,f=24,s=1,v=1,i=7;ESIz\x1b\\");
+    let mut bytes = source.encode_snapshot().unwrap();
+    let last = bytes.pop().unwrap();
+    let mut attach = crate::attach::Attachment::snapshot();
+    assert!(attach.push(&bytes).unwrap().is_none());
+    let tail = [last, b'!'];
+    let screen = attach.push(&tail).unwrap().unwrap();
+    let mut b = resizing_shell();
+    b.restore_terminal(screen.terminal.unwrap()).unwrap();
+    b.live_output(&screen.live);
+    let now = Instant::now();
+    b.resize_for_view((80, 24, 8, 16), false, now);
+    let image = b.terminal.kitty_image_rgba(7).unwrap();
+    assert_eq!(image.rgba, [17, 34, 51, 255]);
+    let pending = b.paint_frame(now, false).1;
+    assert_eq!(pending, [(7, image.generation)]);
+
+    // A synchronized redraw deletes the pixels before the worker starts.
+    b.live_output(b"\x1b[?2026h\x1b_Ga=d,d=A\x1b\\");
+    assert!(b.terminal.kitty_image_rgba(7).is_none());
+    let owner = b.frame.owner;
+    let block = Arc::new(Mutex::new(b));
+    hub.prepare_images(block.clone(), key.clone(), owner, pending);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), key);
+    let mut b = block.lock().unwrap();
+    for _ in 0..3 {
+        let (held, missing) = b.paint_frame(now, true);
+        assert!(held.is_some());
+        assert!(missing.is_empty(), "the same failed lookup must not schedule another worker");
+        assert!(b.frame.textures.contains_key(&(7, image.generation)));
+    }
+    b.live_output(b"\x1b[?2026l");
+    assert_eq!(b.paint_frame(now, true), (None, Vec::new()));
+    assert!(b.frame.textures.is_empty());
+    assert!(b.missed_images.is_empty());
+}
+
+#[test]
 fn ordered_size_a_late_answer_cannot_confirm_a_previous_owners_wish() {
     let wide = (160, 40, 8, 16);
     for answer in [SizeAnswer::Given, SizeAnswer::Refused, SizeAnswer::Unsure] {
@@ -2305,6 +2393,116 @@ fn ordered_size_a_stream_handoff_preserves_the_latest_report_and_only_the_last_r
     assert_eq!(b.size.host, Some((80, 24, 8, 16)));
     assert_eq!(b.size_answered(latest, SizeAnswer::Given), SizeStep::Done);
     assert_eq!(b.size.host, Some(latest));
+}
+
+#[test]
+fn ordered_paint_retries_a_kitty_image_when_the_primary_screen_returns() {
+    let key = BlockKey { host_key: "local".into(), session_id: "studio".into(), block_id: "desk".into() };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let hub = RexHub::test_offline(move |notice| {
+        if let HubNotice::BlockOutput(key) = notice {
+            tx.send(key).unwrap();
+        }
+    });
+    for reuse_id in [false, true] {
+        let block = Arc::new(Mutex::new(resizing_shell()));
+        let now = Instant::now();
+        let (owner, image) = {
+            let mut b = block.lock().unwrap();
+            b.resize(80, 24, 8, 16).unwrap();
+            b.live_output(b"\x1b_Ga=T,f=24,s=1,v=1,i=7;ESIz\x1b\\");
+            let pending = b.paint_frame(now, false).1;
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].0, 7);
+            assert!(b.paint_frame(now, false).1.is_empty(), "already in flight");
+            // The VT can change screens before the worker acquires the block.
+            b.live_output(b"\x1b[?1049h");
+            if reuse_id {
+                b.live_output(b"\x1b_Ga=T,f=24,s=1,v=1,i=7;////\x1b\\");
+                assert_ne!(b.terminal.kitty_image_rgba(7).unwrap().generation, pending[0].1);
+            } else {
+                assert!(b.terminal.kitty_image_rgba(7).is_none());
+            }
+            (b.frame.owner, pending[0])
+        };
+        let decode = |keys| {
+            hub.prepare_images(block.clone(), key.clone(), owner, keys);
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), key);
+        };
+        decode(vec![image]);
+        let retry = {
+            let mut b = block.lock().unwrap();
+            assert!(b.frame.textures[&image].is_none());
+            b.live_output(b"\x1b[?1049l");
+            assert_eq!(b.terminal.kitty_image_rgba(7).unwrap().generation, image.1);
+            assert!(b.resize_for_view((63, 24, 8, 16), false, now));
+            let retry = b.paint_frame(now, false).1;
+            assert!(b.frame.textures.contains_key(&image), "the exact placement survived reflow");
+            assert_eq!(retry, [image], "worker missed the primary image, alternate reused its ID = {reuse_id}");
+            assert!(b.paint_frame(now, false).1.is_empty(), "one retry per image");
+            retry
+        };
+        decode(retry);
+        let mut b = block.lock().unwrap();
+        let texture = b.frame.textures[&image].as_ref().unwrap().clone();
+        assert_eq!(texture.as_bytes(0).unwrap(), [51, 34, 17, 255]);
+        assert!(b.resize_for_view((80, 24, 8, 16), false, now));
+        assert!(b.paint_frame(now, false).1.is_empty());
+        assert!(Arc::ptr_eq(b.frame.textures[&image].as_ref().unwrap(), &texture));
+    }
+}
+
+#[test]
+fn ordered_legacy_resize_keeps_kitty_placements_visible_for_an_observer() {
+    let mut b = resizing_shell();
+    let peer = |cols, cell_width_px, cell_height_px| InlineApc::Resize { cols, rows: 24, cell_width_px, cell_height_px, owner: Some("other".into()) };
+    b.inline(peer(80, 8, 16), Some("me")).unwrap();
+    b.live_output(b"\x1b[2;2H\x1b_Ga=T,q=2,f=24,s=1,v=1,i=11,c=6,r=2,C=1;ESIz\x1b\\");
+    let now = Instant::now();
+    b.paint_frame(now, false);
+    assert_eq!(b.frame.placements.len(), 1);
+
+    // Only the owner can restore the pixel dimensions with a view resize.
+    b.inline(peer(38, 0, 0), Some("me")).unwrap();
+    assert!(!b.can_resize_for_view());
+    assert_eq!(b.terminal.size(), (38, 24));
+    b.live_output(b"\x1b[6;2H\x1b_Ga=T,q=2,f=24,s=1,v=1,i=12,c=5,r=3,C=1;ESIz\x1b\\");
+    let sizes = |b: &mut BlockRuntime| {
+        b.paint_frame(now, false);
+        let mut images = b.frame.placements.iter().map(|p| (p.image_id, p.pixel_width, p.pixel_height)).collect::<Vec<_>>();
+        images.sort_unstable();
+        images
+    };
+    assert_eq!(sizes(&mut b), [(11, 48, 32), (12, 40, 48)]);
+    b.inline(peer(110, 9, 18), Some("me")).unwrap();
+    assert_eq!(sizes(&mut b), [(11, 54, 36), (12, 45, 54)]);
+}
+
+#[test]
+fn ordered_legacy_resize_does_not_restart_a_confirmed_request() {
+    let mut b = resizing_shell();
+    let first = (38, 24, 8, 16);
+    let latest = (38, 24, 9, 18);
+    let report = |cols, cell_width_px, cell_height_px| InlineApc::Resize { cols, rows: 24, cell_width_px, cell_height_px, owner: None };
+    b.size.want(first);
+    assert_eq!(b.size.next(), Some(first));
+    b.inline(report(38, 0, 0), None).unwrap();
+    assert_eq!(b.size_answered(first, SizeAnswer::Given), SizeStep::Done);
+    assert_eq!(b.size.host, Some(first));
+    b.inline(report(38, 0, 0), None).unwrap();
+    assert!(!b.size.needs_ask(first));
+
+    // An older reply cannot confirm a new cell size on the same grid.
+    b.size.want(latest);
+    assert_eq!(b.size.next(), Some(latest));
+    b.inline(report(38, 8, 16), None).unwrap();
+    b.inline(report(38, 0, 0), None).unwrap();
+    assert_eq!(b.size_answered(latest, SizeAnswer::Given), SizeStep::Ask(latest));
+    b.inline(report(38, 0, 0), None).unwrap();
+    assert_eq!(b.size_answered(latest, SizeAnswer::Given), SizeStep::Done);
+    assert_eq!(b.size.host, Some(latest));
+    b.inline(report(80, 0, 0), None).unwrap();
+    assert!(b.size.needs_ask(latest));
 }
 
 #[test]
@@ -2617,6 +2815,114 @@ fn ordered_paint_does_not_carry_a_deadline_into_a_replacement_snapshot() {
     assert_eq!(b.held(now + Duration::from_secs(2), true), Some(Duration::from_secs(1)));
     b.live_output(b"\x1b[?2026l");
     assert_eq!(b.held(now + Duration::from_secs(2), true), None);
+}
+
+#[test]
+fn an_unsent_split_width_cannot_clip_output_at_the_live_pty_width() {
+    let hub = RexHub::test_offline(|_| {});
+    hub.rt.block_on(async {
+        let (control, mut requests) = hub.test_requests_at(Some(75)).await;
+        let key = files::install_test_pane(&hub, control);
+        let block = hub.state.lock().unwrap().blocks[&key].clone();
+        block.lock().unwrap().data_connected = true;
+        let timeout = Duration::from_secs(5);
+        let resize = |cols| InlineApc::Resize { cols, rows: 24, cell_width_px: 8, cell_height_px: 16, owner: None };
+        hub.resize_block(&key, 80, 24, 8, 16);
+        let (first, release) = tokio::time::timeout(timeout, requests.recv()).await.unwrap().unwrap();
+        assert_eq!(first["method"], "com.superlogical.terminal.resize");
+        assert_eq!(first["payload"]["args"]["columns"], 80);
+        {
+            let mut pane = block.lock().unwrap();
+            pane.inline(resize(80), None).unwrap();
+            pane.live_output(b"\x1b[?1049h\x1b[Heditor");
+            pane.paint_frame(Instant::now(), false);
+            assert_eq!(first_painted_line(&pane), "editor");
+        }
+
+        // The stream is already at 80 columns, but the control reply is
+        // delayed. A drag to 60 and back leaves the program at 80 throughout.
+        hub.resize_block(&key, 60, 24, 8, 16);
+        block.lock().unwrap().live_output(b"\x1b[?2026h\x1b[1;76Hright\x1b[?2026l");
+        hub.resize_block(&key, 80, 24, 8, 16);
+        {
+            let mut pane = block.lock().unwrap();
+            assert_eq!(pane.size.asking, Some((80, 24, 8, 16)));
+            assert_eq!(pane.size.wanted, pane.size.asking);
+            pane.paint_frame(Instant::now() + RESIZE_GRACE, false);
+            assert_eq!(first_painted_line(&pane).replace('\0', " "), format!("editor{}right", " ".repeat(69)));
+        }
+        // The next lasting width must still make it through the same queue.
+        hub.resize_block(&key, 68, 24, 8, 16);
+        release.send(json!({})).unwrap();
+        let (last, reply) = tokio::time::timeout(timeout, requests.recv()).await.unwrap().unwrap();
+        assert_eq!(last["payload"]["args"]["columns"], 68);
+        let mut pane = block.lock().unwrap();
+        pane.inline(resize(68), None).unwrap();
+        pane.live_output(b"\x1b[H\x1b[2Keditor\x1b[1;64Hright");
+        pane.paint_frame(Instant::now(), false);
+        assert_eq!(first_painted_line(&pane).replace('\0', " "), format!("editor{}right", " ".repeat(57)));
+        drop(pane);
+        reply.send(json!({})).unwrap();
+    });
+}
+
+#[test]
+fn an_accepted_queued_grid_repaints_once_even_if_the_shell_stays_quiet() {
+    let (tell, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    let hub = RexHub::test_offline(move |notice| {
+        if let HubNotice::BlockOutput(key) = notice {
+            let _ = tell.send(key);
+        }
+    });
+    hub.rt.block_on(async {
+        let (ctrl, mut requests) = hub.test_requests_at(Some(75)).await;
+        let key = files::install_test_pane(&hub, ctrl);
+        let block = hub.state.lock().unwrap().blocks[&key].clone();
+        block.lock().unwrap().data_connected = true;
+        let wait = Duration::from_secs(5);
+        let target = (66, 20, 8, 16);
+        hub.resize_block(&key, 80, 24, 8, 16);
+        let (_, first) = tokio::time::timeout(wait, requests.recv()).await.unwrap().unwrap();
+        assert!(!hub.resize_block(&key, 66, 20, 8, 16));
+        assert!(!block.lock().unwrap().needs_view_resize(target));
+        first.send(json!({})).unwrap();
+        let (last, accept) = tokio::time::timeout(wait, requests.recv()).await.unwrap().unwrap();
+        assert_eq!(last["payload"]["args"]["columns"], 66);
+        assert_eq!(last["payload"]["args"]["rows"], 20);
+        accept.send(json!({})).unwrap();
+        assert_eq!(tokio::time::timeout(wait, notices.recv()).await.unwrap().unwrap(), key);
+        assert!(block.lock().unwrap().needs_view_resize(target));
+        assert!(hub.resize_block(&key, 66, 20, 8, 16));
+        let pane = block.lock().unwrap();
+        assert!(!pane.needs_view_resize(target));
+        assert!(!pane.size.asker);
+        assert_eq!(pane.terminal.size(), (66, 20));
+        assert!(notices.try_recv().is_err() && requests.try_recv().is_err());
+    });
+}
+
+#[test]
+fn another_clients_claim_retires_an_unsent_width_without_reflow() {
+    let mut b = resizing_shell();
+    let now = Instant::now();
+    let initial = (80, 24, 8, 16);
+    let small = (60, 24, 8, 16);
+    b.resize_for_view(initial, true, now);
+    b.size.asker = true;
+    assert_eq!(b.size.next(), Some(initial));
+    b.live_output(b"\x1b[?1049h\x1b[1;76Hright");
+    assert!(!b.resize_for_view(small, true, now));
+    assert!(!b.needs_view_resize(small));
+    b.owner_said(5, Some("other"), Some("me"));
+    assert_eq!(b.size_answered(initial, SizeAnswer::Given), SizeStep::Done);
+    assert!(!b.needs_view_resize(small));
+    b.paint_frame(now + RESIZE_GRACE, true);
+    assert_eq!(b.terminal.size(), (80, 24));
+    assert!(first_painted_line(&b).ends_with("right"));
+    b.owner_said(6, Some("me"), Some("me"));
+    assert!(b.needs_view_resize(small));
+    assert!(b.resize_for_view(small, true, now + RESIZE_GRACE));
+    assert_eq!(b.size.next(), Some(small));
 }
 
 #[test]

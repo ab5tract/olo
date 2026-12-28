@@ -14,9 +14,112 @@ fn marks_keep_their_shaped_offsets_when_a_cell_is_centered() {
 
 #[test]
 fn ideographic_spaces_go_through_the_selected_fonts() {
-    assert!(!wants_color_emoji("\u{3000}", true));
-    assert!(!wants_color_emoji("\u{2003}", false));
-    assert!(wants_color_emoji("😃", true));
+    assert!(!wants_color_emoji("\u{3000}"));
+    assert!(!wants_color_emoji("\u{2003}"));
+    assert!(wants_color_emoji("😃"));
+}
+
+#[test]
+fn wide_letters_use_the_selected_fallback_and_keycaps_stay_together() {
+    for text in ["界", "한", "ア", "Ａ", "か\u{3099}"] {
+        assert!(!wants_color_emoji(text), "sent {text:?} past the selected fonts");
+    }
+    for text in ["👩🏽‍💻", "🇯🇵", "1\u{20e3}", "1\u{fe0f}\u{20e3}", "✌🏽", "✌\u{fe0f}"] {
+        assert!(wants_color_emoji(text), "split {text:?} from its emoji sequence");
+    }
+    assert!(!wants_color_emoji("✌"));
+    assert!(!wants_color_emoji("1"));
+}
+
+fn edge_metrics(scale: f32) -> Metrics {
+    Metrics {
+        font_family: None,
+        size: 12.,
+        line_height: 1.,
+        char_spacing: 0.,
+        padding: (16., 6.),
+        below_header: true,
+        minimum_contrast: settings::MINIMUM_CONTRAST,
+        bold_is_bright: false,
+        style: PaneStyle::default(),
+        cell: (10. / scale, 22. / scale),
+        advance: 10. / scale,
+        baseline: 17. / scale,
+        row: 22. / scale,
+        scale,
+    }
+}
+
+#[test]
+fn a_shifted_split_gives_the_tui_every_complete_cell_and_no_more() {
+    for scale in [1.5, 1., 1.25, 1.75, 2.] {
+        let mut m = edge_metrics(scale);
+        for header in [true, false] {
+            m.below_header = header;
+            let inset = if header { m.padding.1 } else { 2. * m.padding.1 };
+            for left in [722., 0., 366., 997.] {
+                let width = |delta: f32| (left + 32. * scale + 800. + delta) / scale - left / scale;
+                let height = |delta: f32| ((inset * scale).ceil() + 902. + delta) / scale;
+                let grid = |dx, dy| m.grid_size(width(dx), height(dy), m.padding);
+                assert_eq!(grid(0., 0.), (80, 41), "{scale}×, left {left}, header {header}");
+                assert_eq!(grid(-1., -1.), (79, 40));
+                assert_eq!(grid(1., 1.), (80, 41));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_mouse_and_selection_agree_on_each_side_of_every_cell_edge() {
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        let m = edge_metrics(scale);
+        let rect = Bounds::new(point(px(722. / scale), px(103. / scale)), size(px(848. / scale), px(911. / scale)));
+        for i in 1_u16..40 {
+            let offset = (10. * f32::from(i), 22. * f32::from(i));
+            let x = (722. + 16. * scale + offset.0) / scale;
+            let y = (103. + offset.1) / scale;
+            for (p, expected, cell) in [(point(px(x), px(y)), offset, i), (point(px(x.next_down()), px(y.next_down())), (offset.0 - 1., offset.1 - 1.), i - 1)] {
+                assert_eq!(m.pointer_pixels(rect, m.padding, p, -m.padding.1), expected, "{scale}×, {i}");
+                assert_eq!(m.cell_at(rect, m.padding, p, -m.padding.1), (cell, cell));
+            }
+        }
+    }
+}
+
+#[test]
+fn selecting_from_the_first_pixel_after_a_border_excludes_the_border() {
+    let m = edge_metrics(1.5);
+    let rect = Bounds::new(point(px(722. / m.scale), px(0.)), size(px(848. / m.scale), px(911. / m.scale)));
+    let at = |x: f32| m.cell_at(rect, m.padding, point(px(x), px(22. / m.scale)), -m.padding.1);
+    // The first text cell starts at device pixel 722 + 24 + 10.
+    let (col, row) = at(504.);
+    assert_eq!(at(504_f32.next_down()), (0, 1));
+    assert_eq!((col, row), (1, 1));
+    let mut term = GhosttyTerminal::new(80, 41).unwrap();
+    term.vt_write(format!("\x1b[?1049h\x1b[?2026h╭{}╮\r\n│Agent{}│\x1b[?2026l", "─".repeat(78), " ".repeat(73)).as_bytes());
+    let mut state = olo_rex_vt::RenderState::new().unwrap();
+    let mut frame = crate::frame::Frame::new();
+    frame.capture(&mut state, &term).unwrap();
+    assert_eq!(frame.rows[&frame.order[0]].row.cells[79].codepoint, u32::from('╮'));
+    assert_eq!(frame.rows[&frame.order[1]].row.cells[79].codepoint, u32::from('│'));
+    term.set_viewport_selection((col, u32::from(row)), (5, 1), false).unwrap();
+    assert_eq!(term.selection_text().unwrap().as_deref(), Some("Agent"));
+}
+
+#[test]
+fn kitty_animation_waits_for_the_remaining_interval_and_paints_the_last_change() {
+    let view = PaneVisualState::default();
+    let start = 1_803_912_000_000;
+    assert_eq!(view.kitty_delay(1, start, Some(start + 80)), Some(80));
+    assert_eq!(view.kitty_delay(1, start + 79, Some(start + 80)), Some(1));
+    // The captured frame predates the tick. Request one fresh capture.
+    assert_eq!(view.kitty_delay(1, start + 81, Some(start + 161)), Some(0));
+    assert_eq!(view.kitty_delay(1, start + 82, Some(start + 161)), Some(79));
+    assert_eq!(view.kitty_delay(1, start + 161, None), Some(0));
+    assert_eq!(view.kitty_delay(1, start + 162, None), None);
+    assert_eq!(view.kitty_delay(1, start + 200, Some(start + 240)), Some(40));
+    assert_eq!(view.kitty_delay(2, start + 250, None), None);
+    assert_eq!(view.kitty_delay(2, start + 300, Some(start + 290)), Some(0));
 }
 
 #[test]
@@ -174,4 +277,32 @@ fn the_selected_face_can_disable_emphasis_and_ligatures() {
     assert_eq!(font.style, FontStyle::Normal);
     assert_eq!(font.face_style.as_ref().map(AsRef::<str>::as_ref), Some("Medium"));
     assert_eq!(font.features.is_calt_enabled(), Some(false));
+}
+
+#[test]
+fn kitty_one_pixel_placements_align_the_sprite_and_its_clip() {
+    let mut terminal = GhosttyTerminal::new(40, 8).unwrap();
+    terminal.resize(40, 8, 8, 16).unwrap();
+    terminal.vt_write(b"\x1b_Ga=T,f=24,s=1,v=1,i=7;ESIz\x1b\\");
+    let mut state = olo_rex_vt::RenderState::new().unwrap();
+    state.update(&terminal).unwrap();
+    let [mut p] = state.extract_image_placements().unwrap()[..] else { panic!("expected one Kitty placement") };
+    assert_eq!((p.pixel_width, p.pixel_height), (1, 1));
+    for scale in [1_f32, 1.25, 1.5, 1.75, 2.] {
+        for origin in [7., 8., 9., 77.] {
+            // The first sample in a cell is the first pixel center on or beyond its edge.
+            let edge = (origin * scale - 0.5).ceil();
+            for column in [0, 31] {
+                p.viewport_col = column;
+                p.viewport_row = 1;
+                let clip = image_rect(&p, (origin, origin), (8. / scale, 16. / scale), scale);
+                let sprite = image_texture_bounds(&p, clip, 1., 1.).unwrap();
+                assert_eq!(sprite, clip);
+                for (start, end, at) in [(clip.left(), clip.right(), edge + column as f32 * 8.), (clip.top(), clip.bottom(), edge + 16.)] {
+                    assert!((f32::from(start) * scale - at).abs() < 0.001, "scale {scale}, origin {origin}, {clip:?}");
+                    assert!((f32::from(end) * scale - (at + 1.)).abs() < 0.001);
+                }
+            }
+        }
+    }
 }

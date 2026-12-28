@@ -878,6 +878,24 @@ impl GhosttyTerminal {
         }
     }
 
+    /// The active screen's Kitty storage changes when deferred pixels arrive,
+    /// even if the image ID, pixel generation and placement stay the same.
+    pub fn kitty_storage_generation(&self) -> Option<u64> {
+        let _access = self.lock();
+        let mut storage: ffi::GhosttyKittyGraphics = ptr::null_mut();
+        let mut generation = 0u64;
+        // SAFETY: The terminal lock covers the borrowed handle. The generation
+        // query writes a uint64_t as specified in kitty_graphics.h.
+        unsafe {
+            check(ffi::ghostty_terminal_get(self.raw(), ffi::GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, ptr::from_mut(&mut storage).cast::<c_void>())).ok()?;
+            if storage.is_null() {
+                return None;
+            }
+            check(ffi::ghostty_kitty_graphics_get(storage, ffi::GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, ptr::from_mut(&mut generation).cast::<c_void>())).ok()?;
+        }
+        Some(generation)
+    }
+
     /// Fetch decoded RGBA8 pixels for a Kitty graphics image by `image_id`.
     pub fn kitty_image_rgba(&self, image_id: u32) -> Option<DecodedKittyImage> {
         let _access = self.lock();

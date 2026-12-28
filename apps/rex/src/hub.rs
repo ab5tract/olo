@@ -284,6 +284,9 @@ pub struct BlockRuntime {
     pub terminal: GhosttyTerminal,
     pub render_state: RenderState,
     pub frame: crate::frame::Frame,
+    // The active screen can change between capture and the worker's lookup.
+    // Only retry a miss after Ghostty reports different image storage.
+    missed_images: HashMap<(u32, u64), Option<u64>>,
     pub current_theme: TerminalTheme,
     pub search: TerminalSearch,
     find_query: Option<String>,
@@ -612,7 +615,9 @@ impl SizeAsked {
         let current = self.wanted == Some(asked);
         match answer {
             SizeAnswer::Given => {
-                if !said {
+                // A report of this grid without pixels leaves the cell
+                // dimensions to the successful resize reply.
+                if !said || self.host == Some((asked.0, asked.1, 0, 0)) {
                     self.host = Some(asked);
                 }
                 if current {
@@ -638,6 +643,13 @@ impl SizeAsked {
 
     /// The host's own word of its size (its stream's resize).
     fn host_said(&mut self, size: TermSize) {
+        // A grid-only echo cannot replace a more precise report or
+        // contradict a change to the cell pixels on the same grid.
+        if let (cols, rows, 0, 0) = size
+            && self.host.is_some_and(|(c, r, _, _)| (c, r) == (cols, rows))
+        {
+            return;
+        }
         self.host = Some(size);
         if self.asking.is_some() {
             self.said_meanwhile = true;
@@ -705,6 +717,7 @@ impl BlockRuntime {
             terminal,
             render_state,
             frame: crate::frame::Frame::new(),
+            missed_images: HashMap::new(),
             current_theme: theme.clone(),
             search,
             find_query: None,
@@ -800,6 +813,7 @@ impl BlockRuntime {
         self.size.new_screen();
         self.render_state = RenderState::new()?;
         self.frame = crate::frame::Frame::new();
+        self.missed_images.clear();
         self.search = search;
         self.terminal = terminal;
         Ok(())
@@ -819,12 +833,17 @@ impl BlockRuntime {
                 // view, a claim's answer): the stream's comes in its own
                 // time, unnumbered, and a resize sent before a newer owner
                 // change undid it: Astra R2 #11.)
-                self.resize(cols, rows, cell_width_px, cell_height_px)?;
+                // Older peers omit the pixel size. Keep the last known
+                // cell for drawing. Ghostty hides images at zero pixels.
+                let (cw, ch) = match (cell_width_px, cell_height_px, self.geometry) {
+                    (0, 0, Some((_, _, cw, ch))) => (cw, ch),
+                    _ => (cell_width_px, cell_height_px),
+                };
+                self.resize(cols, rows, cw, ch)?;
                 if let Some(wait) = &mut self.resize_wait {
                     // Older streams omit both cell dimensions.
                     let wanted = wait.size;
-                    let ordered = (cols, rows) == (wanted.0, wanted.1)
-                        && ((cell_width_px, cell_height_px) == (0, 0) || (cell_width_px, cell_height_px) == (wanted.2, wanted.3));
+                    let ordered = (cols, rows) == (wanted.0, wanted.1) && ((cell_width_px, cell_height_px) == (0, 0) || (cell_width_px, cell_height_px) == (wanted.2, wanted.3));
                     wait.prefix = ordered.then_some(wait.prefix.unwrap_or(0));
                 }
                 if self.owner_seq == 0 {
@@ -972,10 +991,22 @@ impl BlockRuntime {
         } else {
             self.frame.capture(&mut self.render_state, &self.terminal)
         };
-        if result.is_ok() {
-            self.staged = StagedFrame::None;
+        let Ok(mut missing) = result else { return (wait, Vec::new()) };
+        self.staged = StagedFrame::None;
+        if !self.missed_images.is_empty() {
+            let storage = self.terminal.kitty_storage_generation();
+            self.missed_images.retain(|key, last| {
+                if !matches!(self.frame.textures.get(key), Some(None)) {
+                    return false;
+                }
+                if *last == storage {
+                    return true;
+                }
+                missing.push(*key);
+                false
+            });
         }
-        (wait, result.unwrap_or_default())
+        (wait, missing)
     }
 
     // File browsers and viewers report the grid their provider draws.
@@ -984,13 +1015,27 @@ impl BlockRuntime {
         self.shell_provider() && !self.other_size_owner
     }
 
+    // While one request is in flight the host sees only the final size
+    // queued behind it. Shrinking the live grid to an unsent width can
+    // discard columns or wrap output that the program still writes there.
+    fn queued_size(&self, size: TermSize) -> bool {
+        self.data_connected && self.size.asker && self.size.asking != Some(size)
+    }
+
+    pub(crate) fn needs_view_resize(&self, size: TermSize) -> bool {
+        self.can_resize_for_view() && (self.size.needs_ask(size) || (self.geometry != Some(size) && !self.queued_size(size)))
+    }
+
     fn resize_for_view(&mut self, size: TermSize, smooth: bool, now: Instant) -> bool {
+        self.size.want(size);
+        if self.queued_size(size) {
+            return false;
+        }
         let (cols, rows, cw, ch) = size;
         let grid = (cols, rows);
         // Changing only the cell pixels can supersede a pending grid.
         let wait = smooth && self.data_connected && !self.ended && self.frame.header.is_some() && (self.resize_wait.is_some() || self.terminal.size() != grid);
         let changed = self.resize(cols, rows, cw, ch).unwrap_or(false);
-        self.size.want(size);
         if changed && wait {
             // A continuous drag must still let a quiet shell repaint.
             let since = self.resize_wait.as_ref().map_or(now, |wait| wait.since);
@@ -3131,10 +3176,17 @@ pub(crate) enum CloseChildTab {
     Unconfirmed(String),
 }
 
+struct DividerDrag {
+    control: ControlClient,
+    pending: Option<f64>,
+}
+
 /// Shared state protected by `olo_sync::Mutex` (never held across `.await`!).
 pub struct HubState {
     pub hosts: HashMap<String, HostRuntime>,
     pub host_order: Vec<String>,
+    /// Keep the last pointer position while a divider's read and resize are in flight.
+    divider_drags: HashMap<(String, String, String), DividerDrag>,
     pub blocks: HashMap<BlockKey, Arc<Mutex<BlockRuntime>>>,
     pub forwards: Vec<ActiveForward>,
     /// Hosts' port forwards kept across Rex restarts and host reconnects
@@ -3610,6 +3662,7 @@ impl HubState {
         Self {
             hosts: HashMap::new(),
             host_order: Vec::new(),
+            divider_drags: HashMap::new(),
             blocks: HashMap::new(),
             forwards: Vec::new(),
             kept_forwards: Vec::new(),
@@ -5358,6 +5411,7 @@ impl RexHub {
         let state = Arc::new(Mutex::new(HubState {
             hosts,
             host_order,
+            divider_drags: HashMap::new(),
             blocks: HashMap::new(),
             forwards: Vec::new(),
             kept_forwards: Vec::new(),
@@ -7665,8 +7719,9 @@ impl RexHub {
     }
 
     pub fn set_split_ratio(&self, host_key: &str, session_id: &str, split_id: &str, ratio: f64) {
+        let key = (host_key.to_owned(), session_id.to_owned(), split_id.to_owned());
         let ctrl = {
-            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let Some(host) = state.hosts.get(host_key).filter(|h| h.endpoint.is_some()) else { return };
             if let Some((session, split, pending)) = &host.closing_divider
                 && session == session_id
@@ -7676,12 +7731,38 @@ impl RexHub {
                 return;
             }
             let Some(ctrl) = host.control.clone() else { return };
+            if let Some(drag) = state.divider_drags.get_mut(&key)
+                && drag.control.same_connection(&ctrl)
+            {
+                drag.pending = Some(ratio);
+                return;
+            }
+            state.divider_drags.insert(key.clone(), DividerDrag { control: ctrl.clone(), pending: None });
             ctrl
         };
-        let sid = session_id.to_owned();
-        let spid = split_id.to_owned();
+        // Each resize first asks for a view. A slow view must never send
+        // an earlier pointer position after the final one.
+        let state = self.state.clone();
         self.rt.spawn(async move {
-            let _ = ctrl.session_resize_pane(&sid, &spid, ratio).await;
+            let mut sent = ratio;
+            loop {
+                let reply = ctrl.session_resize_pane(&key.1, &key.2, sent).await;
+                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(drag) = state.divider_drags.get_mut(&key) else { return };
+                if !drag.control.same_connection(&ctrl) {
+                    return;
+                }
+                if let Some(next) = drag.pending.take()
+                    && (next != sent || reply.is_err())
+                    && !ctrl.is_closed()
+                    && state.hosts.get(&key.0).and_then(|h| h.control.as_ref()).is_some_and(|c| c.same_connection(&ctrl))
+                {
+                    sent = next;
+                } else {
+                    state.divider_drags.remove(&key);
+                    return;
+                }
+            }
         });
     }
 
@@ -8112,17 +8193,21 @@ impl RexHub {
         let notify = self.notify.clone();
         self.rt.spawn_blocking(move || {
             for key in keys {
-                let decoded = {
-                    let g = block.lock().unwrap_or_else(|e| e.into_inner());
+                let d = {
+                    let mut g = block.lock().unwrap_or_else(|e| e.into_inner());
                     if g.frame.owner != owner {
                         return;
                     }
-                    if !g.frame.textures.contains_key(&key) {
+                    if !matches!(g.frame.textures.get(&key), Some(None)) {
                         continue;
                     }
-                    g.terminal.kitty_image_rgba(key.0)
+                    let Some(decoded) = g.terminal.kitty_image_rgba(key.0).filter(|d| d.generation == key.1) else {
+                        let storage = g.terminal.kitty_storage_generation();
+                        g.missed_images.insert(key, storage);
+                        continue;
+                    };
+                    decoded
                 };
-                let Some(d) = decoded.filter(|d| d.generation == key.1) else { continue };
                 let image = crate::terminal_pane::rgba_to_render_image(&d.rgba, d.width, d.height);
                 let mut g = block.lock().unwrap_or_else(|e| e.into_inner());
                 if g.frame.owner != owner {
@@ -13980,7 +14065,18 @@ usage: olo sync PATH [--from-host | --to-host | --two-way] [--mirror] [--shallow
                 if let Err(e) = &given {
                     tracing::debug!("Rex: {}'s host didn't take its size {cols}×{rows}: {e}", key.block_id);
                 }
-                let step = br.lock().unwrap_or_else(|e| e.into_inner()).size_answered(asked, answer);
+                let (step, repaint) = {
+                    let mut g = br.lock().unwrap_or_else(|e| e.into_inner());
+                    let step = g.size_answered(asked, answer);
+                    // The final queued size may be accepted without any
+                    // output. Give a visible pane one chance to fit it.
+                    let repaint =
+                        step == SizeStep::Done && answer == SizeAnswer::Given && g.can_resize_for_view() && g.size.host == Some(asked) && g.size.wanted == Some(asked) && g.geometry != Some(asked);
+                    (step, repaint)
+                };
+                if repaint {
+                    (inner.notify)(HubNotice::BlockOutput(key.clone()));
+                }
                 let wait = match step {
                     SizeStep::Done => return,
                     SizeStep::Ask(next) => {

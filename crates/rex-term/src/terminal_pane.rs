@@ -106,18 +106,31 @@ impl Metrics {
     }
 
     pub fn grid_size(&self, w: f32, h: f32, pad: (f32, f32)) -> (u16, u16) {
-        let cols = (((w - 2.0 * pad.0) / self.cell.0).floor() as i32).clamp(2, 500) as u16;
-        let inset = if self.below_header { pad.1 } else { 2.0 * pad.1 };
-        let rows = (((h - inset) / self.cell.1).floor() as i32).clamp(1, 300) as u16;
-        (cols, rows)
+        // The layout snaps both edges to device pixels. Subtracting them
+        // in points can leave the last whole column a fraction short.
+        let (cw, ch) = self.device_cell();
+        let count = |extent: f32, inset: f32, pitch: u32| (((extent * self.scale).round() - inset * self.scale) / pitch as f32) as u16;
+        let vertical = if self.below_header { pad.1 } else { 2. * pad.1 };
+        (count(w, 2. * pad.0, cw).clamp(2, 500), count(h, vertical, ch).clamp(1, 300))
+    }
+
+    /// Device pixel under the pointer relative to the first visible cell.
+    /// Mouse reporting and selection must agree on both sides of a border.
+    pub fn pointer_pixels(&self, rect: Bounds<Pixels>, pad: (f32, f32), pos: Point<Pixels>, shift: f32) -> (f32, f32) {
+        let axis = |at: f32, origin: f32| {
+            // As in the kit’s hit test, compare the pointer to the edge in
+            // points. Multiplying 31 / 1.75 by 1.75 falls just short of 31.
+            let edge = (at * self.scale).round();
+            let pixel = if at < edge / self.scale { edge - 1. } else { edge };
+            pixel - first_pixel(origin, self.scale)
+        };
+        (axis(pos.x.into(), f32::from(rect.left()) + pad.0), axis(pos.y.into(), f32::from(rect.top()) + pad.1 + shift))
     }
 
     pub fn cell_at(&self, rect: Bounds<Pixels>, pad: (f32, f32), pos: Point<Pixels>, shift: f32) -> (u16, u16) {
-        let ox = f32::from(rect.left()) + pad.0;
-        let oy = f32::from(rect.top()) + pad.1 + shift;
-        let col = ((f32::from(pos.x) - ox) / self.cell.0).floor().max(0.0) as u16;
-        let row = ((f32::from(pos.y) - oy) / self.cell.1).floor().max(0.0) as u16;
-        (col, row)
+        let (x, y) = self.pointer_pixels(rect, pad, pos, shift);
+        let (cw, ch) = self.device_cell();
+        ((x / cw as f32) as u16, (y / ch as f32) as u16)
     }
 }
 
@@ -223,6 +236,7 @@ pub struct PaneVisualState {
     selection_drag: StdCell<Option<drag::SelectionDrag>>,
     smooth: RefCell<SmoothScroll>,
     find_open: StdCell<bool>,
+    kitty_deadline: StdCell<Option<(u64, u64)>>,
     blink: StdCell<Option<(std::time::Duration, (u16, u16), u32)>>,
     pub cursor_look: StdCell<CursorLook>,
     glide: effects::Glide,
@@ -252,6 +266,16 @@ pub struct PaneVisualState {
 impl PaneVisualState {
     pub fn with_focus_trail(trail: std::rc::Rc<FocusTrail>) -> Self {
         Self { focus_trail: Some(trail), ..Default::default() }
+    }
+
+    fn kitty_delay(&self, owner: u64, now: u64, next: Option<u64>) -> Option<u64> {
+        // Ghostty advances after capture. If a frame was due, draw the new
+        // pixels once, even when playback ended on that frame.
+        let old = self.kitty_deadline.replace(next.map(|at| (owner, at)));
+        if old.is_some_and(|(id, at)| owner == id && at <= now) {
+            return Some(0);
+        }
+        next.map(|at| at.saturating_sub(now))
     }
 
     fn blink_at(&self, now: std::time::Duration, blink: Option<((u16, u16), u32)>) -> Option<(bool, f64)> {
@@ -371,8 +395,12 @@ struct CellBackground {
 
 // Flat quads include a pixel whose center lies exactly on the leading
 // edge. Give rounded fills the same coverage along their straight edges.
+fn first_pixel(origin: f32, scale: f32) -> f32 {
+    (origin * scale - 0.5).ceil()
+}
+
 fn cell_start(origin: f32, scale: f32) -> f32 {
-    (origin * scale - 0.5).ceil() / scale
+    first_pixel(origin, scale) / scale
 }
 
 fn background_span(col: usize, cells: usize, cols: usize, cw: f32) -> (f32, f32) {
@@ -434,6 +462,7 @@ struct Run {
     starts: Vec<(usize, usize)>,
     next: usize,
     fallback: Option<usize>,
+    wide: bool,
 }
 
 /// All inputs required to paint one Rex terminal pane.
@@ -712,10 +741,14 @@ fn paint_terminal(g: &mut Painter, rect: Bounds<Pixels>, args: PanePaintArgs<'_>
 
         // Schedule Kitty animation tick only when placements are present.
         if !frame.placements.is_empty() {
-            let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-            if let Some(delay_ms) = term.kitty_animation_tick(now_ms) {
+            // A pane can appear in multiple windows. Give its VT one monotonic clock.
+            static CLOCK: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            let now_ms = CLOCK.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
+            if let Some(delay_ms) = visual.kitty_delay(frame.owner, now_ms, term.kitty_animation_tick(now_ms)) {
                 g.paint_again_within(delay_ms as f64 / 1000.0);
             }
+        } else {
+            visual.kitty_deadline.set(None);
         }
 
         // 4. Search match highlights.
@@ -1083,7 +1116,7 @@ fn build_cached_row(
         let mut utf8 = [0u8; 4];
         let cluster: &str = if cell.grapheme.is_empty() { primary_char.encode_utf8(&mut utf8) } else { &cell.grapheme };
 
-        if wants_color_emoji(cluster, wide) {
+        if wants_color_emoji(cluster) {
             emoji_clusters.push((col, cluster.to_owned(), st, span));
             continue;
         }
@@ -1098,17 +1131,19 @@ fn build_cached_row(
                 m.style.fallbacks.iter().position(|name| has(pane_font(&m.style, Some(name), st.bold, st.italic)))
             }
         };
+        // A wide fallback can add a second font run. Keep it separate
+        // so a preceding ligature still spans all its terminal cells.
         match runs.last_mut() {
-            Some(r) if r.style == st && r.next == col && r.fallback == fallback => {
+            Some(r) if r.style == st && r.next == col && r.fallback == fallback && r.wide == wide => {
                 r.starts.push((r.text.len(), col));
                 r.text.push_str(cluster);
                 r.next = col + span;
             }
-            _ => runs.push(Run { text: cluster.to_owned(), style: st, starts: vec![(0, col)], next: col + span, fallback }),
+            _ => runs.push(Run { text: cluster.to_owned(), style: st, starts: vec![(0, col)], next: col + span, fallback, wide }),
         }
     }
 
-    for Run { text, style: st, starts, next, fallback } in &runs {
+    for Run { text, style: st, starts, next, fallback, .. } in &runs {
         let family = fallback.map(|i| m.style.fallbacks[i].as_str()).or(m.font_family.as_deref());
         let font = pane_font(&m.style, family, st.bold, st.italic);
         let run = TextRun { len: text.len(), font, color: st.fg, background_color: None, underline: None, strikethrough: None, size: None };
@@ -1178,8 +1213,10 @@ fn ascii_glyph_one(g: &Painter, table: &mut AsciiGlyphTable, metrics: &Metrics, 
 }
 
 fn image_rect(p: &ImagePlacement, origin: (f32, f32), cell: (f32, f32), scale: f32) -> Bounds<Pixels> {
-    let x = origin.0 + p.viewport_col as f32 * cell.0 + p.cell_offset_x as f32 / scale;
-    let y = origin.1 + p.viewport_row as f32 * cell.1 + p.cell_offset_y as f32 / scale;
+    // The kit floors a sprite's origin. A fractional mask beyond its first
+    // pixel center would hide that pixel, or the entire image at 1 × 1.
+    let x = cell_start(origin.0, scale) + p.viewport_col as f32 * cell.0 + p.cell_offset_x as f32 / scale;
+    let y = cell_start(origin.1, scale) + p.viewport_row as f32 * cell.1 + p.cell_offset_y as f32 / scale;
     Bounds::new(point(px(x), px(y)), size(px(p.pixel_width as f32 / scale), px(p.pixel_height as f32 / scale)))
 }
 
@@ -1227,10 +1264,11 @@ pub fn rgba_to_render_image(rgba: &[u8], width: u32, height: u32) -> Option<Arc<
     Some(Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)])))
 }
 
-fn wants_color_emoji(cluster: &str, wide: bool) -> bool {
-    let Some(first) = cluster.chars().next() else { return false };
-    // Wide spaces can carry a glyph in the chosen font or its fallback.
-    (wide && !first.is_ascii() && !first.is_whitespace()) || cluster.contains('\u{FE0F}') || ('\u{1F1E6}'..='\u{1F1FF}').contains(&first)
+fn wants_color_emoji(cluster: &str) -> bool {
+    // A wide letter still needs the user's fallback fonts. Use the
+    // same emoji boundary as the text system, including keycaps.
+    let mut chars = cluster.chars();
+    cluster.len() > 1 && chars.next().is_some_and(|first| olo_emoji::starts_emoji(first, chars.next()))
 }
 
 /// The underline of the cell `x` along its row and `w` wide, in one of the five styles.
@@ -1524,8 +1562,14 @@ fn draw_box(out: &mut Vec<Shape>, (rx, ry, rw, rh): (f32, f32, f32, f32), c: cha
                 0x2569 => (true, true, true, false),
                 _ => (true, true, true, true),
             };
-            let gap = snap(light * 1.5).max(light * 1.5);
-            let c_ = (snap(cx - n / 2.0), snap(cy - n / 2.0));
+            // Reserve a pixel between the two strokes. At the smallest
+            // text size a four-pixel cell has only one pixel to spare.
+            let (width, height) = ((rw * scale).round(), (rh * scale).round());
+            let room = width.min(height);
+            let stroke = (light * scale).round().min((room / 3.).floor()).max(1.);
+            let gap = (stroke * 1.5).round().min(((room - stroke) / 2.).floor()) / scale;
+            let n = stroke / scale;
+            let c_ = (rx + ((width - stroke) / 2.).round() / scale, ry + ((height - stroke) / 2.).round() / scale);
             for side in [-1.0f32, 1.0] {
                 let y = c_.1 + side * gap;
                 let inner = if if side < 0.0 { au } else { ad } { gap } else { -gap };
@@ -1550,7 +1594,14 @@ fn draw_box(out: &mut Vec<Shape>, (rx, ry, rw, rh): (f32, f32, f32, f32), c: cha
             let e = (code - 0x2580) as f32;
             fill(rx, snap(y1 - rh * e / 8.0), x1, y1);
         }
-        0x2589..=0x258f => {
+        0x2589 | 0x2595 => {
+            // These complementary blocks share an edge. Rounding 3.5
+            // up to 4 would erase the last column of a four-pixel cell.
+            let width = (rw * scale).round();
+            let split = rx + (width * 7. / 8.).round().min(width - 1.) / scale;
+            if code == 0x2589 { fill(rx, ry, split, y1) } else { fill(split, ry, x1, y1) }
+        }
+        0x258a..=0x258f => {
             let e = (0x2590 - code) as f32;
             fill(rx, ry, snap(rx + rw * e / 8.0), y1);
         }
@@ -1560,7 +1611,6 @@ fn draw_box(out: &mut Vec<Shape>, (rx, ry, rw, rh): (f32, f32, f32, f32), c: cha
             out.push(Shape::Rect(rx, ry, rw, rh, color.opacity(a)));
         }
         0x2594 => fill(rx, ry, x1, snap(ry + rh / 8.0)),
-        0x2595 => fill(snap(x1 - rw / 8.0), ry, x1, y1),
         0x2596..=0x259f => {
             let q = [0b0010, 0b0001, 0b1000, 0b1011, 0b1001, 0b1110, 0b1101, 0b0100, 0b0110, 0b0111][(code - 0x2596) as usize];
             let (mx, my) = (snap(cx), snap(cy));
@@ -1683,6 +1733,44 @@ mod box_tests {
                 })
                 .collect()
         })
+    }
+
+    #[test]
+    fn the_right_eighth_remains_visible_at_the_minimum_cell_width() {
+        for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            for width in [4., 7., 12., 20.] {
+                let dw = (width * scale).ceil();
+                let cell = (dw / scale, (10. * scale).ceil() / scale);
+                let left = drawn('▉', cell, scale).unwrap()[0];
+                let right = drawn('▕', cell, scale).unwrap()[0];
+                assert_eq!(left[2], right[0], "the two blocks must meet at {width} pt, {scale}×");
+                assert_eq!(right[2], dw);
+                assert!(right[2] - right[0] >= 1., "missing right edge at {width} pt, {scale}×");
+            }
+        }
+    }
+
+    #[test]
+    fn double_rules_and_corners_stay_inside_narrow_and_short_cells() {
+        for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+            for (w, h) in [(4., 10.), (7., 16.), (29., 8.)] {
+                let (dw, dh) = ((w * scale).ceil(), (h * scale).ceil());
+                let cell = (dw / scale, dh / scale);
+                for c in "║═╔╗╚╝╠╣╦╩╬".chars() {
+                    let rects = drawn(c, cell, scale).unwrap();
+                    for [x, y, end, bottom] in &rects {
+                        assert!(*x >= 0. && *y >= 0. && *end <= dw && *bottom <= dh, "{c} crossed a {dw} × {dh} cell at {scale}×: {rects:?}");
+                    }
+                    if matches!(c, '║' | '═') {
+                        let axis = usize::from(c == '═');
+                        let mut strokes: Vec<_> = rects.iter().map(|r| (r[axis], r[axis + 2])).collect();
+                        strokes.dedup();
+                        assert_eq!(strokes.len(), 2);
+                        assert!(strokes[1].0 - strokes[0].1 >= 1., "the two strokes of {c} merged at {scale}×");
+                    }
+                }
+            }
+        }
     }
 
     /// Every character of U+2500 to U+257F is drawn as itself or left to the font: none

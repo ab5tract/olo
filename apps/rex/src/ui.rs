@@ -9190,11 +9190,9 @@ fn render_single_pane(
         if !hosted || !block.terminal.dec_mode(1016) {
             return ReportPoint::centered(cell);
         }
-        let rect = vis.bounds.get();
-        let x = f32::from(pos.x - rect.left()) - pad.0;
-        let y = f32::from(pos.y - rect.top()) - pad.1 - vis.shift.get();
+        let at = m.pointer_pixels(vis.bounds.get(), pad, pos, vis.shift.get());
         let pixels = block.geometry.map(|(_, _, cw, ch)| (cw, ch));
-        ReportPoint::pixels((x * m.scale, y * m.scale), m.device_cell(), block.terminal.size(), pixels)
+        ReportPoint::pixels(at, m.device_cell(), block.terminal.size(), pixels)
     };
     let watch_background = follow && header_el.is_some();
     let repaint = pane_m2.clone();
@@ -9208,7 +9206,7 @@ fn render_single_pane(
             // known to be: the size is handed on all the same.)
             let g = br_paint.lock().unwrap_or_else(|e| e.into_inner());
             let want = (want_cols, want_rows, cw_px, ch_px);
-            g.can_resize_for_view() && (g.geometry != Some(want) || g.size.needs_ask(want))
+            g.needs_view_resize(want)
         };
         let resize = resize
             && (!hosted || input.active || {
