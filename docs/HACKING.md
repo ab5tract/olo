@@ -52904,9 +52904,10 @@ touching it:
   `oa-linux-{x86_64,aarch64}`). The standalone AppImage targets `x86_64`
   Wayland desktops with `glibc` 2.39 or newer (Ubuntu 24.04, Debian 13,
   Fedora 40): on `x86_64` GNU Linux only, `apps/armada/build.rs` passes
-  `-Wl,--wrap=NAME` and `apps/armada/src/glibc_compat.rs` routes the six
-  glibc 2.43 `libm` symbols (`acosf`, `acoshf`, `asinf`, `atan2f`,
-  `coshf`, `sinhf`) to `NAME@GLIBC_2.2.5`. `tools/glibc-floor-check`
+  `-Wl,--wrap=NAME` and `apps/armada/src/glibc_compat.rs` routes eight
+  `libm` functions to `NAME@GLIBC_2.2.5`. glibc 2.43 changed the defaults
+  for `acosf`, `acoshf`, `asinf`, `atan2f`, `coshf` and `sinhf`. glibc 2.44
+  changed them for `cosh` and `sinh`. `tools/glibc-floor-check`
   keeps the 2.39 floor in one place, runs inside
   `tools/package-armada-appimage.sh` before packing (exiting 3 with each
   offending symbol), and `tools/release.sh` stops the release on exit 3.
