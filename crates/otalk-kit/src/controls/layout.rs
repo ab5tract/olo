@@ -303,6 +303,22 @@ fn automatic_heading(row: &Node) -> bool {
         })
 }
 
+// A plain label that fits its automatic minimum belongs with the
+// stepper. Keep the unit after it at its natural width as well.
+fn stepper_label(row: &Node) -> bool {
+    let mut items = children(row);
+    let Some(label) = items.next() else { return false };
+    label.kind == "Text"
+        && items.next().is_some_and(|n| n.kind == "Stepper" && !components::explicit_width(n))
+        && !components::explicit_width(label)
+        && !bold(label)
+        && !numeric(label)
+        && label.string("role").is_empty()
+        && label.callbacks.is_empty()
+        && label.usize("lines") <= 1
+        && natural(label) <= m::BUTTON_MIN_WIDTH
+}
+
 // An unstyled line of push buttons in a panel uses the panel gap.
 // Leave grouped buttons, custom layouts and explicit zero gaps alone.
 fn button_gap(row: &Node, width: f32, gap: f32) -> Option<f32> {
@@ -1199,7 +1215,7 @@ impl Controls {
                 } else {
                     None
                 };
-                let mut remaining = true;
+                let mut remaining = !(toolbar && stepper_label(n));
                 let folded = selector.is_some();
                 let mut apart = false;
                 let separate = actions && n.string("position").is_empty() && !children(n).any(|c| c.kind == "Space");

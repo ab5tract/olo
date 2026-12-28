@@ -65,6 +65,62 @@ fn a_toolbar_respects_the_declared_heading_width_and_density() {
     }
 }
 
+#[test]
+fn toolbar_keeps_a_short_label_next_to_its_stepper_and_unit() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Pager {
+            state page = 32
+            view { Panel(density: .compact) {
+                Toolbar(density: .compact) {
+                    Text("Page")
+                    Stepper(page, from: 1, to: 32, name: "Sheet", change: n => page = n)
+                    Text("of 32")
+                    if window.narrow {
+                        CommandMenu("Index 255") { Button("Edit Color", press: () => {}) }
+                    } else {
+                        Button("Edit Color", press: () => {})
+                        Button("Swap", press: () => {})
+                    }
+                }
+                Toolbar(density: .compact) {
+                    Text("Rate", name: "Flexible", grow: 1)
+                    Stepper(page, from: 1, to: 32, name: "Speed", change: n => page = n)
+                    Text("fps")
+                }
+                Toolbar(density: .compact) {
+                    Text("Delay", name: "Fixed", width: 94)
+                    Stepper(page, from: 1, to: 32, name: "Time", change: n => page = n)
+                    Text("ms")
+                }
+                Toolbar(density: .compact) {
+                    Text("Jobs", name: "Title", style: .heading)
+                    Stepper(page, from: 1, to: 32, name: "Count", change: n => page = n)
+                    Text("items")
+                }
+            } }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for (width, height) in [(1080, 700), (346, 220), (330, 207)] {
+            let nodes = room(w, width, height, scale);
+            let action = if width < 440 { "Index 255" } else { "Edit Color" };
+            inspect(&nodes, &["Page", "Decrease Sheet", "Sheet", "Increase Sheet", "of 32", action], width, height);
+            for (a, b) in [("Page", "Decrease Sheet"), ("Increase Sheet", "of 32"), ("of 32", action)] {
+                let (left, next) = (named(&nodes, a), named(&nodes, b));
+                near(next.x - left.x - left.width.ceil(), m::TIGHT, &format!("{a} to {b} at {width}, {scale}×"));
+                near(left.y + left.height / 2., next.y + next.height / 2., "caption center");
+            }
+            near(named(&nodes, "Fixed").width, 94., "declared width");
+            for label in ["Flexible", "Title"] {
+                assert!(named(&nodes, label).width > m::BUTTON_MIN_WIDTH, "{label} lost its extra width");
+            }
+        }
+    }
+    w.close();
+}
+
 const BROWSER: &str = r#"app Browser {
     state count = 0
     view {
