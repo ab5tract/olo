@@ -99,9 +99,10 @@ pub struct CopyMode {
 impl CopyMode {
     pub fn enter(term: &GhosttyTerminal, cursor_col: u16, cursor_row: u16) -> Self {
         let (cols, rows) = term.size();
+        let row = u32::from(cursor_row.min(rows.saturating_sub(1)));
         Self {
-            col: cursor_col.min(cols.saturating_sub(1)),
-            row: (cursor_row as u32).min(rows.saturating_sub(1) as u32),
+            col: term.shift_viewport_column(row, cursor_col.min(cols.saturating_sub(1)), 0),
+            row,
             anchor: None,
             visual: None,
             count_buf: String::new(),
@@ -210,14 +211,14 @@ impl CopyMode {
                 }
                 let buffered = self.take_count();
                 let count = count.map_or(buffered, |n| n.max(1) as usize);
-                self.motion(term, to, count, cols, rows);
+                self.motion(term, to, count, rows);
             }
             CopyCommand::Select(kind) => self.toggle_visual(term, kind),
             CopyCommand::SwapEnds => {
                 if let Some((col, row)) = self.anchor {
                     self.anchor = Some((self.col, self.abs_row(term)));
-                    self.col = col.min(cols - 1);
                     self.go_to_row(term, row);
+                    self.col = term.shift_viewport_column(self.row, col, 0);
                 }
             }
             CopyCommand::Yank | CopyCommand::CopyToLineEnd => {
@@ -263,25 +264,12 @@ impl CopyMode {
         CopyModeAction::Continue
     }
 
-    fn motion(&mut self, term: &mut GhosttyTerminal, to: CopyMotion, count: usize, cols: u16, rows: u16) {
+    fn motion(&mut self, term: &mut GhosttyTerminal, to: CopyMotion, count: usize, rows: u16) {
         use CopyMotion::*;
         let n = count as isize;
         let bottom = u32::from(rows - 1);
         match to {
-            Left | Right => {
-                let cells = term.viewport_row_cells(self.row).0;
-                let mut left = count;
-                let mut col = self.col;
-                while left != 0 {
-                    let next = if to == Right { col.checked_add(1).filter(|&n| n < cols) } else { col.checked_sub(1) };
-                    let Some(next) = next else { break };
-                    col = next;
-                    if cells.get(usize::from(col)) != Some(&'\0') {
-                        self.col = col;
-                        left -= 1;
-                    }
-                }
-            }
+            Left | Right => self.col = term.shift_viewport_column(self.row, self.col, if to == Right { n } else { -n }),
             Up | Down => {
                 let here = self.abs_row(term);
                 let next = if to == Up { here.saturating_sub(count as u64) } else { here.saturating_add(count as u64) };
@@ -311,14 +299,12 @@ impl CopyMode {
                 let _ = term.scroll_to_bottom();
                 self.row = bottom;
             }
-            ParagraphBackward | ParagraphForward => self.paragraph_motion(term, to == ParagraphForward, count),
-            MatchingBracket => self.match_bracket(term),
-            WordForward | WordBackward | WordEnd | BigWordForward | BigWordBackward | BigWordEnd => {
-                let big = matches!(to, BigWordForward | BigWordBackward | BigWordEnd);
-                let forward = !matches!(to, WordBackward | BigWordBackward);
-                let end = matches!(to, WordEnd | BigWordEnd);
-                self.word_motion(term, forward, big, end, count);
+            ParagraphBackward | ParagraphForward | MatchingBracket | WordForward | WordBackward | WordEnd | BigWordForward | BigWordBackward | BigWordEnd => {
+                self.move_visible(term, to, count);
             }
+        }
+        if matches!(to, Up | Down | ScreenTop | ScreenMiddle | ScreenBottom | HalfPageUp | HalfPageDown | PageUp | PageDown | ScrollUp | ScrollDown | HistoryBottom) {
+            self.col = term.shift_viewport_column(self.row, self.col, 0);
         }
     }
 
@@ -371,87 +357,6 @@ impl CopyMode {
         }
     }
 
-    fn word_motion(&mut self, term: &GhosttyTerminal, forward: bool, big: bool, end: bool, count: usize) {
-        let class = |ch: char| {
-            if ch.is_whitespace() {
-                0
-            } else if big || ch.is_alphanumeric() || ch == '_' {
-                1
-            } else {
-                2
-            }
-        };
-        let cursor = (self.row, self.col);
-        let mut rows = vec![(self.row, term.viewport_row_cells(self.row))];
-        if forward {
-            let height = u32::from(term.size().1);
-            let mut row = self.row;
-            while row + 1 < height && rows.last().is_some_and(|(_, (_, wraps))| *wraps) {
-                row += 1;
-                rows.push((row, term.viewport_row_cells(row)));
-            }
-        } else {
-            for row in (0..self.row).rev() {
-                let cells = term.viewport_row_cells(row);
-                if !cells.1 {
-                    break;
-                }
-                rows.push((row, cells));
-            }
-            rows.reverse();
-        }
-
-        let mut words = Vec::new();
-        let mut previous = 0;
-        let mut last = cursor;
-        let mut last_text = cursor;
-        for (row, (cells, _)) in rows {
-            for (i, ch) in cells.into_iter().enumerate().filter(|&(_, ch)| ch != '\0') {
-                let current = class(ch);
-                let pos = (row, i as u16);
-                if previous != current {
-                    if end && previous != 0 {
-                        words.push(last);
-                    } else if !end && current != 0 {
-                        words.push(pos);
-                    }
-                }
-                if current != 0 {
-                    last_text = pos;
-                }
-                previous = current;
-                last = pos;
-            }
-        }
-        if end && previous != 0 {
-            words.push(last);
-        }
-        (self.row, self.col) = if forward {
-            let first = words.partition_point(|&pos| pos <= cursor);
-            words.get(first.saturating_add(count - 1)).copied().unwrap_or_else(|| cursor.max(last_text))
-        } else {
-            let before = words.partition_point(|&pos| pos < cursor);
-            words.get(before.saturating_sub(count)).copied().unwrap_or((self.row, 0)).min(cursor)
-        };
-    }
-
-    fn paragraph_motion(&mut self, term: &GhosttyTerminal, down: bool, mut count: usize) {
-        let rows = u32::from(term.size().1);
-        let mut blank = term.viewport_row_cells(self.row).0.iter().all(|&ch| !visible(ch));
-        while let Some(row) = if down { self.row.checked_add(1).filter(|&row| row < rows) } else { self.row.checked_sub(1) } {
-            self.row = row;
-            let next_blank = term.viewport_row_cells(row).0.iter().all(|&ch| !visible(ch));
-            if next_blank && !blank {
-                count -= 1;
-                if count == 0 {
-                    break;
-                }
-            }
-            blank = next_blank;
-        }
-        self.col = 0;
-    }
-
     fn find_char_in_line(&mut self, term: &GhosttyTerminal, kind: CharFindKind, target: char, count: usize, repeat: bool) {
         let cells = term.viewport_row_cells(self.row).0;
         let forward = matches!(kind, CharFindKind::Forward | CharFindKind::TillForward);
@@ -476,83 +381,6 @@ impl CopyMode {
             previous = idx;
         }
         self.col = next as u16;
-    }
-
-    fn match_bracket(&mut self, term: &GhosttyTerminal) {
-        let cells = term.viewport_row_cells(self.row).0;
-        let Some((start, &opening)) = cells.iter().enumerate().skip(usize::from(self.col)).find(|&(_, &ch)| "()[]{}".contains(ch)) else { return };
-        let (closing, forward) = match opening {
-            '(' => (')', true),
-            '[' => (']', true),
-            '{' => ('}', true),
-            ')' => ('(', false),
-            ']' => ('[', false),
-            _ => ('{', false),
-        };
-        let mut depth = 0;
-        let mut row = self.row;
-        let mut line = cells;
-        loop {
-            for step in 0..line.len() {
-                let col = if forward { step } else { line.len() - 1 - step };
-                if row == self.row && (if forward { col < start } else { col > start }) {
-                    continue;
-                }
-                if line[col] == opening {
-                    depth += 1;
-                } else if line[col] == closing {
-                    depth -= 1;
-                    if depth == 0 {
-                        self.col = col as u16;
-                        self.row = row;
-                        return;
-                    }
-                }
-            }
-            let next = if forward { row.checked_add(1).filter(|&r| r < u32::from(term.size().1)) } else { row.checked_sub(1) };
-            let Some(next) = next else { return };
-            row = next;
-            line = term.viewport_row_cells(row).0;
-        }
-    }
-
-    fn jump_search(&mut self, term: &GhosttyTerminal, forward: bool, query: &str) {
-        if query.is_empty() {
-            return;
-        }
-        let needle = query.to_ascii_lowercase();
-        let (_, rows) = term.size();
-        let mut text = String::new();
-        let mut columns = Vec::new();
-        for row in 0..u32::from(rows) {
-            if !term.append_viewport_row(row, &mut text, &mut columns) {
-                text.push('\n');
-            }
-        }
-        text.make_ascii_lowercase();
-        let cursor = (self.row, self.col);
-        let mut wrapped = None;
-        let mut found = None;
-        for (offset, _) in text.match_indices(&needle) {
-            let index = columns.partition_point(|&(start, _, _)| start <= offset);
-            let Some(&(_, row, col)) = columns.get(index.saturating_sub(1)) else { continue };
-            let pos = (row, col);
-            if forward {
-                if pos > cursor {
-                    found = Some(pos);
-                    break;
-                }
-                wrapped.get_or_insert(pos);
-            } else if pos < cursor {
-                found = Some(pos);
-            } else {
-                wrapped = Some(pos);
-            }
-        }
-        if let Some((row, col)) = found.or(wrapped) {
-            self.row = row;
-            self.col = col;
-        }
     }
 }
 

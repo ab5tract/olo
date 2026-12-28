@@ -400,6 +400,15 @@ impl GhosttyTerminal {
         at_bottom
     }
 
+    /// Pointer requested by the program, before the host applies a link or selection override.
+    pub fn mouse_shape(&self) -> ffi::GhosttyMouseShape {
+        let _access = self.lock();
+        let mut shape = ffi::GHOSTTY_MOUSE_SHAPE_TEXT;
+        // SAFETY: The locked terminal writes a GhosttyMouseShape for this key.
+        let result = unsafe { ffi::ghostty_terminal_get(self.raw(), ffi::GHOSTTY_TERMINAL_DATA_MOUSE_SHAPE, ptr::from_mut(&mut shape).cast::<c_void>()) };
+        if result == ffi::GHOSTTY_SUCCESS { shape } else { ffi::GHOSTTY_MOUSE_SHAPE_TEXT }
+    }
+
     pub fn mouse_tracking(&self) -> bool {
         let _access = self.lock();
         let mut on = false;
@@ -909,6 +918,34 @@ impl GhosttyTerminal {
         (res == ffi::GHOSTTY_SUCCESS).then_some(next_ms)
     }
 
+    /// Move across visible characters, with zero steps to align a cursor
+    /// after changing rows. Walk only the necessary cells, skipping both
+    /// the second column of a wide glyph and padding before a soft wrap.
+    pub fn shift_viewport_column(&self, row: u32, col: u16, steps: isize) -> u16 {
+        let _access = self.lock();
+        let (cols, rows) = self.size_locked();
+        let mut target = col.min(cols.saturating_sub(1));
+        if row >= u32::from(rows) {
+            return target;
+        }
+        let spacer =
+            |x| self.grid_cell_locked(ffi::GHOSTTY_POINT_TAG_VIEWPORT, row, x).is_some_and(|(_, width)| matches!(width, ffi::GHOSTTY_CELL_WIDE_SPACER_TAIL | ffi::GHOSTTY_CELL_WIDE_SPACER_HEAD));
+        while target > 0 && spacer(target) {
+            target -= 1;
+        }
+        let mut at = target;
+        let mut left = steps.unsigned_abs();
+        while left > 0 {
+            let Some(next) = (if steps < 0 { at.checked_sub(1) } else { at.checked_add(1).filter(|&x| x < cols) }) else { break };
+            at = next;
+            if !spacer(at) {
+                target = at;
+                left -= 1;
+            }
+        }
+        target
+    }
+
     /// Viewport row `row` cell by cell: a character for each column
     /// (the first of a cell's cluster; a space for an empty cell;
     /// `'\0'` for the second half of a wide character), and whether the
@@ -922,7 +959,7 @@ impl GhosttyTerminal {
             return (Vec::new(), false);
         }
         let mut out = Vec::with_capacity(cols as usize);
-        let wrap = self.row_clusters_locked(ffi::GHOSTTY_POINT_TAG_VIEWPORT, row, cols, |_, chars| {
+        let wrap = self.row_clusters_locked(ffi::GHOSTTY_POINT_TAG_VIEWPORT, row, cols, false, |_, chars| {
             out.push(chars.map_or('\0', |cp| cp.first().copied().and_then(char::from_u32).filter(|&c| c != '\0').unwrap_or(' ')));
         });
         (out, wrap)
@@ -950,7 +987,7 @@ impl GhosttyTerminal {
     }
 
     fn append_row_locked(&self, tag: ffi::GhosttyPointTag, row: u32, cols: u16, text: &mut String, columns: &mut Vec<(usize, u32, u16)>) -> bool {
-        self.row_clusters_locked(tag, row, cols, |col, chars| {
+        self.row_clusters_locked(tag, row, cols, true, |col, chars| {
             let Some(chars) = chars else { return };
             let start = text.len();
             columns.push((start, row, col));
@@ -961,18 +998,33 @@ impl GhosttyTerminal {
         })
     }
 
-    fn row_clusters_locked(&self, tag: ffi::GhosttyPointTag, row: u32, cols: u16, mut visit: impl FnMut(u16, Option<&[u32]>)) -> bool {
+    fn grid_cell_locked(&self, tag: ffi::GhosttyPointTag, row: u32, col: u16) -> Option<(ffi::GhosttyGridRef, ffi::GhosttyCellWide)> {
+        let mut pt = ffi::GhosttyPoint { tag, ..Default::default() };
+        pt.value.coordinate = ffi::GhosttyPointCoordinate { x: col, y: row };
+        let mut gref = ffi::GhosttyGridRef::default();
+        // SAFETY: The caller holds the terminal lock. Both tags use coordinates.
+        if unsafe { ffi::ghostty_terminal_grid_ref(self.raw(), pt, &mut gref) } != ffi::GHOSTTY_SUCCESS {
+            return None;
+        }
+        let mut raw: ffi::GhosttyCell = 0;
+        let mut width = ffi::GHOSTTY_CELL_WIDE_NARROW;
+        // SAFETY: The grid reference is current. These getters write a cell
+        // and the width enum respectively, both under the same lock.
+        unsafe {
+            if ffi::ghostty_grid_ref_cell(&gref, &mut raw) == ffi::GHOSTTY_SUCCESS {
+                let _ = ffi::ghostty_cell_get(raw, ffi::GHOSTTY_CELL_DATA_WIDE, ptr::from_mut(&mut width).cast());
+            }
+        }
+        Some((gref, width))
+    }
+
+    fn row_clusters_locked(&self, tag: ffi::GhosttyPointTag, row: u32, cols: u16, skip_wrap_pad: bool, mut visit: impl FnMut(u16, Option<&[u32]>)) -> bool {
         let mut wrap = false;
         for col in 0..cols {
-            let mut pt = ffi::GhosttyPoint::default();
-            pt.tag = tag;
-            pt.value.coordinate = ffi::GhosttyPointCoordinate { x: col, y: row };
-            let mut gref = ffi::GhosttyGridRef::default();
-            // SAFETY: Both point tags use the coordinate field. Keep the reference under this lock.
-            if unsafe { ffi::ghostty_terminal_grid_ref(self.raw(), pt, &mut gref) } != ffi::GHOSTTY_SUCCESS {
+            let Some((gref, width)) = self.grid_cell_locked(tag, row, col) else {
                 visit(col, Some(&[]));
                 continue;
-            }
+            };
             if col == 0 {
                 let mut raw_row: ffi::GhosttyRow = 0;
                 // SAFETY: The grid reference is current; the row getter writes one bool.
@@ -982,15 +1034,9 @@ impl GhosttyTerminal {
                     }
                 }
             }
-            let mut raw_cell: ffi::GhosttyCell = 0;
-            let mut wide = ffi::GHOSTTY_CELL_WIDE_NARROW;
-            // SAFETY: The grid reference is current; the cell getter writes the width enum.
-            let tail = unsafe {
-                ffi::ghostty_grid_ref_cell(&gref, &mut raw_cell) == ffi::GHOSTTY_SUCCESS
-                    && ffi::ghostty_cell_get(raw_cell, ffi::GHOSTTY_CELL_DATA_WIDE, ptr::from_mut(&mut wide).cast()) == ffi::GHOSTTY_SUCCESS
-                    && wide == ffi::GHOSTTY_CELL_WIDE_SPACER_TAIL
-            };
-            if tail {
+            // A grid view keeps one entry per column. Search joins the
+            // actual text on either side of the unused last column.
+            if width == ffi::GHOSTTY_CELL_WIDE_SPACER_TAIL || (skip_wrap_pad && width == ffi::GHOSTTY_CELL_WIDE_SPACER_HEAD) {
                 visit(col, None);
                 continue;
             }

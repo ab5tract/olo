@@ -1,5 +1,5 @@
-//! Copy motions that need more than the visible rows. A worker samples
-//! one absolute row at a time. Only the final result moves the viewport.
+//! The same scans run over visible rows or on a worker over scrollback.
+//! Neither moves the viewport while looking for a destination.
 
 use super::*;
 use olo_rex_vt::ScreenKind;
@@ -28,20 +28,43 @@ impl Line {
 }
 
 enum Goal {
-    Search { forward: bool, text: String },
+    Search { forward: bool, needle: Vec<u8> },
     Bracket,
     Paragraph { forward: bool, count: usize },
     Word { forward: bool, end: bool, big: bool, count: usize },
+}
+
+impl Goal {
+    fn search(forward: bool, query: &str) -> Self {
+        Self::Search { forward, needle: query.to_ascii_lowercase().into_bytes() }
+    }
+
+    fn movement(to: CopyMotion, count: usize) -> Option<Self> {
+        use CopyMotion::*;
+        Some(match to {
+            MatchingBracket => Self::Bracket,
+            ParagraphBackward | ParagraphForward => Self::Paragraph { forward: to == ParagraphForward, count },
+            WordForward | WordBackward | WordEnd | BigWordForward | BigWordBackward | BigWordEnd => {
+                Self::Word { forward: !matches!(to, WordBackward | BigWordBackward), end: matches!(to, WordEnd | BigWordEnd), big: matches!(to, BigWordForward | BigWordBackward | BigWordEnd), count }
+            }
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Rows {
+    start: Position,
+    total: u32,
 }
 
 #[derive(Clone)]
 struct Cursor {
     before: CopyMode,
     next: CopyMode,
-    start: Position,
+    rows: Rows,
     size: (u16, u16),
     screen: ScreenKind,
-    total: u32,
 }
 
 pub struct Plan {
@@ -56,12 +79,38 @@ pub struct Destination {
 }
 
 impl CopyMode {
+    pub(super) fn jump_search(&mut self, term: &GhosttyTerminal, forward: bool, query: &str) {
+        if !query.is_empty() {
+            self.scan_visible(term, Goal::search(forward, query));
+        }
+    }
+
+    pub(super) fn move_visible(&mut self, term: &GhosttyTerminal, to: CopyMotion, count: usize) {
+        if let Some(goal) = Goal::movement(to, count) {
+            self.scan_visible(term, goal);
+        }
+    }
+
+    fn scan_visible(&mut self, term: &GhosttyTerminal, goal: Goal) {
+        let rows = Rows { start: (self.row, self.col), total: u32::from(term.size().1) };
+        let target = rows.scan(goal, &mut |row, line| {
+            line.text.clear();
+            line.columns.clear();
+            line.wrapped = term.append_viewport_row(row, &mut line.text, &mut line.columns);
+            true
+        });
+        if let Some(Some((row, col))) = target {
+            self.row = row;
+            self.col = col;
+        }
+    }
+
     pub fn history_key(&self, term: &GhosttyTerminal, key: &str, text: Option<&str>, mods: Modifiers) -> Option<Plan> {
         if let Some((forward, query)) = &self.search_prompt {
             if key != "enter" || query.is_empty() {
                 return None;
             }
-            let mut plan = self.plan(term, Goal::Search { forward: *forward, text: query.clone() })?;
+            let mut plan = self.plan(term, Goal::search(*forward, query))?;
             plan.cursor.next.last_search = plan.cursor.next.search_prompt.take();
             return Some(plan);
         }
@@ -72,25 +121,16 @@ impl CopyMode {
     }
 
     pub fn history_command(&self, term: &GhosttyTerminal, command: CopyCommand) -> Option<Plan> {
-        use CopyMotion::*;
         if let CopyCommand::SearchAgain { opposite } = command {
             let (forward, query) = self.last_search.as_ref()?;
             if query.is_empty() {
                 return None;
             }
-            return self.plan(term, Goal::Search { forward: *forward != opposite, text: query.clone() });
+            return self.plan(term, Goal::search(*forward != opposite, query));
         }
         let CopyCommand::Move { to, count, select } = command else { return None };
         let count = count.map_or_else(|| self.count_buf.parse::<usize>().unwrap_or(1), |n| n as usize).max(1);
-        let goal = match to {
-            MatchingBracket => Goal::Bracket,
-            ParagraphBackward | ParagraphForward => Goal::Paragraph { forward: to == ParagraphForward, count },
-            WordForward | WordBackward | WordEnd | BigWordForward | BigWordBackward | BigWordEnd => {
-                Goal::Word { forward: !matches!(to, WordBackward | BigWordBackward), end: matches!(to, WordEnd | BigWordEnd), big: matches!(to, BigWordForward | BigWordBackward | BigWordEnd), count }
-            }
-            _ => return None,
-        };
-        let mut plan = self.plan(term, goal)?;
+        let mut plan = self.plan(term, Goal::movement(to, count)?)?;
         let next = &mut plan.cursor.next;
         next.count_buf.clear();
         if select && next.visual.is_none() {
@@ -106,7 +146,7 @@ impl CopyMode {
         }
         let start = (u32::try_from(view.offset.checked_add(u64::from(self.row))?).ok()?, self.col);
         let total = u32::try_from(view.total).ok()?;
-        let cursor = Cursor { before: self.clone(), next: self.clone(), start, size: term.size(), screen: term.active_screen(), total };
+        let cursor = Cursor { before: self.clone(), next: self.clone(), rows: Rows { start, total }, size: term.size(), screen: term.active_screen() };
         (start.0 < total).then_some(Plan { cursor, goal })
     }
 }
@@ -117,12 +157,7 @@ impl Plan {
     /// Return None if the caller cancelled or the original rows disappeared.
     pub fn scan(self, mut read: impl FnMut(u32, &mut Line) -> bool) -> Option<Destination> {
         let cursor = self.cursor;
-        let pos = match self.goal {
-            Goal::Search { forward, text } => cursor.search(&mut read, forward, &text)?,
-            Goal::Bracket => cursor.bracket(&mut read)?,
-            Goal::Paragraph { forward, count } => Some(cursor.paragraph(&mut read, forward, count)?),
-            Goal::Word { forward, big, end, count } => Some(cursor.word(&mut read, forward, big, end, count)?),
-        };
+        let pos = cursor.rows.scan(self.goal, &mut read)?;
         let target = if let Some(pos) = pos {
             let mut line = Line::default();
             read(pos.0, &mut line).then_some(())?;
@@ -136,7 +171,7 @@ impl Plan {
 
 impl Destination {
     pub fn apply(self, current: &mut CopyMode, term: &mut GhosttyTerminal) -> bool {
-        let Cursor { before, mut next, size, screen, total, start } = self.cursor;
+        let Cursor { before, mut next, size, screen, rows: Rows { total, start } } = self.cursor;
         if *current != before || term.size() != size || term.active_screen() != screen {
             return false;
         }
@@ -160,11 +195,19 @@ impl Destination {
     }
 }
 
-impl Cursor {
-    fn search(&self, read: &mut Reader<'_>, forward: bool, query: &str) -> Option<Option<Position>> {
+impl Rows {
+    fn scan(&self, goal: Goal, read: &mut Reader<'_>) -> Option<Option<Position>> {
+        match goal {
+            Goal::Search { forward, needle } => self.search(read, forward, &needle),
+            Goal::Bracket => self.bracket(read),
+            Goal::Paragraph { forward, count } => self.paragraph(read, forward, count).map(Some),
+            Goal::Word { forward, big, end, count } => self.word(read, forward, big, end, count).map(Some),
+        }
+    }
+
+    fn search(&self, read: &mut Reader<'_>, forward: bool, needle: &[u8]) -> Option<Option<Position>> {
         // Keep the prefix lengths and the last needle's worth of cell
         // locations. A query can span arbitrarily many soft wraps.
-        let needle = query.to_ascii_lowercase().into_bytes();
         let mut prefix = vec![0; needle.len()];
         let mut recent = vec![(0, 0); needle.len()];
         let mut matched = 0;

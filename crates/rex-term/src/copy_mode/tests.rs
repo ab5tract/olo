@@ -166,6 +166,77 @@ fn scan(t: &mut GhosttyTerminal, cm: &mut CopyMode, plan: history::Plan) {
     assert!(result.apply(cm, t));
 }
 
+fn move_on_screen_or_in_history(term: &mut GhosttyTerminal, mode: &mut CopyMode, command: CopyCommand) {
+    if let Some(plan) = mode.history_command(term, command) {
+        scan(term, mode, plan);
+    } else {
+        assert_eq!(mode.apply(term, command), CopyModeAction::Continue);
+    }
+}
+
+#[test]
+fn word_jumps_and_shift_selection_cross_lines_before_history_exists() {
+    let (mut term, mut mode) = pane(12, 4, "one\r\ntwo\r\nthree");
+    assert_eq!(term.scrollbar().history_rows(), 0);
+    mode.handle_key_with_modifiers(&mut term, "right", None, Modifiers { alt: true, shift: true, ..Default::default() });
+    assert_eq!((mode.row, mode.col, mode.anchor), (1, 0, Some((0, 0))));
+    mode.apply(&mut term, motion(CopyMotion::WordEnd));
+    assert_eq!(mode.apply(&mut term, CopyCommand::Yank), CopyModeAction::Yank("one\ntwo".into()));
+
+    let mut mode = CopyMode::enter(&term, 0, 0);
+    type_text(&mut mode, &mut term, "2W");
+    assert_eq!((mode.row, mode.col), (2, 0));
+    mode.apply(&mut term, CopyCommand::Move { to: CopyMotion::WordBackward, count: Some(2), select: false });
+    assert_eq!((mode.row, mode.col), (0, 0));
+}
+
+#[test]
+fn the_first_bracket_can_be_on_a_continuation_but_not_the_next_line() {
+    for rows in [2, 5] {
+        let (mut term, mut mode) = pane(8, rows, "abcdefgh[x]\r\nother\r\n(a)");
+        mode.apply(&mut term, motion(CopyMotion::HistoryTop));
+        move_on_screen_or_in_history(&mut term, &mut mode, motion(CopyMotion::MatchingBracket));
+        assert_eq!((mode.abs_row(&term), mode.col), (1, 2));
+        mode.apply(&mut term, motion(CopyMotion::Down));
+        mode.apply(&mut term, motion(CopyMotion::LineStart));
+        move_on_screen_or_in_history(&mut term, &mut mode, motion(CopyMotion::MatchingBracket));
+        assert_eq!((mode.abs_row(&term), mode.col), (2, 0));
+    }
+}
+
+#[test]
+fn repeated_searches_find_overlapping_hits_on_both_sides_of_a_soft_wrap() {
+    for rows in [2, 6] {
+        let (mut term, mut mode) = pane(8, rows, "    banana\r\nabcde界語x\r\nlast");
+        mode.apply(&mut term, motion(CopyMotion::HistoryTop));
+        type_text(&mut mode, &mut term, "/ana");
+        if let Some(plan) = mode.history_key(&term, "enter", None, Modifiers::default()) {
+            scan(&mut term, &mut mode, plan);
+        } else {
+            mode.handle_key(&mut term, "enter", None, false, false);
+        }
+        assert_eq!((mode.abs_row(&term), mode.col), (0, 5));
+        for (opposite, target) in [(false, 7), (true, 5), (true, 7)] {
+            move_on_screen_or_in_history(&mut term, &mut mode, CopyCommand::SearchAgain { opposite });
+            assert_eq!((mode.abs_row(&term), mode.col), (0, target));
+        }
+        mode.last_search = Some((true, "界語x".into()));
+        move_on_screen_or_in_history(&mut term, &mut mode, CopyCommand::SearchAgain { opposite: false });
+        assert_eq!((mode.abs_row(&term), mode.col), (2, 5));
+    }
+}
+
+#[test]
+fn a_vertical_move_lands_on_the_character_and_can_yank_it() {
+    let (mut term, mut mode) = pane(8, 3, "aa\r\n界x\r\nz");
+    assert_eq!(CopyMode::enter(&term, 1, 1).col, 0);
+    mode.col = 1;
+    mode.apply(&mut term, motion(CopyMotion::Down));
+    assert_eq!((mode.row, mode.col), (1, 0));
+    mode.apply(&mut term, CopyCommand::Select(VisualKind::Char));
+    assert_eq!(mode.apply(&mut term, CopyCommand::Yank), CopyModeAction::Yank("界".into()));
+}
+
 #[test]
 fn history_search_keeps_graphemes_and_crosses_only_soft_wraps() {
     let (mut term, mut mode) = pane(8, 3, "abc界e\u{301}fgh\r\nmiddle\r\nlast\r\nend");
