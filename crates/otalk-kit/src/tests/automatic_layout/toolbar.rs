@@ -1,5 +1,47 @@
 use super::*;
 
+#[test]
+fn search_and_its_clear_button_share_the_toolbar_spacing() {
+    let _lint = Lint::new();
+    for density in ["compact", "regular", "relaxed"] {
+        let source = r#"app Log {
+            state query = "cache"
+            view { Panel(density: .DENSITY) {
+                Toolbar {
+                    Field(query, name: "Filter events", search: true, change: s => query = s)
+                    Button("Reset filters", press: () => query = "")
+                }
+            } }
+        }"#
+        .replace("DENSITY", density);
+        let hub = open_source(&source);
+        let w = &hub.windows[&1];
+        for scale in SCALES {
+            for (width, height) in [(620, 440), (544, 302), (320, 220)] {
+                let nodes = room(w, width, height, scale);
+                let field = named(&nodes, "Filter events");
+                let clear = named(&nodes, olo_kit::words::tr("Clear"));
+                let reset = named(&nodes, "Reset filters");
+                for item in [field, clear, reset] {
+                    inside(item, width, height);
+                }
+                near(field.y, clear.y, "search field and Clear");
+                // TextInput reports the editable area inside the well.
+                let inset = (m::TEXT_INSET * scale).round() / scale;
+                let gap = clear.x - right(field) - inset;
+                assert!(gap >= m::TIGHT - 1.);
+                if (clear.y - reset.y).abs() <= 1. {
+                    near(gap, reset.x - right(clear), &format!("Clear spacing at {width}×{height}, {density}, {scale}×"));
+                } else {
+                    assert!(width < 544);
+                    separate(clear, reset);
+                }
+            }
+        }
+        w.close();
+    }
+}
+
 const LOG: &str = r#"app Log {
     state page = 1
     view { Workspace(balance: .even) {

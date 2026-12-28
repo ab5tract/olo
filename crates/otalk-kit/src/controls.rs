@@ -523,14 +523,14 @@ impl Controls {
             }
             Control::Bar => readings::bar(n, flow.meter),
             Control::DayTrack => readings::day_track(n, row || flow.shallow()),
-            Control::Field if n.flag("search") && !n.flag("many_lines") && !n.flag("secret") => {
+            Control::Field if layout::search_field(n) => {
                 let target = key.clone();
                 let clear = Button::new("Clear").id(format!("{key}/clear-search")).enabled(changes && !n.string("text").is_empty()).on_click(cx.listener(move |w: &mut Window, _: &ClickEvent, cx| {
                     if w.component_node(&target).is_some_and(|n| n.kind == "Field" && n.flag("search") && n.callbacks.contains_key("change")) {
                         w.controls.inputs.clear_search(&target, cx);
                     }
                 }));
-                div().flex().items_center().gap(px(m::SPACING)).min_w_0().child(self.inputs.draw(n, flow.problem, cx).flex_1().min_w_0()).child(clear)
+                div().flex().items_center().gap(px(flow.command_gap.unwrap_or(m::SPACING))).min_w_0().child(self.inputs.draw(n, flow.problem, cx).flex_1().min_w_0()).child(clear)
             }
             Control::Field | Control::Editor => self.inputs.draw(n, flow.problem, cx),
             Control::Title => return div().hidden(),

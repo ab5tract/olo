@@ -135,6 +135,7 @@ pub(super) struct Flow<'a> {
     empty_height: Option<f32>,
     pub(super) limit: Option<f32>,
     pub(super) button_min: Option<f32>,
+    pub(super) command_gap: Option<f32>,
     pub(super) shorten: bool,
     pub(super) small_button: bool,
     pub(super) flexible: bool,
@@ -243,6 +244,14 @@ pub(super) fn fits_subject(n: &Node, width: f32, icon: f32, size: f32) -> bool {
     words(n.string("content"), size, bold(n), numeric(n)) + icon + m::SPACING <= width
 }
 
+pub(super) fn search_field(n: &Node) -> bool {
+    n.kind == "Field" && n.flag("search") && !n.flag("many_lines") && !n.flag("secret")
+}
+
+fn search_width(gap: f32) -> f32 {
+    m::BUTTON_MIN_WIDTH + gap + button_width("Clear", false)
+}
+
 fn natural(n: &Node) -> f32 {
     n.number("width").unwrap_or_else(|| match n.kind.as_str() {
         "CommandMenu" => button_width_of(n.string("label").to_owned(), false) + m::CONTROL_PAD,
@@ -255,6 +264,7 @@ fn natural(n: &Node) -> f32 {
         "Stepper" => stepper::width(n),
         "DatePicker" => date_picker::width(),
         "Icon" => n.number("size").unwrap_or(m::LABEL_ROW),
+        "Field" if search_field(n) => search_width(m::SPACING),
         "Field" | "Slider" | "Bar" => m::BUTTON_MIN_WIDTH,
         "Space" => 0.,
         _ => words(n.string("content"), font_size(n), bold(n), n.flag("mono") || numeric(n)),
@@ -1280,6 +1290,8 @@ impl Controls {
                     cell.limit = Some(if tab(c) { cap.min(width) } else { width });
                     cell.document = flow.document && tab(c);
                     cell.button_min = minimum;
+                    // Clear and the next action belong to the same row.
+                    cell.command_gap = Some(space);
                     cell.shorten = short_labels;
                     if fitted.is_some() && c.kind == "Button" {
                         cell.small_button = compact_row;
@@ -1315,7 +1327,13 @@ impl Controls {
                         item = item.ml(px(m::STACK - 2. * space));
                     }
                     if cell.flexible && c.number("grow").is_none() {
-                        let min = if c.kind == "Text" { natural(c).min(m::BUTTON_MIN_WIDTH) } else { m::BUTTON_MIN_WIDTH };
+                        let min = if search_field(c) {
+                            search_width(space)
+                        } else if c.kind == "Text" {
+                            natural(c).min(m::BUTTON_MIN_WIDTH)
+                        } else {
+                            m::BUTTON_MIN_WIDTH
+                        };
                         item = stretch(item, 1.).min_w(px(min.min(width)));
                     }
                     if tabs && flow.document && !folded && !cell.document && c.kind == "Button" {
