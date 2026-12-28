@@ -1,5 +1,70 @@
 use super::*;
 
+const LOG: &str = r#"app Log {
+    state page = 1
+    view { Workspace(balance: .even) {
+        Toolbar(scope: .list) {
+            Button("Outings", press: () => {})
+            Text("Union Bay", style: .heading, name: "Site")
+            Text("23 Dec 2026", name: "Date")
+            Text("Sample", style: .caption)
+            Text("34 birds", name: "Birds")
+            Choices(["Sightings", "Totals"], page, name: "Show", change: i => page = i)
+            Button("New Sighting", short: "New", press: () => {})
+        }
+        Pane(.list) { ItemList(name: "Log") { ListItem { Text("Mallard") } } }
+    } }
+}"#;
+
+#[test]
+fn a_toolbar_uses_its_gaps_before_shortening_the_site_heading() {
+    let _lint = Lint::new();
+    let hub = open_source(LOG);
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for width in [720, 663, 840] {
+            let nodes = room(w, width, 560, scale);
+            let first = named(&nodes, "Outings");
+            let site = named(&nodes, "Site");
+            let gap = site.x - right(first);
+            assert!(gap >= m::TIGHT - 1.);
+            if width >= 720 {
+                near(gap, m::SPACING, "wide toolbar gap");
+            }
+            for name in ["Site", "Date", "Birds", "Sightings", "Totals", "New Sighting"] {
+                let item = named(&nodes, name);
+                near(item.y, first.y, name);
+                inside(item, width, 560);
+            }
+            assert_eq!(named(&nodes, "Totals").selected, Some(true));
+            let ink = lint::drawn(w, review::drawn_text);
+            assert!(ink.iter().any(|t| t.label == "Union Bay"), "The site was shortened at {width} pt, {scale}×");
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn a_toolbar_respects_the_declared_heading_width_and_density() {
+    let _lint = Lint::new();
+    for source in [
+        LOG.replace("style: .heading", "style: .heading, width: 61"),
+        LOG.replace("scope: .list", "scope: .list, density: .regular"),
+        LOG.replace("balance: .even", "balance: .even, density: .regular"),
+    ] {
+        let hub = open_source(&source);
+        let w = &hub.windows[&1];
+        let nodes = room(w, 663, 560, 1.25);
+        let site = named(&nodes, "Site");
+        let gap = site.x - right(named(&nodes, "Outings"));
+        assert!((gap - m::SPACING).abs() < 0.1, "The toolbar gap changed to {gap}");
+        if source.contains("width: 61") {
+            near(site.width, 61., "declared heading width");
+        }
+        w.close();
+    }
+}
+
 const BROWSER: &str = r#"app Browser {
     state count = 0
     view {

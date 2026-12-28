@@ -290,3 +290,381 @@ fn explicit_column_and_list_spacing_take_precedence_over_automatic_rows() {
     }
     w.close();
 }
+
+#[test]
+fn a_compact_list_shows_the_whole_first_heading_above_the_selection() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Visits {
+            state picked = 3
+            view {
+                Panel {
+                    ItemList(id:"visits", name:"Visits", density:.compact) {
+                        for i in 0..<4 {
+                            ListItem(name:"Day {i}") {
+                                Text("Day {i}", style:.heading)
+                                DayTrack([DaySpan(540,600,identity:"bay")], name:"Track {i}")
+                                Text("1 h 00", digits:true)
+                            }
+                            ListItem(id:"entry-{i}", name:"Visit {i}", selected:i == picked, press:()=>picked=i) {
+                                Text("Pier {i}"); Text("09:00", digits:true)
+                            }
+                        }
+                    }
+                }
+                Commands("Go") {
+                    Button("First", id:"first", press:()=>picked=0)
+                    Button("Last", id:"last", press:()=>picked=3)
+                }
+            }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        let full = room(w, 480, 560, scale);
+        let graph = named(&full, "Track 0").height;
+        // Eight controls fit once the compact list shares the space
+        // between its rows. The first heading must stay with its track.
+        let fit = room(w, 480, 289, scale);
+        for i in 0..4 {
+            near(named(&fit, &format!("Track {i}")).height, graph, "whole track");
+            near(part(&fit, "Heading", &format!("Day {i}")).height, m::CONTROL_HEIGHT, "day heading");
+            near(named(&fit, &format!("Visit {i}")).height, m::CONTROL_HEIGHT, "entry");
+        }
+        let narrow = room(w, 480, 192, scale);
+        assert_eq!(named(&narrow, "Visit 3").selected, Some(true));
+        for (command, first) in [("otalk:first", 0), ("otalk:last", 2)] {
+            press(w, command);
+            wait(w);
+            let nodes = lint::nodes(w);
+            for i in first..first + 2 {
+                near(part(&nodes, "Heading", &format!("Day {i}")).height, m::CONTROL_HEIGHT, "day after selection");
+                near(named(&nodes, &format!("Visit {i}")).height, m::CONTROL_HEIGHT, "entry after selection");
+            }
+            assert_eq!(nodes.iter().filter(|n| !n.offscreen && matches!(n.role.as_str(), "Heading" | "ListItem")).count(), 4);
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn seven_lines_fit_above_the_frame_in_a_short_grouped_list() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Cards {
+            view { Panel(density:.compact) {
+                ItemList(id:"cards",name:"Cards") {
+                    Text("Up next", style:.heading)
+                    for i in 0..<4 { ListItem(state:.normal) { Text("Card {i}") } }
+                    Text("Reviewed", style:.heading)
+                    ListItem(state:.complete) { Text("Morning"); Text("Buenos días", emphasis:true) }
+                }
+            } }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        let full = room(w, 480, 560, scale);
+        for height in [259, 246] {
+            let nodes = room(w, 480, height, scale);
+            for name in ["Up next", "Card 0", "Card 3", "Reviewed", "Morning", "Buenos días"] {
+                near(named(&nodes, name).height, named(&full, name).height, name);
+            }
+            near(on(w, |w, _| w.controls.offsets()["cards"].1), 0., "unscrolled first page");
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn a_compact_page_keeps_every_stepper_whole_at_both_ends() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Servings {
+            state count = 4
+            view { Panel(density:.compact) {
+                Text("Recipes"); Text("Servings")
+                ItemList(id:"recipes", name:"Recipes list") {
+                    for i in 0..<6 {
+                        ListItem {
+                            Check(true,label:"Dish {i}")
+                            Stepper(count,from:1,to:12,name:"Count {i}",change:n=>count=n)
+                        }
+                    }
+                }
+            } }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        room(w, 480, 560, scale);
+        let top = room(w, 480, 204, scale);
+        let check = |nodes: &[UiNode], first| {
+            for i in first..first + 3 {
+                for label in ["Dish", "Count", "Decrease Count", "Increase Count"] {
+                    near(named(nodes, &format!("{label} {i}")).height, m::CONTROL_HEIGHT, label);
+                }
+            }
+        };
+        check(&top, 0);
+        let list = named(&top, "Recipes list");
+        let at = olo_kit::point(px(list.x + list.width / 2.), px(list.y + list.height / 2.));
+        on(w, move |_, cx| cx.headless_wheel(at, olo_kit::point(px(0.), px(300.)))).recv_timeout(lint::DRAWN_GUARD).unwrap();
+        lint::until_drawn(w, "the bottom of the list", |w, _| w.controls.offsets()["recipes"].1 < -75.);
+        check(&lint::nodes(w), 3);
+    }
+    w.close();
+}
+
+#[test]
+fn a_wrapped_value_keeps_its_space_and_can_return_to_a_single_line() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Supplies {
+            state more = false
+            view {
+                Panel(density:.compact) {
+                    ItemList(name:"Supplies") {
+                        for i in 0..<18 {
+                            ListItem {
+                                Check(false,label:"Item {i}")
+                                Text(if more && i == 0 { "One cup of vegetable broth, plus extra to add once the rice is simmering." } else { "One cup" },
+                                    name:"Amount {i}", lines:3, align:.end)
+                            }
+                        }
+                    }
+                }
+                Commands("View") { Button("Toggle", id:"wrap", press:()=>more = !more) }
+            }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        let nodes = room(w, 330, 289, scale);
+        let check = |nodes: &[UiNode]| {
+            near(named(nodes, "Item 7").height, m::CONTROL_HEIGHT, "eighth checkbox");
+            near(named(nodes, "Amount 7").height, named(nodes, "Amount 0").height, "eighth reading");
+        };
+        check(&nodes);
+        press(w, "otalk:wrap");
+        wait(w);
+        let wrapped = lint::nodes(w);
+        let note = named(&wrapped, "Amount 0");
+        assert!(note.height > m::CONTROL_HEIGHT && bottom(note) <= named(&wrapped, "Item 1").y, "{note:?}");
+        press(w, "otalk:wrap");
+        wait(w);
+        check(&lint::nodes(w));
+    }
+    w.close();
+}
+
+#[test]
+fn a_long_checkbox_beside_a_stepper_gets_its_natural_height() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Servings {
+            state count = 4
+            view { Panel(density:.compact) {
+                Text("Recipes"); Text("Servings")
+                ItemList(name:"Orders") {
+                    for i in 0..<6 {
+                        ListItem {
+                            Check(true,label:if i == 0 { "Butternut squash and red lentil soup with herbs" } else { "Dish {i}" })
+                            Stepper(count, from:1, to:12, name:"Count {i}", change:n=>count=n)
+                        }
+                    }
+                }
+            } }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        let wide = room(w, 720, 204, scale);
+        near(named(&wide, "Count 2").height, m::CONTROL_HEIGHT, "third stepper in a wide well");
+        let narrow = room(w, 330, 204, scale);
+        let label = named(&narrow, "Butternut squash and red lentil soup with herbs");
+        assert!(label.height > m::CONTROL_HEIGHT, "{label:?}");
+        near(label.y - named(&narrow, "Orders").y - scroll_frame(scale), m::CELL_INSET, "wrapped rows keep the ordinary inset");
+        near(named(&narrow, "Count 0").height, m::CONTROL_HEIGHT, "stepper beside the wrapped label");
+    }
+    w.close();
+}
+
+#[test]
+fn a_wrapping_row_above_the_selection_keeps_the_requested_trip_in_view() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Arrivals {
+            state more = false
+            state picked = 0
+            view {
+                Panel {
+                    ItemList(id:"trips", name:"Trips", density:.compact) {
+                        for i in 0..<8 {
+                            ListItem(id:"trip-{i}", name:"Trip {i}", selected:i == picked, press:()=>picked=i) {
+                                Text(if i == 0 && more { "Meet at the east side of the main terminal. Walk along the pier to the yellow shelter at the end." }
+                                    else { "Pier {i}" }, name:"Details {i}", lines:3)
+                                Text("12", digits:true)
+                            }
+                        }
+                    }
+                }
+                Commands("Go") {
+                    Button("Start", id:"start", press:()=>{ more=false; picked=0 })
+                    Button("Expand and select", id:"last", press:()=>{ more=true; picked=7 })
+                    Button("Toggle", id:"toggle", press:()=>more = !more)
+                }
+            }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        press(w, "otalk:start");
+        wait(w);
+        let short = room(w, 330, 289, scale);
+        near(named(&short, "Trip 7").height, m::CONTROL_HEIGHT, "last trip before wrapping");
+        // First select the last trip in the same frame as the change.
+        // Then wrap the first row under an unchanged selection.
+        for command in ["otalk:last", "otalk:toggle", "otalk:toggle"] {
+            press(w, command);
+            wait(w);
+            let nodes = lint::nodes(w);
+            let last = named(&nodes, "Trip 7");
+            assert_eq!(last.selected, Some(true));
+            near(last.height, m::CONTROL_HEIGHT, "last trip after remeasurement");
+        }
+        // Once the user scrolls away, remeasurement must not bring it back.
+        let small = room(w, 330, 192, scale);
+        let list = named(&small, "Trips");
+        let at = olo_kit::point(px(list.x + list.width / 2.), px(list.y + list.height / 2.));
+        on(w, move |_, cx| cx.headless_wheel(at, olo_kit::point(px(0.), px(-480.)))).recv_timeout(lint::DRAWN_GUARD).unwrap();
+        lint::until_drawn(w, "the first trip", |w, _| w.controls.offsets()["trips"].1.abs() < 1.);
+        assert!(named(&lint::nodes(w), "Details 0").height > m::CONTROL_HEIGHT);
+        press(w, "otalk:toggle");
+        wait(w);
+        let top = lint::nodes(w);
+        near(named(&top, "Trip 0").height, m::CONTROL_HEIGHT, "manually revealed trip");
+        assert!(top.iter().filter(|n| n.name.as_deref() == Some("Trip 7")).all(|n| n.offscreen));
+    }
+    w.close();
+}
+
+#[test]
+fn a_compact_list_keeps_the_visible_job_when_only_the_scale_changes() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Jobs {
+            state picked = 0
+            view {
+                Panel {
+                    ItemList(id:"jobs", name:"Jobs", density:.compact) {
+                        for i in 0..<64 {
+                            ListItem(id:"job-{i}", name:"Job {i}", selected:i == picked, press:()=>picked=i) {
+                                Text("Job {i}")
+                            }
+                        }
+                    }
+                }
+                Commands("Go") { Button("Select job", id:"select", press:()=>picked=55) }
+            }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    room(w, 480, 292, 1.);
+    press(w, "otalk:select");
+    wait(w);
+    // At the same window size, each row goes from 28 pt to 43 device
+    // pixels. By row 55, the difference is more than one whole row.
+    let before = lint::nodes(w);
+    near(part(&before, "ListItem", "Job 55").height, m::CONTROL_HEIGHT, "selected job at the lower edge");
+    let after = room(w, 480, 292, 1.5);
+    let selected = part(&after, "ListItem", "Job 55");
+    near(selected.height, m::CONTROL_HEIGHT, "selected job after rescaling");
+    assert_eq!(selected.selected, Some(true));
+
+    type_key(w, "tab");
+    type_key(w, "down");
+    for scale in [1., 1.25, 1.75, 2., 1.5, 1.25, 2., 1.5] {
+        let nodes = room(w, 480, 292, scale);
+        let list = part(&nodes, "List", "Jobs");
+        assert!(list.focused && list.row == Some(56), "{list:?}");
+        let cursor = part(&nodes, "ListItem", "Job 56");
+        near(cursor.height, m::CONTROL_HEIGHT, "keyboard cursor after rescaling");
+        assert_eq!(cursor.selected, Some(false));
+        // The same eight whole rows should still fill the well, even
+        // when the cursor already fits at the old scroll offset.
+        let rows: Vec<_> = nodes.iter().filter(|n| !n.offscreen && n.role == "ListItem").collect();
+        assert_eq!(rows.len(), 8, "page at {scale}×: {rows:?}");
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(row.row, Some(49 + index), "first job at {scale}×");
+            near(row.height, m::CONTROL_HEIGHT, "whole job at either edge");
+        }
+    }
+
+    // Keep a manual scroll away from both the selection and the cursor.
+    let nodes = lint::nodes(w);
+    let list = part(&nodes, "List", "Jobs");
+    let at = olo_kit::point(px(list.x + list.width / 2.), px(list.y + list.height / 2.));
+    on(w, move |_, cx| cx.headless_wheel(at, olo_kit::point(px(0.), px(-4800.)))).recv_timeout(lint::DRAWN_GUARD).unwrap();
+    lint::until_drawn(w, "the top of the job list", |w, _| w.controls.offsets()["jobs"].1.abs() < 1.);
+    let top = room(w, 480, 292, 1.);
+    near(part(&top, "ListItem", "Job 0").height, m::CONTROL_HEIGHT, "first job after manual scrolling");
+    assert!(top.iter().filter(|n| n.role == "ListItem" && matches!(n.row, Some(55 | 56))).all(|n| n.offscreen));
+
+    // A thumb drag can leave a partial row. Preserve that position
+    // through a scale change and when the window reopens.
+    let bar = part(&top, "ScrollBar", "Scroll Bar");
+    let from = olo_kit::point(px(bar.x + bar.width / 2.), px(bar.y + 6.));
+    let to = olo_kit::point(from.x, from.y + px(2.));
+    let left = olo_kit::MouseButton::Left;
+    click_at(w, from, left, true);
+    on(w, move |_, cx| cx.headless_move(to, Some(left), Default::default())).recv_timeout(lint::DRAWN_GUARD).unwrap();
+    click_at(w, to, left, false);
+    let dragged = on(w, |w, _| w.controls.offsets()["jobs"].1);
+    assert!((-24.0..-4.0).contains(&dragged), "thumb stopped at {dragged}");
+    room(w, 480, 292, 1.5);
+    near(on(w, |w, _| w.controls.offsets()["jobs"].1), dragged, "free offset after rescaling");
+    let saved = on(w, |w, cx| w.save_state(cx)).unwrap();
+    w.close();
+
+    let mut restored = Hub::new(hub.options.clone(), Proxy::new(|_| {}));
+    restored.open(Some(serde_json::from_str(&saved).unwrap()));
+    let w = &restored.windows[&1];
+    wait(w);
+    room(w, 480, 292, 1.);
+    near(on(w, |w, _| w.controls.offsets()["jobs"].1), dragged, "restored free offset");
+    w.close();
+}
+
+#[test]
+fn a_short_list_keeps_the_whole_checkbox_reachable_below_row_padding() {
+    let _lint = Lint::new();
+    for scale in SCALES {
+        let hub = open_source(
+            r#"app Shifts {
+                state night = false
+                view { Panel {
+                    ItemList(height:22, name:"Options", id:"options") {
+                        ListItem(pad_top:16) { Check(night, label:"Night", change:b=>night=b) }
+                    }
+                    ItemList(height:22, name:"Other") {
+                        ListItem { Check(true, label:"Day") }
+                    }
+                } }
+            }"#,
+        );
+        let w = &hub.windows[&1];
+        let nodes = room(w, 330, 207, scale);
+        let list = named(&nodes, "Options");
+        let plain = named(&nodes, "Day");
+        near(plain.height, named(&nodes, "Other").height - 2. * scroll_frame(scale), "unpadded row");
+        let at = olo_kit::point(px(list.x + list.width / 2.), px(list.y + list.height / 2.));
+        on(w, move |_, cx| cx.headless_wheel(at, olo_kit::point(px(0.), px(48.)))).recv_timeout(lint::DRAWN_GUARD).unwrap();
+        let end = lint::drawn(w, |cx| olo_kit::agent::tree(cx).nodes);
+        near(named(&end, "Night").height, plain.height, "padded row after scrolling");
+        near(on(w, |w, _| w.controls.offsets()["options"].1), -16., "top padding in the scroll range");
+        click_button(w, "Night");
+        assert_eq!(named(&lint::nodes(w), "Night").checked, Some(true));
+        w.close();
+    }
+}

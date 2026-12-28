@@ -93,6 +93,7 @@ enum ListPosition {
 struct Scroller {
     handle: ScrollHandle,
     pending: std::cell::Cell<Option<ListPosition>>,
+    compact_pitch: std::cell::Cell<f32>,
     form: Option<Box<form::Form>>,
     list: Option<Box<lists::Navigation>>,
     cursor: readings::Cursor,
@@ -145,6 +146,7 @@ impl Controls {
             let scroll = self.scroll.entry(node.key.clone()).or_insert_with(|| Scroller {
                 handle: ScrollHandle::new(),
                 pending: Default::default(),
+                compact_pitch: Default::default(),
                 form: None,
                 list: None,
                 cursor: Default::default(),
@@ -167,8 +169,9 @@ impl Controls {
             let across = index("bring_column");
             let query = index("query_revision");
             let saved_offset = saved.and_then(|state| state.scroll.get(&node.key));
-            if saved.is_some() || node.kind != "ItemList" {
-                scroll.pending.set(saved_offset.filter(|_| node.kind == "ItemList").map(|&(_, y)| ListPosition::Saved(y)));
+            let measured = node.kind == "ItemList" || scroll.form.is_some();
+            if saved.is_some() || !measured {
+                scroll.pending.set(saved_offset.filter(|_| measured).map(|&(_, y)| ListPosition::Saved(y)));
             }
             if node.kind == "Rows" || (node.kind == "ItemList" && (scroll.list.is_some() || lists::actionable(node))) {
                 let nav = scroll.list.get_or_insert_with(Default::default);

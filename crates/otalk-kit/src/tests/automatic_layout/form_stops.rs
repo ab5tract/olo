@@ -1,7 +1,5 @@
 use super::*;
 
-const MIXER: &str = include_str!("../../../../../data/otalk/apps/mixer/app.otalk");
-
 fn focus_slider(w: &Native, name: &'static str) {
     lint::drawn(w, move |cx| {
         let nodes = cx.agent_nodes();
@@ -138,7 +136,7 @@ fn the_focused_channel_keeps_its_reading_after_tab_and_reflow() {
 #[test]
 fn a_recovered_sighting_keeps_the_warning_and_back_button_while_tabbing_past_errors() {
     let _lint = Lint::new();
-    let hub = open_source(concat!(include_str!("../../../../../data/otalk/apps/fieldbook/app.otalk"), "\n", include_str!("../../../../../data/otalk/apps/fieldbook/survey.otalk")));
+    let hub = open_source(&[example_file("fieldbook/app.otalk"), example_file("fieldbook/survey.otalk")].join("\n"));
     let old = &hub.windows[&1];
     let mut saved: serde_json::Value = serde_json::from_str(&on(old, |w, cx| w.save_state(cx)).unwrap()).unwrap();
     old.close();
@@ -181,7 +179,7 @@ fn a_recovered_sighting_keeps_the_warning_and_back_button_while_tabbing_past_err
 #[test]
 fn a_short_status_has_room_to_scroll_past_the_last_slider() {
     let _lint = Lint::new();
-    let hub = open_source(MIXER);
+    let hub = open_source(&MIXER);
     let w = &hub.windows[&1];
     let nodes = room(w, 330, 207, 1.);
     let area = named(&nodes, "Channels");
@@ -658,6 +656,63 @@ fn restoring_a_short_form_keeps_its_last_row_in_view() {
 }
 
 #[test]
+fn tab_reveals_labeled_fields_above_tall_messages_in_item_lists() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Mail {
+            state draft = ""
+            view { Panel {
+                ItemList(id:"addresses", name:"Addresses", height:40) {
+                    Form(labels:.beside) {
+                        Labeled("From:") { Field(draft, name:"From", focus:true, change:s=>draft=s) }
+                        Labeled("To:") {
+                            Field(draft, name:"To", change:s=>draft=s)
+                            Problem("Enter an address.", height:64)
+                        }
+                        Labeled("Cc:") {
+                            Row { Field(draft, name:"Cc", change:s=>draft=s) }
+                            Help("Separate addresses with commas.", height:64)
+                        }
+                    }
+                }
+                ItemList(id:"letter", name:"Letter", height:40) {
+                    Labeled("Subject:") { Field(draft, name:"Subject", change:s=>draft=s) }
+                    Labeled("Reply:") {
+                        Field(draft, name:"Reply", change:s=>draft=s)
+                        Problem("Enter a return address.", height:64)
+                    }
+                }
+            } }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    let first = room(w, 480, 320, 1.5);
+    assert!(part(&first, "TextInput", "From").focused);
+    let visit = |key, list, name| {
+        type_key(w, key);
+        let nodes = lint::drawn(w, |cx| olo_kit::agent::tree(cx).nodes);
+        let field = part(&nodes, "TextInput", name);
+        assert!(field.focused, "{field:?}");
+        near(field.height, m::CONTROL_HEIGHT, name);
+        encloses(named(&nodes, list), field);
+    };
+    visit("tab", "Addresses", "To");
+    visit("tab", "Addresses", "Cc");
+    let before = on(w, |w, _| w.controls.offsets());
+    assert!(before["addresses"].1 < 0.);
+    assert_eq!(before["letter"].1, 0.);
+    visit("tab", "Letter", "Subject");
+    visit("tab", "Letter", "Reply");
+    let after = on(w, |w, _| w.controls.offsets());
+    assert!(after["letter"].1 < 0.);
+    assert_eq!(after["addresses"], before["addresses"]);
+    visit("shift-tab", "Letter", "Subject");
+    visit("shift-tab", "Addresses", "Cc");
+    visit("shift-tab", "Addresses", "To");
+    w.close();
+}
+
+#[test]
 fn a_tall_row_keeps_the_field_under_the_pointer_visible() {
     let _lint = Lint::new();
     let hub = open_source(
@@ -689,5 +744,184 @@ fn a_tall_row_keeps_the_field_under_the_pointer_visible() {
     let nodes = lint::nodes(w);
     assert!(part(&nodes, "TextInput", "C").focused);
     near(on(w, |w, _| w.controls.offsets()["notes"].1), before, "clicking the visible field keeps it in place");
+    w.close();
+}
+
+const PREVIEW_OPTIONS: &str = r#"app Export {
+    state room = 202
+    state invalid = false
+    state active = false
+    state pointer = true
+    state delay = "0"
+    state filename = "Harbour"
+    state format = 0
+    state place = 0
+    view {
+        Panel(density:.compact) {
+            Split(height:room) {
+                Preview("", name:"Preview")
+                Form(id:"options", name:"Options", labels:.beside, density:.compact) {
+                    Check(active, label:"Window", change:b=>active=b)
+                    Check(false, label:"Frame", disabled:true)
+                    Check(pointer, label:"Pointer", change:b=>pointer=b)
+                    Labeled("Delay:") { Field(delay, name:"Delay", change:s=>delay=s); Text("seconds") }
+                    Line()
+                    Labeled("Name:") {
+                        Field(filename, name:"Name", change:s=>filename=s)
+                        if invalid { Problem("Choose a shorter name.", height:49) }
+                    }
+                    Labeled("Format:") { Choices(["PNG","JPEG"], format, name:"Format", presentation:.menu, change:i=>format=i) }
+                    Labeled("Save in:") { Choices(["Home","Pictures"], place, name:"Destination", presentation:.menu, change:i=>place=i) }
+                }
+            }
+        }
+        Commands("Size") {
+            Button("Show problem", id:"problem", press:()=>{ room=224; invalid=true })
+            Button("Small", id:"small", press:()=>room=33)
+            Button("Large", id:"large", press:()=>room=320)
+        }
+    }
+}"#;
+
+fn scroll_preview(w: &Native, distance: f32) -> Vec<UiNode> {
+    let nodes = lint::nodes(w);
+    let area = named(&nodes, "Options");
+    let at = olo_kit::point(px(area.x + 4.), px(area.y + area.height / 2.));
+    on(w, move |_, cx| cx.headless_wheel(at, olo_kit::point(px(0.), px(distance)))).recv_timeout(lint::DRAWN_GUARD).unwrap();
+    lint::drawn(w, |cx| olo_kit::agent::tree(cx).nodes)
+}
+
+fn preview_controls(nodes: &[UiNode]) {
+    let area = named(nodes, "Options");
+    for node in nodes.iter().filter(|n| !n.offscreen && matches!(n.role.as_str(), "CheckBox" | "TextInput" | "ComboBox")) {
+        near(node.height, m::CONTROL_HEIGHT, node.name.as_deref().unwrap_or("control"));
+        encloses(area, node);
+    }
+}
+
+#[test]
+fn a_preview_form_keeps_the_last_menu_whole_and_usable() {
+    let _lint = Lint::new();
+    for scale in SCALES {
+        let hub = open_source(PREVIEW_OPTIONS);
+        let w = &hub.windows[&1];
+        let first = room(w, 720, 420, scale);
+        near(named(&first, "Options").height, 202., "form height");
+        preview_controls(&first);
+        assert!(first.iter().any(|n| n.name.as_deref() == Some("Destination") && n.offscreen));
+        let bottom = scroll_preview(w, 480.);
+        preview_controls(&bottom);
+        near(part(&bottom, "ComboBox", "Destination").height, m::CONTROL_HEIGHT, "last menu");
+        click_button(w, "Destination");
+        assert!(lint::drawn(w, |cx| {
+            let popup = menu::shown(cx).expect("Destination menu");
+            let choice = popup.entries("").entries.into_iter().find(|e| e.label == "Pictures").unwrap();
+            menu::choose_shown(cx, &choice.command)
+        }));
+        wait(w);
+        assert_eq!(read(w, "Destination"), "Pictures");
+        w.close();
+    }
+}
+
+#[test]
+fn the_end_of_a_preview_form_survives_a_taller_message_and_a_short_tile() {
+    let _lint = Lint::new();
+    for scale in SCALES {
+        let hub = open_source(PREVIEW_OPTIONS);
+        let w = &hub.windows[&1];
+        room(w, 720, 420, scale);
+        press(w, "otalk:problem");
+        wait(w);
+        let bottom = scroll_preview(w, 480.);
+        preview_controls(&bottom);
+        let form = named(&bottom, "Options");
+        near(form.height, 224., "form with a warning");
+        near(named(&bottom, "Pointer").y, form.y, "first whole check");
+        assert!(bottom.iter().any(|n| n.name.as_deref() == Some("Frame") && n.offscreen));
+        press(w, "otalk:small");
+        wait(w);
+        let short = lint::nodes(w);
+        near(named(&short, "Options").height, 33., "short form");
+        preview_controls(&short);
+        near(part(&short, "ComboBox", "Destination").height, m::CONTROL_HEIGHT, "last menu after resize");
+        let top = scroll_preview(w, -480.);
+        preview_controls(&top);
+        near(named(&top, "Window").height, m::CONTROL_HEIGHT, "first checkbox");
+        press(w, "otalk:large");
+        wait(w);
+        let whole = lint::nodes(w);
+        assert!(!whole.iter().any(|n| n.role == "ScrollBar" && !n.offscreen));
+        preview_controls(&whole);
+        w.close();
+    }
+}
+
+#[test]
+fn tab_through_a_preview_form_reveals_checks_fields_and_menus() {
+    let _lint = Lint::new();
+    let hub = open_source(PREVIEW_OPTIONS);
+    let w = &hub.windows[&1];
+    room(w, 720, 420, 1.5);
+    press(w, "otalk:problem");
+    wait(w);
+    press(w, "otalk:small");
+    wait(w);
+    for (key, label) in [("tab", "Window"), ("tab", "Pointer"), ("tab", "Delay"), ("tab", "Name"), ("tab", "Format"), ("tab", "Destination"), ("shift-tab", "Format"), ("shift-tab", "Name")] {
+        type_key(w, key);
+        let nodes = lint::nodes(w);
+        let input = named(&nodes, label);
+        assert!(input.focused, "{label} at {input:?}");
+        near(input.height, m::CONTROL_HEIGHT, "focused control");
+        preview_controls(&nodes);
+    }
+    w.close();
+}
+
+#[test]
+fn a_preview_form_anchors_the_menu_after_a_wrapped_message_by_row() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Archive {
+            state room = 33
+            state format = 0
+            state note = ""
+            view {
+                Panel {
+                    Split(height:room) {
+                        Preview("", name:"Preview")
+                        Form(id:"options", name:"Options", labels:.beside) {
+                            Labeled("Name:") {
+                                Field(note, name:"Name", change:s=>note=s)
+                                Problem("Choose another name.", height:49)
+                            }
+                            Labeled("Format:") { Choices(["PNG","JPEG"], format, name:"Format", presentation:.menu, change:i=>format=i) }
+                            Labeled("Location:") { Field(note, name:"Location", change:s=>note=s) }
+                            Labeled("Project:") { Field(note, name:"Project", change:s=>note=s) }
+                            Labeled("Title:") { Field(note, name:"Title", change:s=>note=s) }
+                        }
+                    }
+                }
+                Commands("Size") { Button("Wider", id:"wider", press:()=>room=64) }
+            }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    room(w, 720, 420, 1.);
+    let mut seen = false;
+    for _ in 0..6 {
+        let step = scroll_preview(w, 48.);
+        if step.iter().any(|n| !n.offscreen && n.role == "ComboBox") {
+            near(named(&step, "Format").y, named(&step, "Options").y, "menu after the warning");
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen);
+    press(w, "otalk:wider");
+    wait(w);
+    let taller = lint::nodes(w);
+    near(named(&taller, "Format").y, named(&taller, "Options").y, "same menu after the warning needs fewer pages");
+    preview_controls(&taller);
     w.close();
 }

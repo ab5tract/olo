@@ -12,8 +12,9 @@ use olo_kit::{
 
 #[derive(Default, Clone, Copy)]
 pub(super) enum Density {
-    Compact,
     #[default]
+    Automatic,
+    Compact,
     Regular,
     Relaxed,
 }
@@ -31,14 +32,14 @@ impl Density {
     fn gap(self) -> f32 {
         match self {
             Self::Compact => m::STACK,
-            Self::Regular => m::SPACING,
+            Self::Automatic | Self::Regular => m::SPACING,
             Self::Relaxed => m::WINDOW_INSET,
         }
     }
 
     fn inset(self) -> f32 {
         match self {
-            Self::Compact | Self::Regular => m::WINDOW_INSET,
+            Self::Automatic | Self::Compact | Self::Regular => m::WINDOW_INSET,
             Self::Relaxed => m::SECTION,
         }
     }
@@ -252,6 +253,27 @@ fn toolbar_items(row: &Node, scale: f32) -> impl Iterator<Item = (&Node, Option<
     })
 }
 
+// The first flexible label takes the remaining width. Only adjust
+// gaps in automatic rows where every child has a known width.
+fn automatic_heading(row: &Node) -> bool {
+    if components::explicit_width(row) || row.props.contains_key("gap") {
+        return false;
+    }
+    let first = children(row).find(|c| c.kind == "Text" && !numeric(c));
+    first.is_some_and(|c| c.string("style") == "heading")
+        && children(row).all(|c| {
+            !components::explicit_width(c)
+                && !c.props.contains_key("size")
+                && components::inset(c) == 0.
+                && match c.kind.as_str() {
+                    "Button" => matches!(c.string("kind"), "" | "plain"),
+                    "Text" => c.string("style") != "figure" && c.usize("lines") <= 1,
+                    "Choices" => true,
+                    _ => false,
+                }
+        })
+}
+
 // An unstyled line of push buttons in a panel uses the panel gap.
 // Leave grouped buttons, custom layouts and explicit zero gaps alone.
 fn button_gap(row: &Node, width: f32, gap: f32) -> Option<f32> {
@@ -342,18 +364,29 @@ fn stepped_list(n: &Node) -> bool {
 }
 
 pub(super) fn control_form(n: &Node) -> bool {
+    // A form beside a preview owns its scroller directly.
+    if n.kind == "Form" {
+        return children(n).all(|r| matches!(r.kind.as_str(), "Check" | "Switch" | "Line" | "Labeled" | "FieldRow" | "Property" | "Help" | "Problem") || meter_parts(r).is_some());
+    }
+    // Direct Labeled rows keep the list frame but use the same focus stops.
     n.kind == "ItemList"
-        && form_list(n)
+        && form_list_with(n, |item| matches!(item.kind.as_str(), "Form" | "Labeled"))
         && children(n).filter(|c| c.kind == "Form").flat_map(children).all(|r| matches!(r.kind.as_str(), "FieldRow" | "Labeled" | "Property") || meter_parts(r).is_some())
 }
 
 pub(super) fn form_rows(n: &Node) -> impl Iterator<Item = &Node> {
-    children(n).flat_map(|c| if c.kind == "Form" { c.children.as_slice() } else { std::slice::from_ref(c) }).filter(|c| !matches!(c.kind.as_str(), "Title" | "Commands") && !c.flag("away"))
+    children(n)
+        .filter(|c| c.kind != "Line")
+        .flat_map(|c| if c.kind == "Form" { c.children.as_slice() } else { std::slice::from_ref(c) })
+        .filter(|c| !matches!(c.kind.as_str(), "Title" | "Commands") && !c.flag("away"))
 }
 
 fn form_list(n: &Node) -> bool {
-    children(n).any(|item| item.kind == "Form")
-        && children(n).all(|item| matches!(item.kind.as_str(), "Form" | "Help" | "Problem" | "ListItem") && item.callbacks.is_empty() && !item.flag("inactive_row"))
+    form_list_with(n, |item| item.kind == "Form")
+}
+
+fn form_list_with(n: &Node, row: impl Fn(&Node) -> bool) -> bool {
+    children(n).any(&row) && children(n).all(|item| (row(item) || matches!(item.kind.as_str(), "Help" | "Problem" | "ListItem")) && item.callbacks.is_empty() && !item.flag("inactive_row"))
 }
 
 // A text row fills the well, including its selection mark.
@@ -526,6 +559,24 @@ fn related(n: &Node) -> bool {
     matches!(n.kind.as_str(), "Help" | "Problem")
 }
 
+// A Stepper already fits its limits. Stretching its box puts the extra
+// space between the plus button and the unit. Notes sit on another line.
+fn stepper_with_unit(group: &Node, first: &Node) -> bool {
+    if first.kind != "Stepper" || components::explicit_width(first) {
+        return false;
+    }
+    let mut controls = children(group).filter(|c| !related(c));
+    let Some(unit) = controls.nth(1) else { return false };
+    if controls.next().is_some() || components::explicit_width(unit) {
+        return false;
+    }
+    match unit.kind.as_str() {
+        "Choices" => unit.string("presentation") == "menu",
+        "Text" => line_control(unit) && unit.callbacks.is_empty(),
+        _ => false,
+    }
+}
+
 fn distance(previous: &str, next: &Node, gap: f32, short: bool) -> f32 {
     match (previous, next.kind.as_str()) {
         ("", _) => 0.,
@@ -610,7 +661,7 @@ impl Controls {
         }
         if flow.form_slot {
             gap = m::TIGHT;
-        } else if kind == "Form" && matches!(flow.density, Density::Regular) {
+        } else if kind == "Form" && matches!(flow.density, Density::Automatic | Density::Regular) {
             gap = m::STACK;
         }
         if short {
@@ -621,18 +672,17 @@ impl Controls {
         let count = children(n).count();
         let mut root = div().flex().min_w_0().min_h_0().gap(px(gap));
         let edge = matches!(kind, "Panel" | "Pane" | "Form" | "ActionBar");
+        // Keep an explicit request through remeasurement of the well
+        // or a row. Otherwise follow only a previously visible cursor.
+        let list = kind == "ItemList";
+        let keep = if list {
+            let scroll = &self.scroll[&n.key];
+            scroll.pending.get().or_else(|| scroll.item_to_keep(cx).map(ListPosition::Row))
+        } else {
+            None
+        };
         if measure || edge {
             let key = n.key.clone();
-            let list = kind == "ItemList";
-            // A selection and a resize can arrive in the same update.
-            // Keep that request through remeasurement. Otherwise follow
-            // only a cursor that was visible before the tile changed.
-            let keep = if list {
-                let scroll = &self.scroll[&key];
-                scroll.pending.get().or_else(|| scroll.item_to_keep(cx).map(ListPosition::Row))
-            } else {
-                None
-            };
             // A stacked toolbar can join a horizontal row without
             // changing its own bounds. Measure it in both positions.
             let measure_height = list || natural_toolbar(n);
@@ -664,7 +714,15 @@ impl Controls {
         };
         let mut draw = |child: &Node, row: bool, room: Flow<'_>| {
             let item = self.element(child, row, selected, gestures, room, cx);
-            if let Some(list) = flow.form_scroll { self.form_row(item, list, child, cx) } else { item }
+            if flow.form_slot {
+                self.form_row(item, &n.key, child, cx)
+            } else if kind == "Form"
+                && let Some(list) = flow.form_scroll
+            {
+                self.form_row(item, list, child, cx)
+            } else {
+                item
+            }
         };
         let meter = meter_parts(n);
         match kind {
@@ -775,6 +833,9 @@ impl Controls {
                         panes(n, width, inside, &mut draw)
                     } else {
                         let mut cell = inside;
+                        if kind == "Form" && c.kind == "Labeled" {
+                            cell.form_scroll = if flow.form_slot { Some(&n.key) } else { flow.form_scroll };
+                        }
                         cell.solo = solo;
                         cell.pane_end = pane && visible.peek().is_none() && !matches!(c.kind.as_str(), "Panel" | "Pane" | "Form" | "ActionBar" | "DatePicker");
                         cell.math_keypad = previous == "Readout" && c.kind == "Keypad" && keypad::arithmetic(c);
@@ -835,7 +896,24 @@ impl Controls {
                     root = root.child(stretch(div(), 2.));
                 }
                 if flow.form_slot {
-                    root = self.form_scroll(n).child(root.flex_shrink_0()).into_element();
+                    let scroller = &self.scroll[&n.key];
+                    let mut scroll = self.form_scroll(n);
+                    // The whole column is one scroll child. Keep any end
+                    // spacer outside it so the next measurement excludes it.
+                    let mut tail = 0.;
+                    if let Some(rows) = &scroller.form {
+                        (scroll, tail) = rows.draw(scroller, 1, scroll, cx);
+                    }
+                    scroll = scroll.child(root.flex_shrink_0());
+                    if tail > 0. {
+                        scroll = scroll.child(div().h(px(tail)).flex_shrink_0());
+                    }
+                    root = scroll.into_element();
+                    if scroller.form.is_some() {
+                        // A split can resize the viewport without changing
+                        // the size or position of any of its controls.
+                        root = root.on_layout_bounds_changed(cx.listener(|_: &mut Window, _: &Bounds<Pixels>, cx| cx.invalidate()));
+                    }
                 }
             }
             "FieldRow" | "Split" => {
@@ -922,7 +1000,13 @@ impl Controls {
                         let rest = *total - natural(c) - gap;
                         cell.featured = rest + words(c.string("content"), style::LEAD_SIZE, true, numeric(c)) <= free;
                     }
-                    cell.flexible = i == 0;
+                    let quantity = i == 0 && stepper_with_unit(n, c);
+                    if quantity {
+                        // Match the step buttons. Keep the form's row gap
+                        // when a long unit wraps below the number.
+                        field = field.gap_x(px(m::TIGHT));
+                    }
+                    cell.flexible = i == 0 && !quantity;
                     cell.problem = i == 0 && children(n).any(|c| c.kind == "Problem");
                     cell.limit = Some(free);
                     let part = draw(c, true, cell);
@@ -937,12 +1021,15 @@ impl Controls {
                         part
                     });
                 }
+                if let Some(list) = flow.form_scroll {
+                    field = self.form_field(field, list, n, cx);
+                }
                 let mut contents = div().flex().flex_col().min_w_0().gap(px(m::TIGHT)).child(field);
                 if !top {
                     contents = contents.flex_1();
                 }
                 for note in children(n).filter(|c| related(c)) {
-                    contents = contents.child(draw(note, false, flow.inside(free)));
+                    contents = contents.child(self.element(note, false, selected, gestures, flow.inside(free), cx));
                 }
                 root = root.child(label).child(contents);
             }
@@ -1063,6 +1150,11 @@ impl Controls {
                     let fixed: f32 = children(n).filter(|c| !tab(c)).map(natural).sum();
                     ((width - fixed - space * count.saturating_sub(1) as f32) / buttons as f32).max(m::BUTTON_MIN_WIDTH)
                 };
+                let mut gap_room = if toolbar && gaps > 0. && space > m::TIGHT && matches!(flow.density, Density::Automatic) && automatic_heading(n) {
+                    Some(width - natural_width - if minimum.is_some() { reserve } else { 0. })
+                } else {
+                    None
+                };
                 let mut remaining = true;
                 let folded = selector.is_some();
                 let mut apart = false;
@@ -1108,6 +1200,17 @@ impl Controls {
                     cell.center = cell.flexible && count == 3 && children(n).next().is_some_and(|c| c.kind == "Button") && children(n).last().is_some_and(|c| c.kind == "Button");
                     remaining &= !cell.flexible;
                     let mut item = self.element(c, true, selected, gestures, cell, cx);
+                    if c.kind == "Choices"
+                        && let Some(room) = gap_room
+                    {
+                        // Read the width of the control that actually fit,
+                        // whether it drew segments or a menu.
+                        use olo_kit::{AbsoluteLength, DefiniteLength, Length};
+                        gap_room = match item.style().size.width {
+                            Some(Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(w)))) => Some(room - f32::from(w)),
+                            _ => None,
+                        };
+                    }
                     if let Some(size) = fixed {
                         item = item.w(px(size));
                     } else if compact_row && c.kind == "Button" && commands > 1 {
@@ -1125,6 +1228,13 @@ impl Controls {
                         item = item.mb(px(m::TIGHT));
                     }
                     root = root.child(item);
+                }
+                if let Some(room) = gap_room {
+                    // Leave one device pixel for snapping the heading's edges.
+                    let fitted = ((room - 1. / scale) / gaps).floor();
+                    if (m::TIGHT..space).contains(&fitted) {
+                        root = root.gap(px(fitted));
+                    }
                 }
                 if tabs && flow.document {
                     root = if folded { root.pb(px(m::TIGHT)) } else { root.items_end() };
@@ -1146,31 +1256,22 @@ impl Controls {
                 let grouped = height.and_then(|h| self.grouped_list(n, h, Flow { width, ..inside }, selected, gestures, cx));
                 // The selected row can shrink and its heading can move
                 // beside it. Reveal it only after measuring the well.
-                if height.is_some()
-                    && scroller.form.is_none()
-                    && let Some(at) = scroller.pending.take()
-                {
-                    scroller.position_list(at, cx);
-                }
+                let mut pending = if height.is_some() && scroller.form.is_none() { scroller.pending.take() } else { None };
                 if let Some(scroll) = grouped {
+                    scroller.compact_pitch.set(0.);
+                    if let Some(at) = pending {
+                        scroller.position_list(at, cx);
+                    }
                     root = root.relative().flex_col().child(canvas(olo_kit::review::own_grid).paint_key(0).absolute().inset_0()).child(scroll);
                     return if automatic(n) { stretch(root, 1.) } else { root };
-                }
-                if scroller.form.is_none() {
-                    scroller.handle.wheel_row_pitch(0);
                 }
                 let line = height.filter(|h| (plain..=m::CONTROL_HEIGHT + m::TIGHT).contains(h));
                 let row_gap = if matches!(flow.density, Density::Compact) { m::TIGHT } else { gap.min(m::SPACING) };
                 // A form scrolls on the panel. Keep its labels flush with
                 // the controls above and below it. Only a well has an inset.
                 let form = form_list(n);
-                let (scroll, tail) = if let Some(rows) = &scroller.form {
-                    rows.draw(scroller, count, self.form_scroll(n), cx)
-                } else if form {
-                    (self.form_scroll(n), 0.)
-                } else {
-                    (ScrollView::new(&scroller.handle).focused(focused).background(theme::palette().list_background), 0.)
-                };
+                let scroll = if form { self.form_scroll(n) } else { ScrollView::new(&scroller.handle).focused(focused).background(theme::palette().list_background) };
+                let (scroll, tail) = if let Some(rows) = &scroller.form { rows.draw(scroller, count, scroll, cx) } else { (scroll, 0.) };
                 let gutter = if form { 0. } else { (m::TEXT_INSET - frame).max(0.) };
                 // Keep a button as far from the scrollbar as it is
                 // from its field, including on a partly visible row.
@@ -1182,10 +1283,43 @@ impl Controls {
                 // Each row is a direct scroll child. The handle can reveal
                 // the selected row after reflow without estimating heights.
                 let plain_list = !form && !steps && text_list(n);
+                let compact_list = !form && matches!(flow.density, Density::Compact) && automatic(n);
+                let page = height.filter(|_| compact_list).and_then(|h| groups::Page::fit(n, self, plain_list, count, h, edge, scale));
+                // A new scale can change the pitch in points without
+                // moving the well. A custom row can also end compact
+                // packing. Follow only a row that was still in view.
+                let pitch = page.map_or(0., |p| p.pitch as f32 / scale);
+                let previous = scroller.compact_pitch.replace(pitch);
+                if previous != pitch && !form {
+                    if previous > 0.
+                        && let Some(page) = page
+                        && !matches!(pending, Some(ListPosition::Saved(_)))
+                    {
+                        page.keep_edge(&scroller.handle, previous, scale, cx);
+                    }
+                    pending = pending.or(keep);
+                }
+                if let Some(at) = pending {
+                    // A compact page always fits two rows. Reveal the
+                    // heading with its first item even when moving up.
+                    if let (Some(page), ListPosition::Row(index)) = (page, at)
+                        && index > 0
+                        && children(n).nth(index - 1).is_some_and(lists::heading)
+                    {
+                        let edge = |i: usize| px((i * page.pitch as usize) as f32 / scale);
+                        scroller.handle.reveal(cx, edge(index - 1), edge(index + 1));
+                    } else {
+                        scroller.position_list(at, cx);
+                    }
+                }
+                if scroller.form.is_none() {
+                    scroller.handle.wheel_row_pitch(page.map_or(0, |p| p.pitch));
+                }
+                let scroll = if let Some(p) = page { scroll.margin(p.margin.0, p.margin.1) } else { scroll };
                 let mut previous_text = false;
                 let items = children(n).enumerate().map(|(index, c)| {
                     let mut row = inside;
-                    if scroller.form.is_some() && c.kind == "Form" {
+                    if scroller.form.is_some() && matches!(c.kind.as_str(), "Form" | "Labeled") {
                         row.form_scroll = Some(&n.key);
                     }
                     let lines = if plain_list { item_lines(c) } else { None };
@@ -1210,6 +1344,9 @@ impl Controls {
                     let edge = if row.line_height.is_some() { 0. } else { edge };
                     let space = if adjacent { 0. } else { row_gap };
                     let mut item = self.element(c, false, selected, gestures, row, cx);
+                    if compact_list {
+                        item = groups::measure_wrapping(item, c, &n.key, keep, cx);
+                    }
                     if scroller.form.is_some() && c.kind != "Form" {
                         item = self.form_row(item, &n.key, c, cx);
                     }
@@ -1224,7 +1361,10 @@ impl Controls {
                         let pad = if compact.is_some() { 0. } else { m::TIGHT };
                         (item.items_start().pl(px(left)).pr(px(m::CELL_INSET)).py(px(pad)), 0., 0.)
                     } else {
-                        (if let Some(h) = compact { item.h(px(h)) } else { item }, left, right)
+                        // A ListItem already uses the line height as its
+                        // minimum. Let its padding add to the scroll range
+                        // so the whole control stays reachable.
+                        (if let Some(h) = compact.filter(|_| c.kind != "ListItem") { item.h(px(h)) } else { item }, left, right)
                     };
                     let line = div().flex().flex_col().min_w_0().flex_shrink_0().pl(px(left)).pr(px(right)).child(item);
                     let above = if index == 0 { edge } else { space };
@@ -1235,6 +1375,9 @@ impl Controls {
                             // Keep the app's gaps outside a custom row. Report its
                             // visible content even when the sides also take clicks.
                             let line = line.agent_inset(left, right);
+                            if let Some(page) = page {
+                                return page.slot(line);
+                            }
                             // ScrollView measures from the first child's top to
                             // the last child's bottom. Outer margins would leave
                             // the last row clipped even at the end of the track.
@@ -1248,6 +1391,9 @@ impl Controls {
                     } else {
                         line
                     };
+                    if let Some(page) = page {
+                        return page.slot(line);
+                    }
                     // A compact row already fills the well. Including the
                     // gap in its bounds would hide the bottom of the row
                     // when the list scrolls back up to it.

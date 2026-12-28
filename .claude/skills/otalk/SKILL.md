@@ -20,6 +20,13 @@ Opening a window requires **Enable OTalk** in **Preferences ▸ Experimental**
 on that desktop. Leave this choice to the user. Offline source checks,
 exports and backups work with the switch off.
 
+When editing a standalone package folder, run
+`"$otalk" --profile "$profile" check-source "$folder"` after each edit.
+Use the source folder you are editing and a test profile with any
+required providers. This reads the changed files without installing
+the app or rebuilding Rust. For a change requested from a running
+window, follow the request’s preview and submission steps below.
+
 ## Lay out a window
 
 Run `"$otalk" guide layout` and `"$otalk" guide views` on the requested
@@ -35,6 +42,11 @@ layout, keep its structure and the IDs of controls the person uses.
   read-only `Property` values. Nest each field, its actions and its
   `Help` or `Problem` inside one `Labeled` group. Use `Choices` for
   alternatives and separate switches for independent settings.
+* Use `Field(filename, path: true, name: "Name", change: s => filename = s)`
+  for a file name or path. Pass the full value. The idle field keeps
+  the beginning and ending visible. Put a unit label or menu beside
+  its stepper in the same `Labeled` group. Olo keeps them together and
+  wraps the unit if needed.
 * Use one `Stepper(count, from: 1, to: 999, change: n => count = n)`
   in a `Labeled` group for a bounded count. In a list, name it for the
   record and use a stable ID. The kit supplies typing, buttons, keys

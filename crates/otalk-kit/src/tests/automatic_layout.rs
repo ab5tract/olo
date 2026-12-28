@@ -396,6 +396,71 @@ const PORTIONS: &str = r#"app Portions {
 }"#;
 
 #[test]
+fn labeled_steppers_keep_their_units_near_the_buttons() {
+    let _lint = Lint::new();
+    let hub = open_source(
+        r#"app Delivery {
+            state count = 3
+            state unit = 1
+            view {
+                Panel(density: .compact) {
+                    Form(density: .compact, labels: .beside) {
+                        Labeled("Every") {
+                            Stepper(count, from: 1, to: 120, name: "Interval", change: n => count = n)
+                            Choices(["Weeks", "Months"], unit, name: "Unit", presentation: .menu, change: i => unit = i)
+                        }
+                        Labeled("Weight") {
+                            Stepper(count, from: 1, to: 120, name: "Mass", change: n => count = n)
+                            Text("grams")
+                            Help("Include the box.")
+                        }
+                        Labeled("Order") {
+                            Stepper(count, from: 1, to: 120, name: "Quantity", width: 136, change: n => count = n)
+                            Text("boxes")
+                        }
+                        Labeled("Delay") {
+                            Stepper(count, from: 1, to: 120, name: "Wait", change: n => count = n)
+                            Choices(["Weeks", "Complete calendar months"], unit, name: "Duration", presentation: .menu, change: i => unit = i)
+                        }
+                    }
+                }
+            }
+        }"#,
+    );
+    let w = &hub.windows[&1];
+    for scale in SCALES {
+        for (width, height) in [(840, 560), (330, 320)] {
+            let nodes = room(w, width, height, scale);
+            let plus = named(&nodes, "Increase Interval");
+            let unit = named(&nodes, "Unit");
+            let gap = unit.x - right(plus);
+            near(gap, m::TIGHT, "menu gap");
+            // The input reports its typing area. Compare the painted gaps.
+            let inset = (m::TEXT_INSET * scale).round() / scale;
+            let inner = plus.x - right(named(&nodes, "Interval")) - inset;
+            assert!((gap - inner).abs() * scale <= 1.01, "Stepper gaps {inner} and {gap} at {scale}×");
+            near(unit.y + unit.height / 2., plus.y + plus.height / 2., "menu center");
+            near(named(&nodes, "grams").x - right(named(&nodes, "Increase Mass")), m::TIGHT, "text gap");
+            near(named(&nodes, "boxes").x - named(&nodes, "Decrease Quantity").x, 136. + m::STACK, "explicit width");
+            let start = named(&nodes, "Decrease Interval").x;
+            for name in ["Decrease Mass", "Decrease Quantity", "Decrease Wait"] {
+                near(named(&nodes, name).x, start, "form column");
+            }
+            let wait = named(&nodes, "Increase Wait");
+            let duration = named(&nodes, "Duration");
+            inside(duration, width, height);
+            if width == 330 {
+                near(duration.y - bottom(wait), m::STACK, "wrapped row gap");
+                near(duration.x, start, "wrapped menu");
+            } else {
+                near(duration.x - right(wait), m::TIGHT, "long menu gap");
+            }
+        }
+    }
+    w.close();
+}
+
+#[test]
 fn steppers_keep_the_whole_field_and_both_buttons_on_one_line() {
     let _lint = Lint::new();
     let _restore = RestoreLook(theme::palette().mode);
@@ -794,6 +859,8 @@ const PANES: &str = r#"app Accounts {
         }
     }
 }"#;
+
+static MIXER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| example_file("mixer/app.otalk"));
 
 fn open_source(source: &str) -> Hub {
     let program = Arc::new(compile(Inputs { app: source, ..Default::default() }).unwrap_or_else(|e| panic!("{}\n{source}", e.show())));
@@ -2455,7 +2522,7 @@ fn a_scrolling_form_keeps_a_whole_reading_and_the_full_scroll_track() {
     let _lint = Lint::new();
     // The first channel can fill a short pane on its own. Hide the rest
     // to check that a previous cut leaves no bar on the smaller form.
-    let source = include_str!("../../../../data/otalk/apps/mixer/app.otalk")
+    let source = MIXER
         .replace("Toolbar(subject: .music)", "Toolbar(subject: .music, away:current.muted)")
         .replace("Toolbar(subject: .effects)", "Toolbar(subject: .effects, away:current.muted)")
         .replace("ListItem()", "ListItem(away:current.muted)");
