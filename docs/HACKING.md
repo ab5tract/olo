@@ -10366,9 +10366,14 @@ race.
 During release preparation, `tools/publish-release.sh` calls
 `tools/dev/test-budget` once for the full suite in the dev profile.
 It builds the test programs with `jato cargo test --workspace --no-run`
-before starting the timer, then runs `jato cargo test --workspace
---no-fail-fast`. Only after the suite passes does the publisher build
-the release artifacts in the container.
+before starting the timer. It checks the source tree and test binaries,
+then runs `JATO_DISABLE=1 jato cargo test --workspace --no-fail-fast`
+in that same checkout. This gives Cargo the timed pass directly.
+Observing system calls slowed Armada’s terminal tests enough to stall
+their private daemons. Cargo still runs all selected tests and doctests.
+The runner uses the checkout’s data and removes the caller’s desktop
+connection for both passes. Only after the suite passes does the
+publisher build the release artifacts in the container.
 
 The report lists the slowest tests and programs and compares the total
 with the five-minute goal. Exceeding that goal alone doesn't fail a run

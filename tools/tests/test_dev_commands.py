@@ -92,6 +92,10 @@ case "$*" in
         [ -z "${WAYLAND_DISPLAY+x}${WAYLAND_SOCKET+x}${OLO_LANGUAGE+x}${OLO_THEME+x}${OLO_LOOK+x}" ] || exit 4
         [ "$OLO_DATA" = "$PWD/data" ] && [ "$OLO_REX_TEST_BUILDS" = "$PWD/builds" ] || exit 5
         [ "$TMPDIR" = "$PWD" ] && [ "$JATO_CACHE_DIR" = "$PWD/cache" ] && [ "$OLO_RELEASE_TAG" = "test-tag" ] || exit 6
+        case "${0##*/} $*" in
+            jato*--no-fail-fast*) [ "$JATO_DISABLE" = 1 ] || exit 7 ;;
+            *) [ -z "${JATO_DISABLE+x}" ] || exit 8 ;;
+        esac
         ;;
 esac
 case "$*" in
