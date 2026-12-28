@@ -133,6 +133,13 @@ The build reported 25% and then 75% while its card stayed open. Clicking the car
 Studio keeps two tabs open. The pane icons, unread mark and Activity count show where a program needs attention.
 
 ![Olo Rex Client in OTalk](2026-12-28/080959-olo-rex-client-in-otalk.png)
+### StyledEdit colours Raku
+
+*13:42*
+
+StyledEdit, Quick Look and the Viewer now colour Raku and NQP files. Olo's own grammar keeps track of what came before each token, so a regex, quoted words, a heredoc and a Pod block each get their colour, and a division or a comparison stays plain.
+
+![StyledEdit colours Raku](2026-12-28/134242-stylededit-colours-raku.png)
 
 ## 2026-12-27
 

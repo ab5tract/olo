@@ -10291,3 +10291,49 @@ For launchers that need built binaries to survive subsequent dev
 commands, use `jato dev build --export-executables DIR -p PKG` (without
 `--message-format`) or `tools/dev/dev-build`, or follow the
 [cache guidance](HACKING.md#keeping-dev-builds-warm).
+
+## A grammar whose tokens all come from its scanner: Raku (2026-12-28)
+
+- **No Raku grammar could be dropped in.** `cargo search` has no
+  `tree-sitter-raku` crate. On GitHub, acrion's and justaperlhacker's
+  are the Perl grammar with a few Raku changes (the second generates a
+  57 MB `parser.c`, and its README lists heredocs, quote adverbs and
+  regex bodies as unread), and exercism's and rexylic's carry no licence.
+  `olo-syntax` runs tree-sitter queries only, so a TextMate grammar
+  (Atom's) or a Vim syntax file can't be loaded as it is.
+- **Raku's grammar is flat.** `grammars/raku/grammar.js` is
+  `repeat(_token)` over 22 external tokens. `src/scanner.c` is a lexer
+  written by hand that keeps the last token's kind and a stack of what it
+  is inside (a string, a regex, a Pod block, interpolated code). Such a
+  tree never holds an ERROR node. The word lists and many of the rules
+  are from vim-raku's `syntax/raku.vim` (MIT, `LICENSE.vim-raku`).
+- **A scanner here can include only `tree_sitter/parser.h`.**
+  `tools/dev/grammars` deletes `alloc.h` and `array.h` after it
+  generates. `parser.h` defines a `SKIP` macro, so a scanner's own macro
+  for skipping white space needs another name.
+- **Checking a scanner like this.** Build a driver from the tree-sitter
+  crate's own C (`~/.cargo/registry/src/*/tree-sitter-0.27.2/src/lib.c`
+  with `-Iinclude -Isrc`), the generated `parser.c` and the scanner,
+  with `-fsanitize=address,undefined`. Three checks found every fault
+  this scanner had:
+  1. Over real files (rakudo's `src`, `lib` and `t`: 3,014 of them),
+     the brackets the scanner names punctuation balance in each file. A
+     scanner that takes a `/` for a regex or a `<` for quoted words
+     swallows a bracket soon after. The files left unbalanced were
+     rakudo's `#?if` conditionals and tests of rare Unicode brackets.
+  2. The same files with bytes cut and delimiters inserted at random
+     (12,000 of them) give no sanitizer report, no empty token and no
+     byte outside a token.
+  3. After a random edit, parsing again from the old tree gives the tree
+     a fresh parse gives (24,000 edits). That holds only if `serialize`
+     writes all of the scanner's state.
+- **Random bytes don't find slow shapes. Repeat one opener.** A second
+  reader found what the fuzzing had not: `q:to[` repeated on one line
+  took 32 s for 200 KB, and `/` then `< ` repeated took 62 s, since
+  each opener read to the end of the line for its closer. Every look
+  ahead in a scanner needs a limit of its own (200 to 400 characters on
+  a line here), and each of these shapes now takes under a second.
+  Tree-sitter also keeps a copy of the scanner's state with every token,
+  so the context stack is 12 deep, not 40. With 20 contexts open, 4 MiB
+  of `;` took 4.1 GB with the stack 40 deep and 1.9 GB with it 12 deep
+  (0.84 GB with none open). The deepest real file nests 6.
