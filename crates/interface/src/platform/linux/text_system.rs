@@ -11,8 +11,8 @@
 //! autohinter, so Noto was unhinted, and no weights from variable faces.)
 
 use crate::{
-    Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, FontStyle, GlyphId, LineLayout, Pixels, PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X, ShapedGlyph, ShapedRun, Size,
-    SubpixelLayout, TextRendering, point, px, size,
+    Bounds, DevicePixels, Font, FontId, FontMetrics, FontRaster, FontRun, FontStyle, GlyphId, LineLayout, Pixels, PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X, ShapedGlyph, ShapedRun,
+    Size, SubpixelLayout, TextRendering, point, px, size,
 };
 use anyhow::{Context as _, Result, anyhow};
 use parking_lot::{RwLock, RwLockWriteGuard};
@@ -39,6 +39,7 @@ struct Source {
     data: Data,
     index: u32,
     family: String,
+    slanted: bool,
     /// A static face's weight; a variable one's default.
     weight: f32,
     /// The `wght` axis's range, if it has one.
@@ -69,7 +70,7 @@ impl Source {
         let weight = font.axes().iter().find(|a| a.tag() == WGHT).map_or(weight, |a| a.default_value());
         let color = font.colr().is_ok() || font.cbdt().is_ok() || font.sbix().is_ok() || font.ebdt().is_ok();
         let shaper = harfrust::ShaperData::new(&font);
-        Some(Self { data, index, family, weight, wght, styles: OnceLock::new(), color, shaper })
+        Some(Self { data, index, family, slanted: info.style != fontdb::Style::Normal, weight, wght, styles: OnceLock::new(), color, shaper })
     }
 
     /// Only the picker and an exact style request need the named instances.
@@ -136,6 +137,22 @@ struct Instance {
     fallbacks: OnceLock<Arc<[FontId]>>,
 }
 
+/// Variants share the face and shaping data. Each one has its own ID
+/// so the glyph atlas, the bounds and warmed glyphs agree.
+#[derive(Clone)]
+struct RasterFace {
+    base: FontId,
+    raster: FontRaster,
+    instance: Arc<Instance>,
+}
+
+impl std::ops::Deref for RasterFace {
+    type Target = Instance;
+    fn deref(&self) -> &Instance {
+        &self.instance
+    }
+}
+
 pub(crate) struct OloTextSystem(RwLock<State>);
 
 struct State {
@@ -145,7 +162,8 @@ struct State {
     system: Option<Arc<fontdb::Database>>,
     sources: Vec<Arc<Source>>,
     source_ids: FxHashMap<(bool, fontdb::ID), usize>,
-    instances: Vec<Arc<Instance>>,
+    instances: Vec<RasterFace>,
+    variants: FxHashMap<(FontId, FontRaster), FontId>,
     instance_ids: FxHashMap<FontInstanceKey, FontId>,
     font_ids: FxHashMap<FontDescriptorKey, FontId>,
     /// The face found for a character none of a chain has, if any.
@@ -226,9 +244,7 @@ fn regular_key((i, face): &(usize, &fontdb::FaceInfo)) -> (usize, bool, u16) {
 
 fn regular_is_mono(db: &fontdb::Database, face: &fontdb::FaceInfo) -> bool {
     face.style == fontdb::Style::Normal
-        && db.with_face_data(face.id, |bytes, index| {
-            FontRef::from_index(bytes, index).is_ok_and(|font| fixed_width(&font, &font.axes().location([(WGHT, 400.0)])))
-        }).unwrap_or(false)
+        && db.with_face_data(face.id, |bytes, index| FontRef::from_index(bytes, index).is_ok_and(|font| fixed_width(&font, &font.axes().location([(WGHT, 400.0)])))).unwrap_or(false)
 }
 
 fn declared_styles(font: &FontRef<'_>) -> Vec<DeclaredStyle> {
@@ -287,6 +303,7 @@ impl OloTextSystem {
             sources: Vec::new(),
             source_ids: FxHashMap::default(),
             instances: Vec::new(),
+            variants: FxHashMap::default(),
             instance_ids: FxHashMap::default(),
             font_ids: FxHashMap::default(),
             last_resort: FxHashMap::default(),
@@ -367,9 +384,7 @@ impl PlatformTextSystem for OloTextSystem {
         };
         // A saved setting can name a family the picker would reject.
         // Inspect only that family, in the same order as find_style.
-        let faces: Vec<_> = databases.iter().enumerate().flat_map(|(i, db)| {
-            db.faces().filter(|face| face.families.iter().any(|(name, _)| name == family)).map(move |face| (i, face))
-        }).collect();
+        let faces: Vec<_> = databases.iter().enumerate().flat_map(|(i, db)| db.faces().filter(|face| face.families.iter().any(|(name, _)| name == family)).map(move |face| (i, face))).collect();
         let mut styles = Vec::new();
         if !faces.iter().copied().min_by_key(regular_key).is_some_and(|(i, face)| regular_is_mono(&databases[i], face)) {
             return Ok(crate::FontFamilyStyles { family: family.into(), styles });
@@ -409,6 +424,35 @@ impl PlatformTextSystem for OloTextSystem {
         let id = state.instance(source, font.weight.0, &key.3, exact)?;
         state.font_ids.insert(key, id);
         Ok(id)
+    }
+
+    fn raster_face(&self, id: FontId, mut raster: FontRaster) -> FontId {
+        let base = {
+            let state = self.0.read();
+            let Some(face) = state.instances.get(id.0) else { return id };
+            let source = &state.sources[face.source];
+            if source.color {
+                return face.base;
+            }
+            raster.synthesize_bold &= face.weight < 600.0;
+            raster.synthesize_italic &= !source.slanted;
+            if raster == FontRaster::default() {
+                return face.base;
+            }
+            if let Some(id) = state.variants.get(&(face.base, raster)) {
+                return *id;
+            }
+            face.base
+        };
+        let mut state = self.0.write();
+        if let Some(id) = state.variants.get(&(base, raster)) {
+            return *id;
+        }
+        let instance = state.instances[base.0].instance.clone();
+        let variant = FontId(state.instances.len());
+        state.instances.push(RasterFace { base, raster, instance });
+        state.variants.insert((base, raster), variant);
+        variant
     }
 
     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
@@ -534,7 +578,7 @@ impl PlatformTextSystem for OloTextSystem {
     /// moment's read, drawn on a rasterizer of its own, the pixels kept
     /// for frames to take in a moment's write.
     fn draw_ahead(&self, font_id: FontId, font_size: Pixels, scale_factor: f32, rendering: TextRendering, chars: &[char]) -> Vec<(RenderGlyphParams, Bounds<DevicePixels>)> {
-        let (data, index, location) = {
+        let (data, index, location, effects) = {
             let state = self.0.read();
             let Some(instance) = state.instances.get(font_id.0) else {
                 return Vec::new();
@@ -543,7 +587,7 @@ impl PlatformTextSystem for OloTextSystem {
             if source.color {
                 return Vec::new();
             }
-            (source.data.clone(), source.index, instance.location.clone())
+            (source.data.clone(), source.index, instance.location.clone(), instance.raster)
         };
         let Ok(font) = FontRef::from_index((*data).as_ref(), index) else {
             return Vec::new();
@@ -567,7 +611,7 @@ impl PlatformTextSystem for OloTextSystem {
                     is_emoji: false,
                     rendering,
                 };
-                if let Some(glyph) = draw_outline(&outlines, &location, hinting.as_ref(), &mut raster, &params, ppem) {
+                if let Some(glyph) = draw_outline(&outlines, &location, hinting.as_ref(), &mut raster, &params, ppem, effects) {
                     drawn.push((params, glyph));
                 }
             }
@@ -704,7 +748,7 @@ impl FontAccess<'_> {
             return Ok(*id);
         }
         let id = FontId(self.instances.len());
-        self.instances.push(Arc::new(prepared));
+        self.instances.push(RasterFace { base: id, raster: FontRaster::default(), instance: Arc::new(prepared) });
         self.instance_ids.insert(key, id);
         Ok(id)
     }
@@ -965,12 +1009,12 @@ impl State {
         let font = source.font()?;
         let outlines = font.outline_glyphs();
         let hinted = !matches!(params.rendering, TextRendering::Unhinted);
-        let key = (params.font_id.0, ppem.to_bits());
+        let key = (instance.base.0, ppem.to_bits());
         if hinted && !self.hinting.contains_key(&key) {
             self.hinting.insert(key, hinting_at(&outlines, ppem, &instance.location)?);
         }
         let hinting = if hinted { self.hinting.get(&key) } else { None };
-        draw_outline(&outlines, &instance.location, hinting, &mut self.raster, params, ppem)
+        draw_outline(&outlines, &instance.location, hinting, &mut self.raster, params, ppem, instance.raster)
     }
 }
 
@@ -988,6 +1032,7 @@ fn draw_outline(
     raster: &mut ab_glyph_rasterizer::Rasterizer,
     params: &RenderGlyphParams,
     ppem: f32,
+    effects: FontRaster,
 ) -> Option<(Bounds<DevicePixels>, Vec<u8>)> {
     let glyph = outlines.get(skrifa::GlyphId::new(params.glyph_id.0))?;
     // LCD subpixel glyphs are drawn three times as wide, a sample per
@@ -1003,7 +1048,12 @@ fn draw_outline(
         Some(hinting) if !unhinted => glyph.draw(DrawSettings::hinted(hinting, false), &mut pen).ok()?,
         _ => glyph.draw(DrawSettings::unhinted(Ppem::new(ppem), location), &mut pen).ok()?,
     };
-    let darken = darkening(params.font_size.0) * params.scale_factor;
+    if effects.synthesize_italic {
+        // Shear around a common height so combining marks follow the base.
+        path.apply_affine(kurbo::Affine::new([1., 0., -0.2, 1., -f64::from(ppem) * 0.05, 0.]));
+    }
+    let smoothing = if effects.no_smoothing { 0.0 } else { darkening(params.font_size.0) * params.scale_factor };
+    let darken = smoothing + if effects.synthesize_bold { ppem / 24.0 } else { 0.0 };
     let reach = f64::from(darken / 2.0);
     let mut path = if darken > 0.0 { embolden(&path, reach) } else { path };
     // (The box of what's filled, emboldened: a pixel the outline reaches
@@ -1426,6 +1476,65 @@ mod tests {
     }
 
     #[test]
+    fn raster_faces_are_scoped_and_leave_advances_and_real_styles_alone() {
+        let mono = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSansMono[wght].ttf")).unwrap();
+        let italic = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSans-Italic[wght].ttf")).unwrap();
+        let system = font_catalog(vec![mono, italic]);
+        let regular = crate::font("Noto Sans Mono");
+        let base = system.font_id(&regular).unwrap();
+        let mut bold = regular.clone();
+        bold.weight = crate::FontWeight::BOLD;
+        let bold = system.font_id(&bold).unwrap();
+        let mut slanted = crate::font("Noto Sans");
+        slanted.style = FontStyle::Italic;
+        let slanted = system.font_id(&slanted).unwrap();
+        let weight = FontRaster { synthesize_bold: true, ..Default::default() };
+        let slant = FontRaster { synthesize_italic: true, ..Default::default() };
+        assert_eq!(system.raster_face(bold, weight), bold);
+        assert_eq!(system.raster_face(slanted, slant), slanted);
+        let glyph = system.glyph_for_char(base, 'M').unwrap();
+        let variant = system.raster_face(base, slant);
+        assert_ne!(variant, base);
+        assert_eq!(system.raster_face(base, slant), variant);
+        assert_eq!(system.raster_face(variant, slant), variant);
+        assert_eq!(system.raster_face(variant, FontRaster::default()), base);
+        assert_eq!(system.font_id(&regular).unwrap(), base);
+        assert_eq!(system.glyph_for_char(variant, 'M'), Some(glyph));
+        assert_eq!(system.advance(base, glyph).unwrap(), system.advance(variant, glyph).unwrap());
+    }
+
+    #[test]
+    fn warmed_glyphs_have_the_same_strokes_and_slant_as_cold_glyphs() {
+        let mono = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSansMono[wght].ttf")).unwrap();
+        let system = font_catalog(vec![mono]);
+        let base = system.font_id(&crate::font("Noto Sans Mono")).unwrap();
+        let ink = |raster| {
+            let id = system.raster_face(base, raster);
+            let mut total = 0u64;
+            for rendering in [TextRendering::Hinted, TextRendering::Unhinted, TextRendering::Subpixel(SubpixelLayout::Rgb)] {
+                let ahead = system.draw_ahead(id, px(12.0), 1.5, rendering, &['M']);
+                assert!(!ahead.is_empty());
+                for (params, bounds) in ahead {
+                    let warmed = system.rasterize_glyph(&params, bounds).unwrap();
+                    let (cold_bounds, cold) = system.0.write().draw(&params).unwrap();
+                    assert_eq!(cold_bounds, bounds);
+                    assert_eq!(warmed, (bounds.size, cold));
+                    total += warmed.1.iter().copied().map(u64::from).sum::<u64>();
+                }
+            }
+            total
+        };
+        let original = ink(FontRaster::default());
+        let bare = ink(FontRaster { no_smoothing: true, ..Default::default() });
+        if darkening(12.0) >= 0.05 {
+            assert!(original > bare);
+        }
+        assert!(ink(FontRaster { synthesize_bold: true, ..Default::default() }) > original);
+        ink(FontRaster { synthesize_italic: true, ..Default::default() });
+        assert_eq!(ink(FontRaster::default()), original);
+    }
+
+    #[test]
     fn font_styles_keep_the_contrast_between_regular_and_bold() {
         let mono = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSansMono[wght].ttf")).unwrap();
         let italic = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/fonts/NotoSans-Italic[wght].ttf")).unwrap();
@@ -1572,7 +1681,7 @@ mod tests {
                         is_emoji: false,
                         rendering: TextRendering::Subpixel(layout),
                     };
-                    let (bounds, pixels) = draw_outline(&outlines, &Location::default(), None, &mut raster, &params, 24.0).unwrap();
+                    let (bounds, pixels) = draw_outline(&outlines, &Location::default(), None, &mut raster, &params, 24.0, FontRaster::default()).unwrap();
                     let (w, h) = (bounds.size.width.0 as usize, bounds.size.height.0 as usize);
                     let coverage = |i| pixels[4 * i..4 * i + 3].iter().map(|&c| f32::from(c)).sum::<f32>() / (3.0 * 255.0);
                     let uprights = (0..w).map(|col| coverage(w * (h / 4) + col)).sum::<f32>() / 2.0;
@@ -1618,7 +1727,7 @@ mod tests {
                             rendering: TextRendering::Unhinted,
                         };
                         let ppem = points * scale;
-                        let (b, pixels) = draw_outline(&outlines, &Location::default(), None, &mut raster, &params, ppem).expect("drawn");
+                        let (b, pixels) = draw_outline(&outlines, &Location::default(), None, &mut raster, &params, ppem, FontRaster::default()).expect("drawn");
                         // The outline as drawn: placed and emboldened alike.
                         let mut path = kurbo::BezPath::new();
                         let mut pen = Pen { path: &mut path, x: f64::from(x) / f64::from(SUBPIXEL_VARIANTS_X) };

@@ -242,7 +242,8 @@ pub(crate) struct WindowCore {
     /// The number of the input `mouse` came with (0: one the looper made
     /// itself, `click_at`).
     pub(crate) mouse_from: u64,
-    input_keycode: Option<u32>,
+    input_key: Option<crate::platform::PhysicalKey>,
+    compose_alt: crate::platform::AltKeys,
     pub(crate) captured_keys: Vec<(Option<u32>, String)>,
     key_cancel: Option<fn(&mut WindowCx)>,
     /// Where the pointer last moved, kept by the stage: moves that
@@ -808,7 +809,8 @@ impl WindowCore {
             guarding: Default::default(),
             mouse: Point::default(),
             mouse_from: 0,
-            input_keycode: None,
+            input_key: None,
+            compose_alt: Default::default(),
             captured_keys: Vec::new(),
             key_cancel: None,
             pointer: opened.pointer,
@@ -1556,9 +1558,9 @@ impl<'a> WindowCx<'a> {
                     self.core.mouse_from = number;
                 }
                 crate::platform::taking_input(command);
-                self.core.input_keycode = keycode;
+                self.core.input_key = keycode;
                 self.dispatch_input(input);
-                self.core.input_keycode = None;
+                self.core.input_key = None;
             }
             WindowEvent::Ime(ime) => self.dispatch_ime(ime),
             WindowEvent::Drawn(drawn) => self.offscreen_drawn(drawn),
@@ -2449,7 +2451,23 @@ impl<'a> WindowCx<'a> {
     /// physical key position such as a web page's KeyboardEvent.code.
     /// Input method commits and synthetic kit events have no hardware key.
     pub fn physical_keycode(&self) -> Option<u32> {
-        self.core.input_keycode
+        self.core.input_key.map(|key| key.code)
+    }
+
+    /// Let either Alt key participate in text composition on this window.
+    /// Both default to off. Shortcuts still see the Alt modifier.
+    pub fn set_alt_composition(&mut self, left: bool, right: bool) {
+        let compose = crate::platform::AltKeys { left, right };
+        if self.core.compose_alt != compose {
+            self.core.compose_alt = compose;
+            self.on_display(move |window| window.set_alt_composition(compose));
+        }
+    }
+
+    /// Whether this key can use Alt for text after checking shortcuts.
+    /// Without a hardware key, both sides must be enabled.
+    pub fn alt_as_text(&self) -> bool {
+        self.core.input_key.map_or(self.core.compose_alt.left && self.core.compose_alt.right, |key| key.alt_as_text)
     }
 
     /// Take this press through its repeats and release, even if a shortcut
