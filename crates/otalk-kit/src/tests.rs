@@ -26,6 +26,12 @@ use olo_kit::{
 };
 use otalk_lang::{Inputs, compile};
 
+// Cargo runs the tests from the package directory. Read the app when
+// its test runs so an OTalk edit doesn't relink the kit test program.
+fn example_file(file: &str) -> String {
+    std::fs::read_to_string(std::path::Path::new("../../data/otalk/apps").join(file)).unwrap_or_else(|e| panic!("Could not read {file}: {e}"))
+}
+
 fn counter(step: i32) -> anyhow::Result<otalk_runtime::Runtime> {
     counter_with_note(step, "")
 }

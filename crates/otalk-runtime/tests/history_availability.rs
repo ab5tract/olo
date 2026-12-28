@@ -149,7 +149,9 @@ fn fields_and_open_controls_keep_the_shortcut_even_if_the_app_has_no_step() {
 
 #[test]
 fn a_clatter_pad_lock_and_the_last_undo_change_both_commands() {
-    let mut app = window(include_str!("../../../data/otalk/apps/clatter/app.otalk"));
+    let path = "../../data/otalk/apps/clatter/app.otalk";
+    let source = std::fs::read_to_string(path).expect(path);
+    let mut app = window(&source);
     let check = |r: &mut Runtime, enabled: bool| {
         let view = r.render(330., 207.).unwrap();
         let button = view.walk().find(|node| node.key == "undo").unwrap();

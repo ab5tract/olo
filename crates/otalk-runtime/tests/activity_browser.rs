@@ -34,7 +34,8 @@ fn runtime(app: &str, checks: &str) -> Runtime {
 
 #[test]
 fn activity_uses_the_selected_section_for_checks_and_history() {
-    let app = include_str!("../../../data/otalk/apps/activity/app.otalk");
+    let path = "../../data/otalk/apps/activity/app.otalk";
+    let app = std::fs::read_to_string(path).expect(path);
     let checks = r#"check sidebar "Visit a section and follow the window history" {
         expect screen.has("Network")
         expect !screen.has("network")
@@ -51,7 +52,7 @@ fn activity_uses_the_selected_section_for_checks_and_history() {
         press("Alt+Right")
         expect screen.checked("Graphs")
     }"#;
-    runtime(app, checks).run_check(0).unwrap();
+    runtime(&app, checks).run_check(0).unwrap();
 }
 
 const APP: &str = r#"app Sidebar {

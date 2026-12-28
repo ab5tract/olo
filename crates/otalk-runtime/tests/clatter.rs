@@ -6,10 +6,15 @@ use std::sync::Arc;
 struct Silent;
 impl Host for Silent {}
 
+fn clatter(name: &str) -> String {
+    let path = format!("../../data/otalk/apps/clatter/{name}");
+    std::fs::read_to_string(&path).expect(&path)
+}
+
 fn program() -> Arc<Program> {
-    let app = include_str!("../../../data/otalk/apps/clatter/app.otalk");
-    let checks = include_str!("../../../data/otalk/apps/clatter/checks.otalk");
-    Arc::new(compile(Inputs { app, checks, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show())))
+    let app = clatter("app.otalk");
+    let checks = clatter("checks.otalk");
+    Arc::new(compile(Inputs { app: &app, checks: &checks, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show())))
 }
 
 #[test]
@@ -170,7 +175,7 @@ fn all_rules_are_implemented_in_the_app_and_exercised_by_the_checks() {
     let p = program();
     let map = SourceMap::new(&p.name, "", &p.source, p.ends);
     let index = SourceIndex::new(&p, &map);
-    let problems = index.validate(include_str!("../../../data/otalk/apps/clatter/spec.md"));
+    let problems = index.validate(&clatter("spec.md"));
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(index.rules.len(), 8);
     assert!(index.rules.iter().all(|(key, rule)| !rule.definitions.is_empty() && p.checks.iter().any(|c| c.line.as_ref() == key)));
@@ -357,7 +362,7 @@ fn a_late_worker_only_plays_the_step_that_is_still_current() {
 
 #[test]
 fn a_clock_change_while_stopped_cannot_delay_a_faster_restart() {
-    let app = include_str!("../../../data/otalk/apps/clatter/app.otalk");
+    let app = clatter("app.otalk");
     for jump in [10, 140, 1000] {
         let checks = format!(
             r#"check clatter.tempo "Resume with a faster beat" {{
@@ -377,7 +382,7 @@ fn a_clock_change_while_stopped_cannot_delay_a_faster_restart() {
             expect sounds.count() == 5
         }}"#
         );
-        let p = compile(Inputs { app, checks: &checks, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show()));
+        let p = compile(Inputs { app: &app, checks: &checks, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show()));
         let mut vm = Runtime::new(Arc::new(p)).unwrap();
         vm.run_check(0).unwrap_or_else(|e| panic!("Clock set to {jump} ms. {e:?}"));
         assert!(vm.take_tones().is_empty());

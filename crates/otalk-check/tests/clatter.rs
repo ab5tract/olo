@@ -4,9 +4,10 @@ use serde_json::json;
 use std::sync::Arc;
 
 fn app() -> Arc<Program> {
-    let app = include_str!("../../../data/otalk/apps/clatter/app.otalk");
-    let checks = include_str!("../../../data/otalk/apps/clatter/checks.otalk");
-    Arc::new(compile(Inputs { app, checks, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show())))
+    let read = |path: &str| std::fs::read_to_string(path).expect(path);
+    let app = read("../../data/otalk/apps/clatter/app.otalk");
+    let checks = read("../../data/otalk/apps/clatter/checks.otalk");
+    Arc::new(compile(Inputs { app: &app, checks: &checks, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.show())))
 }
 
 #[test]

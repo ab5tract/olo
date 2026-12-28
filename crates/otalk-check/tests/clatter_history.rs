@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 #[test]
 fn real_clatter_keyboard_history_can_undo_a_cell_or_clear_without_unlocking() {
-    let source = include_str!("../../../data/otalk/apps/clatter/app.otalk");
-    let program = compile(Inputs { app: source, ..Default::default() }).unwrap();
+    let path = "../../data/otalk/apps/clatter/app.otalk";
+    let source = std::fs::read_to_string(path).expect(path);
+    let program = compile(Inputs { app: &source, ..Default::default() }).unwrap();
     let pad = "pattern/cell/knock/3";
     let click = |key: &str| Step::Click { key: key.into() };
     let expect = |value: bool| Step::Expect { key: pad.into(), text: value.to_string() };

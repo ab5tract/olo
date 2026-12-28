@@ -133,7 +133,8 @@ fn simulated_input_uses_the_label_unless_the_field_has_its_own_name() {
 
 #[test]
 fn a_new_number_replaces_a_readout_result_and_an_operator_extends_it() {
-    let app = include_str!("../../../data/otalk/apps/calculator/app.otalk");
+    let path = "../../data/otalk/apps/calculator/app.otalk";
+    let app = std::fs::read_to_string(path).expect(path);
     let checks = r#"check calculator.keys "Start a new number or continue an answer" {
         fill("Expression", with: "8/2")
         press("Enter")
@@ -156,7 +157,7 @@ fn a_new_number_replaces_a_readout_result_and_an_operator_extends_it() {
         fill("Expression", with: "+8")
         expect screen.text("Expression") == "+8"
     }"#;
-    runtime(app, checks).run_check(0).unwrap();
+    runtime(&app, checks).run_check(0).unwrap();
 }
 
 #[test]

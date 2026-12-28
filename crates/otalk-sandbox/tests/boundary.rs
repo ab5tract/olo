@@ -36,7 +36,7 @@ fn main() -> anyhow::Result<()> {
     selected_files()
 }
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use otalk_lang::{Inputs, Span};
 use otalk_runtime::{Cause, Effect, Host, Limits};
 use otalk_sandbox::{PendingWindow, Runtime, WindowBinding};
@@ -1160,11 +1160,12 @@ fn tracker_settings() -> Result<()> {
             self.0.take().map(|mode| ("initialView".into(), json!(mode))).into_iter().collect()
         }
     }
-    let app = include_str!("../../../data/otalk/apps/tracker/app.otalk");
+    let path = "../../data/otalk/apps/tracker/app.otalk";
+    let app = std::fs::read_to_string(path).context(path)?;
     let checks = r#"check tracker.view "Icons" { expect screen.text("folder") == "Icon View with Navigator" }
         check tracker.view "List" { expect screen.text("folder") == "List View with Navigator" }
         check tracker.view "Columns" { expect screen.text("folder") == "Column View with Navigator" }"#;
-    let program = Arc::new(otalk_lang::compile(Inputs { app, checks, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
+    let program = Arc::new(otalk_lang::compile(Inputs { app: &app, checks, ..Default::default() }).map_err(|e| anyhow::anyhow!(e.show()))?);
     for local in [true, false] {
         let host = Box::new(Layout(Some("icons")));
         let mut worker = if local { Runtime::local(otalk_runtime::Runtime::with_host(program.clone(), host)?) } else { Runtime::launch(program.clone(), vec![], host, 0, 1, "UTC")? };

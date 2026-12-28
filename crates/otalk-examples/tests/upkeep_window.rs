@@ -17,7 +17,11 @@ impl Host for Owner {
 }
 
 fn open(owner: Option<&Runtime>, saved: Option<&Runtime>) -> Runtime {
-    let source = join(&[("app.otalk", include_str!("../../../data/otalk/apps/upkeep/app.otalk").to_owned()), ("jobs.otalk", include_str!("../../../data/otalk/apps/upkeep/jobs.otalk").to_owned())]);
+    let files = ["app.otalk", "jobs.otalk"].map(|name| {
+        let path = format!("../../data/otalk/apps/upkeep/{name}");
+        (name, std::fs::read_to_string(&path).expect(&path))
+    });
+    let source = join(&files);
     let program = compile(Inputs { app: &source, ..Default::default() }).unwrap();
     let host = Owner(owner.map(Runtime::state).unwrap_or_default());
     let mut vm = Runtime::configured(Arc::new(program), Box::new(host), 1_798_142_400_000, 1, "UTC").unwrap();
