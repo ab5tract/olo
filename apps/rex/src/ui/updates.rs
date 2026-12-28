@@ -3,11 +3,21 @@
 //! Olo offers a repository or build folder for the entire desktop.
 //! It has no separate Rex release channels or automatic install policy.
 use super::*;
-use olo_protocol::updates::{self, SourceState};
+use olo_protocol::updates::{self, Source, SourceState};
 use std::{io, path::Path};
+
+#[cfg(test)]
+mod desktop_tests;
 
 struct Status {
     generation: String,
+    installation: String,
+    selected: Option<Source>,
+    // The release helper expects the reviewed tag and checksum in addition
+    // to the version. Neither value belongs in the client action response.
+    release: Option<(String, String)>,
+    phase: &'static str,
+    progress: Option<f64>,
     name: &'static str,
     installed: Option<String>,
     offered: Option<String>,
@@ -44,7 +54,14 @@ impl Status {
             }
         }
         let checked = if repo.is_some() { heard["at"].as_u64() } else { source.checked }.filter(|t| *t != 0);
-        let offered = offer["release"]["version"].as_str().filter(|s| repo.is_some() && !s.is_empty()).map(str::to_owned);
+        let release = &offer["release"];
+        let offered =
+            release["version"].as_str().filter(|s| !s.is_empty() && repo.is_some_and(|name| name.eq_ignore_ascii_case(release["repo"].as_str().unwrap_or(updates::OFFICIAL_REPO)))).map(str::to_owned);
+        let identity = release["tag"]
+            .as_str()
+            .zip(release["checksum"].as_str())
+            .filter(|(tag, checksum)| !tag.is_empty() && !checksum.is_empty() && offered.is_some())
+            .map(|(tag, checksum)| (tag.to_owned(), checksum.to_owned()));
         let build = source.build.is_some() && source.selected.as_ref().is_some_and(|s| s.folder().is_some()) && offer["programs"].as_array().is_some_and(|v| !v.is_empty());
         let name = if source.selected.is_none() {
             "unavailable"
@@ -63,17 +80,59 @@ impl Status {
         } else {
             "unknown"
         };
-        Ok(Self { generation: source.generation, name, installed: source.version, offered, available: name == "available", build: source.build, checked })
+        let phase = match (name, offer["installing"]["doing"].as_str()) {
+            ("installing", Some("downloading")) => "downloading",
+            ("installing", Some("unpacking")) => "unpacking",
+            _ => name,
+        };
+        let progress = offer["installing"]["fraction"].as_f64().filter(|fraction| (0.0..=1.0).contains(fraction));
+        Ok(Self {
+            generation: source.generation,
+            installation: source.installation,
+            selected: source.selected,
+            release: identity,
+            name,
+            phase,
+            progress,
+            installed: source.version,
+            offered,
+            available: name == "available",
+            build: source.build,
+            checked,
+        })
     }
 
     fn same_offer(&self, current: &Self) -> bool {
-        self.available && current.available && self.generation == current.generation && self.offered == current.offered && self.build == current.build
+        self.available
+            && current.available
+            && self.same_source(current)
+            && self.offered == current.offered
+            && self.build == current.build
+            && self.release == current.release
+            && (self.offered.is_none() || self.release.is_some())
+    }
+
+    fn same_source(&self, current: &Self) -> bool {
+        self.generation == current.generation && self.installation == current.installation && self.selected == current.selected && self.installed == current.installed
     }
 
     fn report(&self) -> Value {
         let replaced = std::env::current_exe().ok().map(|p| p.as_os_str().as_encoded_bytes().ends_with(b" (deleted)"));
+        // A repository and a build folder are desktop sources. A fork can
+        // publish any release it chooses, so only identify the official stream.
+        let source = match &self.selected {
+            Some(Source::Repository(name)) if updates::is_official_repo(name) => "official",
+            Some(Source::Repository(_)) => "repository",
+            Some(Source::Folder(_)) => "build",
+            None => "unavailable",
+        };
+        let repository = matches!(self.selected, Some(Source::Repository(_)));
         json!({
-            "status":self.name, "version":self.installed, "available":self.available,
+            "status": self.name, "phase": self.phase, "progress": self.progress,
+            "scope": "desktop", "source": source, "channel": (source == "official").then_some("stable"),
+            "automation": repository.then_some("notify"), "approval_required": true,
+            "channel_editable": false, "automation_editable": false,
+            "version":self.installed, "available":self.available,
             "available_version":self.offered, "checked":self.checked, "pending_restart":replaced
         })
     }
@@ -93,6 +152,15 @@ fn check(dir: &Path, display: &str, before: Status) -> Result<Status, String> {
     if olo_xdg::session::display_session_pid() != Some(pid) {
         return Err("The app’s session changed.".into());
     }
+    request_check(dir, display, before, Duration::from_secs(15), || {
+        if !session.signal(libc::SIGUSR2).map_err(|e| e.to_string())? {
+            return Err("The Olo session ended.".into());
+        }
+        Ok(())
+    })
+}
+
+fn request_check(dir: &Path, display: &str, before: Status, wait: Duration, signal: impl FnOnce() -> Result<(), String>) -> Result<Status, String> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let paths = [format!("upgrade-{display}.json"), format!("upgrade-{display}.source.json"), format!("upgrade-releases-{display}.json")].map(|name| dir.join(name));
     let _watch = olo_kit::watch::watch(paths, move |_| {
@@ -106,17 +174,20 @@ fn check(dir: &Path, display: &str, before: Status) -> Result<Status, String> {
     let posted = std::fs::hard_link(&pending, &choice);
     let _ = std::fs::remove_file(pending);
     posted.map_err(|e| format!("Couldn’t request an update check. {e}"))?;
-    if !session.signal(libc::SIGUSR2).map_err(|e| e.to_string())? {
-        return Err("The Olo session ended.".into());
-    }
-    let deadline = Instant::now() + Duration::from_secs(15);
+    signal()?;
+    let deadline = Instant::now() + wait;
+    let mut checking = false;
     loop {
         rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).map_err(|_| "Software Update hasn’t reported a result yet.")?;
         let status = Status::read(dir, display)?;
-        if status.generation != before.generation {
+        if !before.same_source(&status) {
             return Err("The update source changed. Check again.".into());
         }
-        if status.name != "checking" && (status.checked != before.checked || status.name == "failed") {
+        // The supervisor publishes its check time in whole seconds. Two
+        // consecutive checks can finish with the very same timestamp.
+        if status.name == "checking" {
+            checking = true;
+        } else if status.name == "failed" || status.name != "unknown" && (status.checked != before.checked || checking && status.checked.is_some()) {
             return Ok(status);
         }
     }
